@@ -241,7 +241,7 @@ type CatalogView struct {
 }
 
 func buildView(m *Manifest, fetchErr error) *CatalogView {
-	v := &CatalogView{Version: version, Root: rootDir(), Repo: "https://github.com/" + repo}
+	v := &CatalogView{Tools: []ToolView{}, Version: version, Root: rootDir(), Repo: "https://github.com/" + repo}
 	if fetchErr != nil {
 		v.Error = fetchErr.Error()
 	}

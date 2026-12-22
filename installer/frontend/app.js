@@ -33,13 +33,18 @@
     return (i >= 2 ? b.toFixed(1) : Math.round(b)).toString().replace(".", ",") + " " + u[i];
   }
 
+  // Abre una página en el navegador; si no se puede, se dice.
+  async function openURL(url) { try { await api.OpenURL(url); } catch (err) { toast(String((err && err.message) || err), "error"); } }
+
   function toast(msg, kind = "ok") {
     const t = document.createElement("div");
     t.className = "toast " + kind;
-    t.innerHTML = ic(kind === "ok" ? "ok" : "err") + `<span>${esc(msg)}</span>`;
+    t.innerHTML = ic(kind === "ok" ? "ok" : "err") + `<span>${esc(sinJerga(msg))}</span>`;
     $("#toasts").appendChild(t);
     setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 300); }, kind === "ok" ? 4200 : 7000);
   }
+
+  window.avisar = (t) => toast(t, "error");
 
   // ---------- catálogo ----------
   async function load() {
@@ -245,8 +250,8 @@
       case "install": install(id); break;
       case "cancel": api.Cancel(id); break;
       case "uninstall": askUninstall(id); break;
-      case "gh": api.OpenURL(t.url); break;
-      case "notes": api.OpenURL(t.notes); break;
+      case "gh": openURL(t.url); break;
+      case "notes": openURL(t.notes); break;
       case "open":
         try { await api.Open(id); } catch (err) { toast(String(err), "error"); }
         break;
@@ -257,7 +262,7 @@
   $("#wb-refresh").addEventListener("click", load);
   $("#wb-folder").addEventListener("click", () => api.OpenFolder());
   $("#where").addEventListener("click", () => api.OpenFolder());
-  $("#repo").addEventListener("click", (e) => { e.preventDefault(); api.OpenURL((S.cat && S.cat.repo) || "https://github.com/warmasster/tools"); });
+  $("#repo").addEventListener("click", (e) => { e.preventDefault(); openURL((S.cat && S.cat.repo) || "https://github.com/warmasster/tools"); });
   $("#wb-min").addEventListener("click", () => rt.WindowMinimise());
   $("#wb-close").addEventListener("click", () => rt.Quit());
   $("#self-go").addEventListener("click", async () => {

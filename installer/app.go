@@ -145,9 +145,11 @@ func (a *App) Open(id string) error {
 
 func (a *App) OpenURL(url string) { wruntime.BrowserOpenURL(a.ctx, url) }
 
-func (a *App) OpenFolder() {
-	os.MkdirAll(rootDir(), 0o755)
-	startDetached(filepath.Join(os.Getenv("WINDIR"), "explorer.exe"), rootDir())
+func (a *App) OpenFolder() error {
+	if err := os.MkdirAll(rootDir(), 0o755); err != nil {
+		return err
+	}
+	return startDetached(filepath.Join(os.Getenv("WINDIR"), "explorer.exe"), rootDir())
 }
 
 // UpdateSelf baja el TurboSETUP nuevo, se sustituye y se reinicia.

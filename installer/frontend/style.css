@@ -6,7 +6,7 @@
   --brd2: rgba(255, 255, 255, .12);
   --txt: #eceef8;
   --muted: #9196ae;
-  --dim: #5f6580;
+  --dim: #7f86a6;
   --i: #6366f1;
   --c: #22d3ee;
   --ok: #34d399;
@@ -165,7 +165,7 @@ a:hover { color: var(--txt); }
 .status a { font-size: 12px; }
 
 /* ---------- toasts ---------- */
-.toasts { position: absolute; right: 20px; bottom: 52px; z-index: 95; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+.toasts { position: absolute; right: 20px; bottom: 52px; z-index: 95; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
 .toast {
   display: flex; align-items: center; gap: 10px; max-width: 460px;
   padding: 11px 14px; border-radius: 13px; font-size: 13px;
