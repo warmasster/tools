@@ -107,7 +107,7 @@
     types: null, typeMode: "cat", hlCat: -1,
     bigCat: -1, cands: null, cleanSel: new Set(), openCards: new Set(), growth: null,
     scanning: false,
-    selMode: false, showMap: false,
+    showMap: false,
   };
   const catColor = (k) => (S.cats[k] || S.cats[0] || { color: "#5b6478" }).color;
   const catLabel = (k) => (S.cats[k] || { label: "Otros" }).label;
@@ -142,6 +142,7 @@
   // ---------- inicio ----------
   async function renderHome() {
     const info = S.info;
+    if (!info) return; // aún no han llegado los datos: al llegar se dibuja
     const drives = info.drives || [];
     $("#drives").innerHTML = drives.map((d, i) => {
       const used = d.total - d.free;
@@ -324,7 +325,38 @@
     box.tabIndex = 0;
     box.innerHTML = `<div class="lhead"></div><div class="lscroll"><div class="lspace"></div></div>`;
     const head = $(".lhead", box), scroller = $(".lscroll", box), space = $(".lspace", box);
-    const L = { items: [], total: 0, max: 0, more: 0, moreSize: 0, paths: false, sort: opt.sort || "size", dir: -1, focus: -1, empty: opt.empty, onDir: opt.onDir };
+    const L = { items: [], total: 0, max: 0, more: 0, moreSize: 0, paths: false, sort: opt.sort || "size", dir: -1, focus: -1, anchor: -1, added: new Set(), empty: opt.empty, onDir: opt.onDir };
+
+    // Mayús+clic o Mayús+flechas: marca desde el último elemento tocado hasta este.
+    // Lo que añadió el rango anterior se quita antes, así el rango se puede encoger.
+    function selRange(a, b, on) {
+      for (const id of L.added) S.sel.delete(id);
+      L.added = new Set();
+      const lo = Math.max(0, Math.min(a, b)), hi = Math.min(L.items.length - 1, Math.max(a, b));
+      for (let j = lo; j <= hi; j++) {
+        const it = L.items[j];
+        if (!on) S.sel.delete(it.id);
+        else if (!S.sel.has(it.id)) { S.sel.set(it.id, selItem(it, L)); L.added.add(it.id); }
+      }
+      renderSelbar();
+    }
+    function anchorAt(i) { L.anchor = i; L.added = new Set(); }
+    function toggleAll() {
+      const all = L.items.length && L.items.every((it) => S.sel.has(it.id));
+      for (const it of L.items) { if (all) S.sel.delete(it.id); else if (!S.sel.has(it.id)) S.sel.set(it.id, selItem(it, L)); }
+      L.added = new Set();
+      renderSelbar();
+      render();
+    }
+    function updHead() {
+      const hk = $(".hk", head);
+      if (!hk) return;
+      let k = 0;
+      for (const it of L.items) if (S.sel.has(it.id)) k++;
+      hk.classList.toggle("on", k > 0 && k === L.items.length);
+      hk.classList.toggle("some", k > 0 && k < L.items.length);
+      hk.style.visibility = L.items.length ? "" : "hidden";
+    }
 
     function sortItems() {
       const k = L.sort, d = L.dir;
@@ -338,7 +370,7 @@
     }
     function renderHead() {
       const col = (k, label, cls = "") => `<span class="${cls}${L.sort === k ? " on" : ""}" data-k="${k}">${label}${L.sort === k ? ic(L.dir < 0 ? "down" : "up") : ""}</span>`;
-      head.innerHTML = `<span></span><span></span>${col("name", L.paths ? "Nombre y ubicación" : "Nombre")}${col("size", "Tamaño", "")}<span class="r"></span>` +
+      head.innerHTML = `<span class="ckz" data-all title="Marcar todo (Ctrl+A)"><span class="ck hk">${ic("check")}</span></span><span></span>${col("name", L.paths ? "Nombre y ubicación" : "Nombre")}${col("size", "Tamaño", "")}<span class="r"></span>` +
         (L.paths ? "" : col("files", "Archivos", "r")) + col("mtime", "Modificado", "r") + `<span></span>`;
       $$("span[data-k]", head).forEach((s) => s.addEventListener("click", () => {
         const k = s.dataset.k;
@@ -350,6 +382,8 @@
         L.focus = fid == null ? -1 : L.items.findIndex((x) => x.id === fid);
         render();
       }));
+      $("[data-all]", head).addEventListener("click", toggleAll);
+      updHead();
     }
     function rowHTML(it, i) {
       const selected = S.sel.has(it.id);
@@ -365,7 +399,7 @@
       const icon = it.dir ? `<div class="ic dir">${ic("folder")}</div>` : `<div class="ic file" style="--cc:${catColor(it.cat)}">${ic(catIcons[it.cat] || "file")}</div>`;
       const sub = L.paths ? `<span class="p">${esc(it.path || "(aquí)")}</span>` : "";
       return `<div class="row-i${it.dir ? " dirrow" : ""}${selected ? " sel" : ""}${i === L.focus ? " focus" : ""}" data-i="${i}" style="top:${i * ROW}px">
-        <span class="ck" data-ck>${ic("check")}</span>${icon}
+        <span class="ckz" data-ck title="Marcar (Mayús+clic: marcar un rango)"><span class="ck">${ic("check")}</span></span>${icon}
         <div class="nm"><span class="t">${esc(it.name)}${tags}${delta}</span>${sub}</div>
         <div class="bar"><div class="b"><i style="width:${bw.toFixed(2)}%"></i></div><span class="pc">${pct(it.size, L.total)}</span></div>
         <span class="sz r">${fmtBytes(it.size)}</span>
@@ -388,6 +422,7 @@
         if (!n) html = `<div class="empty">${L.empty ? L.empty() : `${ic("folder")}<b>Carpeta vacía</b>`}</div>`;
         space.style.height = n ? (n + (L.more ? 1 : 0)) * ROW + "px" : "100%";
         space.innerHTML = html;
+        updHead();
       });
     }
     scroller.addEventListener("scroll", render, { passive: true });
@@ -409,16 +444,24 @@
       const i = rowOf(e);
       if (i < 0) return;
       const it = L.items[i];
-      if (e.target.closest("[data-ck]")) { toggleSel(it, L); render(); return; }
       if (e.target.closest("[data-del]")) { setFocus(i, false); askDelete([selItem(it, L)]); return; }
-      if (e.ctrlKey || S.selMode && !it.dir) { toggleSel(it, L); setFocus(i, false); box.focus(); return; }
+      const onCk = e.target.closest("[data-ck]");
+      if (e.shiftKey) {
+        // en la casilla manda lo que le pase a esa (marcar o desmarcar); en la fila, siempre marca
+        if (L.anchor < 0 || L.anchor >= L.items.length) L.anchor = L.focus >= 0 ? L.focus : i;
+        selRange(L.anchor, i, onCk ? !S.sel.has(it.id) : true);
+        setFocus(i, false); box.focus(); return;
+      }
+      if (onCk || e.ctrlKey) { toggleSel(it, L); anchorAt(i); setFocus(i, false); box.focus(); return; }
+      anchorAt(i);
       if (it.dir) { openItem(it, L); return; }
       setFocus(i, false);
       box.focus();
     });
+    space.addEventListener("mousedown", (e) => { if (e.shiftKey) e.preventDefault(); });
     space.addEventListener("dblclick", (e) => {
       const i = rowOf(e);
-      if (i < 0 || e.target.closest("[data-ck],[data-del]") || L.items[i].dir) return;
+      if (i < 0 || e.shiftKey || e.ctrlKey || e.target.closest("[data-ck],[data-del]") || L.items[i].dir) return;
       openItem(L.items[i], L);
     });
     space.addEventListener("contextmenu", (e) => {
@@ -433,15 +476,17 @@
       if (!n) return;
       const page = Math.max(1, Math.floor(scroller.clientHeight / ROW) - 1);
       const k = e.key;
-      if (k === "ArrowDown") setFocus(Math.min(n - 1, L.focus + 1));
-      else if (k === "ArrowUp") setFocus(Math.max(0, L.focus - 1));
-      else if (k === "PageDown") setFocus(Math.min(n - 1, L.focus + page));
-      else if (k === "PageUp") setFocus(Math.max(0, L.focus - page));
-      else if (k === "Home") setFocus(0);
-      else if (k === "End") setFocus(n - 1);
+      const j = { ArrowDown: Math.min(n - 1, L.focus + 1), ArrowUp: Math.max(0, L.focus - 1), PageDown: Math.min(n - 1, L.focus + page), PageUp: Math.max(0, L.focus - page), Home: 0, End: n - 1 }[k];
+      if (j != null && !e.altKey) {
+        if (e.shiftKey) {
+          if (L.anchor < 0 || L.anchor >= n) L.anchor = L.focus >= 0 ? L.focus : j;
+          selRange(L.anchor, j, true);
+        } else anchorAt(j);
+        setFocus(j);
+      }
       else if (k === "Enter" && L.items[L.focus]) openItem(L.items[L.focus], L);
-      else if (k === " " && L.items[L.focus]) { toggleSel(L.items[L.focus], L); render(); }
-      else if ((k === "a" || k === "A") && e.ctrlKey) { L.items.forEach((it) => { if (!S.sel.has(it.id)) toggleSel(it, L, true); }); render(); }
+      else if (k === " " && L.items[L.focus]) { toggleSel(L.items[L.focus], L); anchorAt(L.focus); render(); }
+      else if ((k === "a" || k === "A") && e.ctrlKey) toggleAll();
       else if (k === "Delete") {
         if (S.sel.size) askDelete([...S.sel.values()], e.shiftKey);
         else if (L.items[L.focus]) askDelete([selItem(L.items[L.focus], L)], e.shiftKey);
@@ -452,7 +497,7 @@
     return {
       box,
       set(items, o = {}) {
-        L.items = items.slice();
+        L.items = (items || []).slice(); // Go manda null si no hay nada
         L.total = o.total || 0;
         L.more = o.more || 0; L.moreSize = o.moreSize || 0;
         L.paths = !!o.paths;
@@ -465,6 +510,7 @@
         box.classList.toggle("paths", L.paths);
         renderHead();
         L.focus = o.focus != null ? L.items.findIndex((x) => x.id === o.focus) : -1;
+        anchorAt(L.focus);
         scroller.scrollTop = 0;
         if (L.focus >= 0) setFocus(L.focus); else render();
         if (o.focus != null && L.focus >= 0) flashRow(L.focus);
@@ -601,10 +647,12 @@
 
   // ---------- duplicados ----------
   const DUP = { state: "idle", opts: { here: false, minSize: 1 << 20, includeSystem: false }, prog: null, res: null, shown: 120, keep: "old" };
+  // nombre de la carpeta que se está viendo («C:», no «C:\\»)
+  const curName = () => { const c = (S.listing && S.listing.crumbs) || []; return c.length ? c[c.length - 1].name.replace(/\\$/, "") : ""; };
   function renderDupes() {
     const el = $("#dupes");
     const o = DUP.opts;
-    const scopeName = S.listing ? (S.listing.crumbs[S.listing.crumbs.length - 1].name.replace(/\\$/, "")) : "";
+    const scopeName = curName();
     const opts = `<div class="dupe-opts">
         <span class="lbl">Dónde</span><div class="seg mini-seg" id="d-scope"><button data-v="all" class="${o.here ? "" : "on"}">Todo lo analizado</button><button data-v="here" class="${o.here ? "on" : ""}" title="${esc(S.curPath)}">Solo en ${esc(scopeName)}</button></div>
         <span class="lbl">Desde</span><div class="seg mini-seg" id="d-min">${[[1 << 20, "1 MB"], [10 << 20, "10 MB"], [100 << 20, "100 MB"]].map(([v, l]) => `<button data-v="${v}" class="${o.minSize === v ? "on" : ""}">${l}</button>`).join("")}</div>
@@ -1052,7 +1100,7 @@
 
   async function loadCleanupSummary() {
     try {
-      S.cands = await api.Cleanup();
+      S.cands = (await api.Cleanup()) || [];
     } catch { S.cands = []; }
     if (!S.cleanSel.size) S.cands.filter((c) => c.level === "seguro" && c.id !== "papelera").forEach((c) => S.cleanSel.add(c.id));
     renderQuick();
@@ -1091,11 +1139,10 @@
   async function loadBig() {
     const id = S.cur;
     try {
-      const items = await api.TopFiles(id, S.bigCat);
+      const items = (await api.TopFiles(id, S.bigCat)) || [];
       if (id !== S.cur) return;
-      const folder = S.listing ? S.listing.crumbs[S.listing.crumbs.length - 1].name : "";
       const total = items.reduce((s, x) => s + x.size, 0);
-      $("#big-head").innerHTML = `<span>Los <b>${count(items.length)}</b> archivos más grandes de <b>${esc(folder.replace(/\\$/, ""))}</b> y sus subcarpetas · ${fmtBytes(total)}</span>` +
+      $("#big-head").innerHTML = `<span>Los <b>${count(items.length)}</b> archivos más grandes de <b>${esc(curName())}</b> y sus subcarpetas · ${fmtBytes(total)}</span>` +
         (S.bigCat >= 0 ? `<span class="chip" style="cursor:pointer" id="big-cat"><i style="width:9px;height:9px;border-radius:3px;background:${catColor(S.bigCat)}"></i>Solo ${esc(catLabel(S.bigCat).toLowerCase())} ✕</span>` : "");
       const bc = $("#big-cat");
       if (bc) bc.addEventListener("click", () => { S.bigCat = -1; loadBig(); });
@@ -1219,8 +1266,10 @@
     pendingDel = { kind: "items", items };
     const total = items.reduce((s, x) => s + x.size, 0);
     const n = items.length;
-    $("#del-title").textContent = n === 1 ? `¿Borrar «${items[0].name}»?` : `¿Borrar ${count(n)} elementos?`;
-    const shown = items.slice().sort((a, b) => b.size - a.size).slice(0, 6);
+    const nd = items.filter((x) => x.dir).length, nf = n - nd;
+    const what = [nf ? `${count(nf)} ${nf === 1 ? "archivo" : "archivos"}` : "", nd ? `${count(nd)} ${nd === 1 ? "carpeta" : "carpetas"}` : ""].filter(Boolean).join(" y ");
+    $("#del-title").textContent = n === 1 ? `¿Borrar «${items[0].name}»?` : `¿Borrar ${what}?`;
+    const shown = items.slice().sort((a, b) => b.size - a.size).slice(0, 2000);
     $("#del-list").innerHTML = shown.map((x) => `<div class="del-it">${x.dir ? `<div class="ic dir">${ic("folder")}</div>` : `<div class="ic file" style="--cc:${catColor(x.cat || 0)}">${ic(catIcons[x.cat || 0])}</div>`}
       <div style="min-width:0"><div class="t">${esc(x.name)}</div><div class="p">${esc(x.path)}</div></div><span class="z">${fmtBytes(x.size)}</span></div>`).join("") +
       (n > shown.length ? `<div class="del-more">y ${count(n - shown.length)} más…</div>` : "");
@@ -1367,6 +1416,7 @@
 
   // ---------- ajustes ----------
   function openSettings() {
+    if (!S.info) { S.luego = openSettings; return; } // recién abierto: se abre en cuanto lleguen los datos
     const s = S.info.settings;
     $$("#s-measure button").forEach((b) => b.classList.toggle("on", b.dataset.v === s.measure));
     $("#s-hidden").checked = s.showHidden;
@@ -1414,10 +1464,12 @@
   function toast(text, kind = "ok") {
     const el = document.createElement("div");
     el.className = "toast " + kind;
-    el.innerHTML = ic(kind === "error" ? "alert" : "check") + `<span>${esc(text)}</span>`;
+    el.innerHTML = ic(kind === "error" ? "alert" : "check") + `<span>${esc(sinJerga(text))}</span>`;
     $("#toasts").appendChild(el);
     setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 260); }, kind === "error" ? 6000 : 2600);
   }
+
+  window.avisar = (t) => toast(t, "error");
 
   // ---------- botones y teclado ----------
   $("#wb-min").addEventListener("click", () => rt.WindowMinimise());
@@ -1437,16 +1489,6 @@
     $("#p-explorar").classList.toggle("nomap", !S.showMap);
     if (S.showMap) { if (S.tab !== "explorar") setTab("explorar"); requestAnimationFrame(() => resizeTreemap(true)); }
     mainList.render();
-  });
-  $("#t-select").addEventListener("click", () => {
-    S.selMode = !S.selMode;
-    $("#t-select").classList.toggle("on", S.selMode);
-    $("#list").classList.toggle("selmode", S.selMode);
-    $("#big").classList.toggle("selmode", S.selMode);
-    $("#found").classList.toggle("selmode", S.selMode);
-    if (!S.selMode && S.tab !== "duplicados") S.sel.clear();
-    renderSelbar();
-    renderAllSel();
   });
   $("#nav-up").addEventListener("click", goUp);
   $("#nav-back").addEventListener("click", goBack);
@@ -1498,6 +1540,7 @@
     $("#f-cat").insertAdjacentHTML("beforeend", S.cats.map((c, i) => i ? `<option value="${i}">${esc(c.label)}</option>` : "").join("") + `<option value="0">Otros</option>`);
     renderHome();
     show("home");
+    if (S.luego) S.luego();
     if (S.info.startScan) startScan(S.info.startScan);
     else if (S.info.scan) onScanned(S.info.scan); // la página se recargó: el análisis sigue en memoria
   })();

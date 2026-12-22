@@ -16,8 +16,6 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const version = "1.1"
-
 type App struct {
 	ctx context.Context
 
@@ -77,6 +75,9 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	go vigilaAvisos(ctx, func(t string) {
+		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.WarningDialog, Title: "TurboCUT", Message: t})
+	})
 	runtime.OnFileDrop(ctx, func(x, y int, paths []string) {
 		if len(paths) == 0 {
 			return
@@ -146,7 +147,7 @@ func (a *App) SaveSettings(s Settings) Settings {
 	a.smu.Lock()
 	a.settings = s
 	a.smu.Unlock()
-	_ = saveJSON(dataDir()+`\ajustes.json`, s)
+	_ = guardaOAvisa(dataDir()+`\ajustes.json`, s)
 	a.mu.Lock()
 	a.cands = nil
 	if a.tree != nil {
@@ -370,7 +371,7 @@ func (a *App) Listing(id int32) (*Listing, error) {
 	st := a.getSettings()
 	showHidden := st.ShowHidden
 	minDelta := st.DeltaMin << 20
-	l := &Listing{Node: makeItem(t, id, m), Path: t.pathOf(id)}
+	l := &Listing{Node: makeItem(t, id, m), Path: t.pathOf(id), Items: []Item{}}
 	for n := id; n != none; n = t.Nodes[n].Parent {
 		l.Crumbs = append([]Crumb{{n, t.name(n)}}, l.Crumbs...)
 		if n == t.Root {
@@ -615,7 +616,7 @@ func (a *App) Types(id int32) (*TypesResult, error) {
 		e.Files++
 		return false
 	})
-	r := &TypesResult{}
+	r := &TypesResult{Cats: []CatStat{}, Exts: []ExtStat{}} // en una carpeta vacía, listas vacías y no «null»
 	for i := range exts {
 		if exts[i].Files == 0 {
 			continue

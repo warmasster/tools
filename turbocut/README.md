@@ -26,7 +26,7 @@ Analiza un disco o una carpeta a toda velocidad, te enseña qué ocupa más y te
 - **Analizar**: pulsa una unidad, usa «Elegir una carpeta…» o arrastra una carpeta a la ventana.
 - **Moverse**: un clic en una carpeta para entrar (o Intro), Retroceso para subir, Alt+← para volver atrás, Ctrl+F para buscar (Esc vuelve a donde estabas). En los archivos, doble clic los abre (en modo turbo los abre el Explorador, sin permisos de administrador).
 - **Borrar uno**: el icono de la papelera de cada fila, o Supr (Mayús+Supr lo borra para siempre).
-- **Seleccionar varios**: el botón «Seleccionar» enseña las casillas. También vale Ctrl+clic o Espacio.
+- **Seleccionar varios**: cada fila tiene su casilla, y la de la cabecera marca o desmarca todo (también Ctrl+A). Mayús+clic marca todo lo que hay entre el último que tocaste y ese, y Mayús+flechas hace lo mismo con el teclado. También vale Ctrl+clic o Espacio. Antes de borrar varios, el aviso enseña la lista entera de lo que se va a borrar.
 - **Botón derecho**: abrir, mostrar en el Explorador, copiar ruta, volver a leer la carpeta o borrar. «Volver a leer» no bloquea la ventana (puedes seguir mirando) y se puede cancelar.
 - **«En disco» o «Tamaño real»** (Ajustes): «En disco» es lo que de verdad ocupa. No cuenta los archivos de OneDrive que solo están en la nube y sí tiene en cuenta la compresión.
 

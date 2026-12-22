@@ -52,7 +52,7 @@ func snapPath(root string) string {
 
 func loadSnapshot(root string) *Snapshot {
 	var s Snapshot
-	if err := loadJSON(snapPath(root), &s); err != nil || s.Dirs == nil {
+	if err := leeCache(snapPath(root), &s); err != nil || s.Dirs == nil {
 		return nil
 	}
 	return &s
@@ -95,7 +95,7 @@ func makeSnapshot(t *Tree) *Snapshot {
 const maxSnapshots = 30
 
 func saveSnapshot(s *Snapshot) error {
-	if err := saveJSON(snapPath(s.Root), s); err != nil {
+	if err := guardaCache(snapPath(s.Root), s); err != nil {
 		return err
 	}
 	pruneSnapshots(filepath.Dir(snapPath(s.Root)), maxSnapshots)
@@ -193,7 +193,7 @@ func growth(t *Tree, prev *Snapshot, measure func(*Node) int64, minDelta int64) 
 			}
 		}
 	}
-	var out []Growth
+	out := []Growth{} // nunca nil: si no ha cambiado nada, la ventana recibía «null» y la pestaña se quedaba vacía
 	for i, g := range all {
 		if !keep[i] {
 			continue
