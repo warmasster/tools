@@ -73,6 +73,12 @@ func (a *App) startup(ctx context.Context) {
 	}
 	go syncMenu()
 	go migrateSettings()
+	go vigilaAvisos(ctx, func(t string) {
+		for a.isIdle() { // escondido no se enseña nada: se espera a la próxima ventana
+			time.Sleep(time.Second)
+		}
+		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.WarningDialog, Title: "TurboMENU", Message: t})
+	})
 	cleanupLater()
 }
 

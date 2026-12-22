@@ -4,12 +4,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -84,17 +82,11 @@ func loadSettings() Settings {
 }
 
 // readSettings lee los ajustes; ok es false si el archivo existe pero no se puede
-// leer (entonces no se guarda encima: se perderían la clave y lo demás).
+// leer (entonces no se guarda encima: se perderían la clave y lo demás). Si está dañado,
+// loadJSON lo aparta y recupera la copia.
 func readSettings() (Settings, bool) {
 	s := defaultSettings()
-	ok := true
-	if b, err := os.ReadFile(filepath.Join(dataDir(), "settings.json")); err == nil {
-		if json.Unmarshal(b, &s) != nil {
-			s, ok = defaultSettings(), false
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		ok = false
-	}
+	ok := loadJSON(filepath.Join(dataDir(), "settings.json"), &s) != errNoLeido
 	if s.Recent == nil {
 		s.Recent = map[string][]string{}
 	}
@@ -115,30 +107,18 @@ func updateSettings(f func(s *Settings)) error {
 	setMu.Lock()
 	// Releer por si otra ventana (otro proceso) guardó algo mientras tanto.
 	cur, ok := readSettings()
-	for i := 0; !ok && i < 5; i++ {
-		time.Sleep(60 * time.Millisecond) // otro proceso lo está cambiando justo ahora
-		cur, ok = readSettings()
-	}
 	if !ok {
-		p := filepath.Join(dataDir(), "settings.json")
-		if b, err := os.ReadFile(p); err != nil || json.Valid(b) {
-			setMu.Unlock()
-			return errors.New("no se pueden leer los ajustes guardados; no se guarda encima para no perderlos")
-		}
-		// Dañado: se aparta (no se borra) y se sigue con los de por defecto.
-		os.Rename(p, p+".dañado-"+time.Now().Format("20060102-150405"))
+		setMu.Unlock()
+		return errors.New("no se pueden leer los ajustes guardados; no se guarda encima para no perderlos")
 	}
 	settings = cur
 	f(&settings)
 	b, _ := json.MarshalIndent(settings, "", "  ")
 	setMu.Unlock()
 	p := filepath.Join(dataDir(), "settings.json")
-	// Un temporal por proceso: dos ventanas guardando a la vez no se mezclan.
-	tmp := fmt.Sprintf("%s.%d.tmp", p, os.Getpid())
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	err := guardaBytes(p, b)
+	avisaFallo(p, err)
+	return err
 }
 
 // vtKey devuelve la clave de VirusTotal ("" si no hay o no se puede descifrar).

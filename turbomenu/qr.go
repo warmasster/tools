@@ -189,7 +189,7 @@ func newQRSession(mode string, paths []string, dest string, onChange func()) (*q
 		}
 	}
 	if s.ln == nil {
-		s.ln, err = net.Listen("tcp", ":0")
+		s.ln, err = net.Listen("tcp", host+":0")
 		if err != nil {
 			return nil, errors.New("No se pudo abrir ningún puerto en este PC")
 		}

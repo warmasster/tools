@@ -117,7 +117,10 @@
     return d.toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" }) + ", " + d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
   }
   const debounce = (f, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
-  const errText = (e) => String(e && e.message ? e.message : e || "Algo ha fallado").replace(/^Error:\s*/, "");
+  const errText = (e) => {
+    if (e instanceof TypeError || e instanceof ReferenceError) { console.error(e); return "Algo no ha salido bien. Vuelve a intentarlo."; }
+    return String(e && e.message ? e.message : e || "Algo ha fallado").replace(/^Error:\s*/, "");
+  };
 
   // ---------- puente con Go ----------
   const hasGo = !!(window.go && window.go.main && window.go.main.App);
@@ -160,10 +163,12 @@
   function toast(text, kind = "ok") {
     const el = document.createElement("div");
     el.className = "toast " + kind;
-    el.innerHTML = ic(kind === "ok" ? "check" : "alert") + `<span>${esc(text)}</span>`;
+    el.innerHTML = ic(kind === "ok" ? "check" : "alert") + `<span>${esc(sinJerga(text))}</span>`;
     $("#toasts").appendChild(el);
     setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 250); }, 2600);
   }
+
+  window.avisar = (t) => toast(t, "error");
 
   async function copy(text, btn) {
     try { await api.CopyText(text); } catch (_) { navigator.clipboard && navigator.clipboard.writeText(text); }
@@ -439,7 +444,7 @@
     let html = "";
     if (plan.kind === "image") {
       sel.quality = plan.image.quality;
-      sel.scale = plan.image.scales[0].id;
+      sel.scale = (plan.image.scales[0] || { id: "" }).id;
       const single = job.files.length === 1;
       html += single ? `
         <div class="compare" id="cmp"><img id="cmp-b" alt=""><div class="after-wrap"><img id="cmp-a" alt=""></div><div class="divider"></div><span class="tag l">Antes</span><span class="tag r">Después</span><span class="loading" id="cmp-l"><span class="spinner"></span></span></div>
@@ -507,11 +512,12 @@
 
   let prevSeq = 0;
   async function preview(job, sel) {
+    if (!$("#est")) return; // con varias imágenes no hay antes y después que enseñar
     const seq = ++prevSeq;
     const l = $("#cmp-l"); if (l) l.hidden = false;
     try {
       const r = await api.ImagePreview(job.files[0].path, sel.quality, sel.scale);
-      if (seq !== prevSeq || S.job !== job) return;
+      if (seq !== prevSeq || S.job !== job || !$("#est")) return;
       if (r.before && $("#cmp-b").src !== r.before) $("#cmp-b").src = r.before;
       $("#cmp-a").src = r.after;
       $("#est").textContent = fmtSize(r.size);
@@ -520,7 +526,7 @@
       ep.textContent = pct > 0 ? `−${pct} %` : pct < 0 ? `+${-pct} % (pesaría más)` : "igual";
       ep.style.color = pct > 0 ? "" : "var(--warn)";
     } catch (e) {
-      if (seq === prevSeq) $("#est").textContent = "—";
+      if (seq === prevSeq && $("#est")) { $("#est").textContent = "—"; toast("No se puede enseñar cómo quedará: " + errText(e), "error"); }
     } finally { if (seq === prevSeq && l) l.hidden = true; }
   }
 
@@ -852,6 +858,7 @@
       const ev = u.evidence, v = u.verdict;
       done = u.step === "done";
       const vd = $("#vd");
+      if (!vd) return; // está abierta la pantalla de la clave: al volver se empieza de nuevo
       if (done || (v && v.level !== "unknown")) {
         vd.className = "verdict " + (vCls[v.level] || "unk");
         vd.innerHTML = `<div class="vic">${done ? ic(vIcon[v.level] || "shield") : '<span class="spinner" style="width:24px;height:24px;border-width:3px"></span>'}</div><div><h2>${esc(v.title)}</h2><p>${esc(v.summary)}</p></div>`;
@@ -912,7 +919,7 @@
     const prevBody = body.innerHTML, prevFoot = foot.innerHTML, prevHidden = foot.hidden;
     setBody(`<div class="needbox" style="padding-bottom:0"><div class="tile">${ic("key")}</div><h3>Clave gratuita de VirusTotal</h3>
       <p>Crea una cuenta gratis en VirusTotal, entra en tu perfil → <b>API key</b>, cópiala y pégala aquí. Solo se guarda en este PC.</p></div>
-      <div class="field big" id="k-f"><input id="k" placeholder="Pega aquí la clave (64 caracteres)" spellcheck="false" autocomplete="off"></div>
+      <div class="field big" id="k-f"><input id="k" aria-label="Clave de VirusTotal" placeholder="Pega aquí la clave (64 caracteres)" spellcheck="false" autocomplete="off"></div>
       <p class="dimtxt" style="margin:8px 2px 0">Con la cuenta gratuita se pueden hacer 4 consultas por minuto.</p>`);
     setFoot(`<button class="btn ghost" id="k-site">${ic("ext")}Conseguir la clave</button><span class="grow"></span><button class="btn ghost" id="k-x">Cancelar</button><button class="btn primary" id="k-ok">Guardar</button>`);
     $("#k-site").onclick = () => api.OpenURL("https://www.virustotal.com/gui/my-apikey");
@@ -929,6 +936,7 @@
   // ---------- ¿de dónde salió? ----------
   R.origin = async (job) => {
     const f = job.files[0];
+    if (!f) return fail("No hay ningún archivo elegido.");
     const o = await api.GetOrigin(f.path);
     if (S.job !== job) return;
     if (!o || !o.marked) {
@@ -1044,7 +1052,7 @@
     if (S.job !== job) return;
     const files = job.files;
     setBody(`<div class="label" style="margin-top:2px">Nombre de la carpeta<span class="gl"></span></div>
-      <div class="field big"><input id="fn" value="${esc(names[0] || "Nueva carpeta")}" maxlength="120" spellcheck="false"></div>
+      <div class="field big"><input id="fn" aria-label="Nombre de la carpeta" value="${esc(names[0] || "Nueva carpeta")}" maxlength="120" spellcheck="false"></div>
       ${names.length > 1 ? `<div class="chips">${names.slice(1).map((n) => `<button class="chip-s" data-n="${esc(n)}">${esc(n)}</button>`).join("")}</div>` : ""}
       <div class="stack"><div class="thumbs" id="fthumbs">${files.slice(0, 5).map((f, i) => `<div data-i="${i}">${ic((KIND[f.kind] || KIND.other).icon)}</div>`).join("")}</div>
       <span class="hint">Se meterán ${plural(files.length, "elemento", "elementos")} en «${esc(files[0] ? baseName(files[0].dir) : "")}»</span></div>`);

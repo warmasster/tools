@@ -28,7 +28,7 @@ func docsProgress(pr progressFn) docs.Progress {
 // ---------- imágenes ----------
 
 func (a *App) planImageReduce(p *Plan, files []FileInfo) {
-	p.Image = &ImagePlan{Quality: 80}
+	p.Image = &ImagePlan{Quality: 80, Scales: []PlanScale{}}
 	if q := getSettings().LastImage; q >= 10 && q <= 100 {
 		p.Image.Quality = q
 	}
