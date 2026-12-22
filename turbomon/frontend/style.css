@@ -6,7 +6,7 @@
   --brd2: rgba(255, 255, 255, .12);
   --txt: #eceef8;
   --muted: #9196ae;
-  --dim: #5f6580;
+  --dim: #7f86a6;
   --v: #8b5cf6;
   --i: #6366f1;
   --c: #22d3ee;
@@ -107,7 +107,7 @@ h2 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -.1px; }
 .btn.danger { background: rgba(248,113,113,.12); color: var(--bad); border: 1px solid rgba(248,113,113,.25); }
 .btn.danger:hover { background: rgba(248,113,113,.2); }
 .btn[disabled] { opacity: .4; pointer-events: none; }
-.link { background: none; border: 0; color: var(--c); cursor: pointer; padding: 0; font-weight: 600; font-size: 13px; }
+.link { background: none; border: 0; color: var(--c); cursor: pointer; padding: 4px 2px; margin: -4px -2px; font-weight: 600; font-size: 13px; }
 .link:hover { text-decoration: underline; }
 
 /* ---------- tarjetas ---------- */
@@ -160,6 +160,7 @@ h2 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -.1px; }
 /* chips de opción */
 .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; padding: 6px 12px; border-radius: 99px; background: var(--panel2); border: 1px solid var(--brd); color: var(--muted); cursor: pointer; transition: all .15s; }
 .chip:hover { color: var(--txt); border-color: var(--brd2); }
+span.chip:not([data-act]) { cursor: default; } /* las que solo informan no parecen botones */
 .chip.on { color: #fff; background: rgba(99,102,241,.22); border-color: rgba(139,92,246,.55); }
 .chip svg { width: 13px; height: 13px; }
 
@@ -308,7 +309,7 @@ table.procs { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ovbox .r { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
 .ovbox .l { color: #8b90a8; font-size: 11px; font-weight: 700; width: 34px; }
 .ovbox .f { font-size: 25px; font-weight: 700; }
-.ovbox .s { color: #6b7090; font-size: 11.5px; }
+.ovbox .s { color: #8b91b0; font-size: 11.5px; }
 .ovbox .n { color: #eceef8; font-size: 14.5px; }
 .corners { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 120px; }
 .corners button { height: 34px; border-radius: 9px; border: 1px solid var(--brd); background: var(--panel2); cursor: pointer; position: relative; }
@@ -546,6 +547,7 @@ table.procs { width: 100%; border-collapse: collapse; font-size: 13px; }
 .nm-t span { font-size: 10.5px; color: var(--dim); font-variant-numeric: tabular-nums; min-height: 14px; }
 .nm-t.ok { background: rgba(52,211,153,.13); border-color: rgba(52,211,153,.3); }
 .nm-t.ok b { color: #a7f3d0; }
+.nm-t.ok span, .nm-t.now b, .nm-t.now span { color: #cbd5e1; }
 .nm-t.warn { background: rgba(251,191,36,.16); border-color: rgba(251,191,36,.4); }
 .nm-t.warn b, .nm-t.warn span { color: #fde68a; }
 .nm-t.bad { background: rgba(248,113,113,.22); border-color: rgba(248,113,113,.6); }
@@ -605,7 +607,7 @@ table.procs { width: 100%; border-collapse: collapse; font-size: 13px; }
 .lab-dots i { position: absolute; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--muted); opacity: .85; }
 .lab-dots i.up { background: var(--ok); }
 .lab-dots i.dn { background: var(--bad); }
-.lab-dots em { position: absolute; top: 50%; transform: translateY(-50%); font-style: normal; font-size: 10px; color: var(--dim); }
+.lab-dots em { position: absolute; top: 50%; transform: translateY(-50%); font-style: normal; font-size: 10px; color: var(--muted); }
 .lab-dots em.l { left: 8px; }
 .lab-dots em.r { right: 8px; }
 .lab-act { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }

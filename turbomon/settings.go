@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"sync"
@@ -76,9 +75,7 @@ func getSettings() Settings {
 	defer setMu.Unlock()
 	if set == nil {
 		s := defaultSettings()
-		if b, err := os.ReadFile(settingsPath()); err == nil {
-			json.Unmarshal(b, &s)
-		}
+		_ = loadJSON(settingsPath(), &s)
 		s.normalize()
 		set = &s
 	}
@@ -105,13 +102,7 @@ func saveSettings(s Settings) error {
 	setMu.Lock()
 	set = &s
 	setMu.Unlock()
-	os.MkdirAll(dataDir(), 0o755)
-	b, _ := json.MarshalIndent(s, "", "  ")
-	tmp := settingsPath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, settingsPath())
+	return guardaOAvisa(settingsPath(), s)
 }
 
 func updateSettings(f func(*Settings)) Settings {

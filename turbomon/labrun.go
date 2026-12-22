@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -288,9 +287,7 @@ func labPath() string { return filepath.Join(dataDir(), "laboratorio.json") }
 
 func readLab() []LabRecord {
 	var out []LabRecord
-	if b, err := os.ReadFile(labPath()); err == nil {
-		json.Unmarshal(b, &out)
-	}
+	_ = loadJSON(labPath(), &out)
 	return out
 }
 
@@ -298,8 +295,7 @@ func writeLab(list []LabRecord) {
 	if len(list) > 40 {
 		list = list[len(list)-40:]
 	}
-	b, _ := json.MarshalIndent(list, "", " ")
-	os.WriteFile(labPath(), b, 0o644)
+	guardaOAvisa(labPath(), list)
 }
 
 // labStart empieza el experimento con el juego en curso. Con labMu cogido.

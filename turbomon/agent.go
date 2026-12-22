@@ -6,6 +6,7 @@ package main
 // y apunta las partidas. No tiene ventana web: unos 15 MB de memoria.
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -168,6 +169,7 @@ func runAgent() int {
 		updateSettings(func(s *Settings) { s.Welcomed = true })
 		a.ui.notify("TurboMON está aquí abajo", "Un clic en este icono pone o quita el overlay de FPS (o Ctrl+Alt+O). Doble clic abre TurboMON.")
 	}
+	go vigilaAvisos(context.Background(), func(t string) { a.ui.notify("TurboMON: tus datos", t) })
 	a.startProcessWatch()
 	go a.loop()
 	go a.watchFocus()
@@ -675,7 +677,10 @@ func (a *Agent) hPurge(w http.ResponseWriter, r *http.Request) {
 
 func (a *Agent) hSessions(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "POST" && r.URL.Query().Get("clear") == "1" {
-		rewriteSessions(func(SessionRecord) bool { return false })
+		if err := clearSessions(); err != nil {
+			http.Error(w, "No se pudieron borrar: "+err.Error(), 500)
+			return
+		}
 	}
 	list := readSessions(false)
 	if list == nil {
@@ -687,7 +692,10 @@ func (a *Agent) hSessions(w http.ResponseWriter, r *http.Request) {
 func (a *Agent) hSession(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	if r.Method == "POST" && r.URL.Query().Get("delete") == "1" {
-		rewriteSessions(func(s SessionRecord) bool { return s.ID != id })
+		if err := rewriteSessions(func(s SessionRecord) bool { return s.ID != id }); err != nil {
+			http.Error(w, "No se pudo borrar: "+err.Error(), 500)
+			return
+		}
 		writeJSON(w, map[string]bool{"ok": true})
 		return
 	}

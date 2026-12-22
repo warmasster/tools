@@ -33,7 +33,7 @@ const (
 	colBorder = 0x2c2f44
 	colLabel  = 0x8b90a8
 	colValue  = 0xeceef8
-	colDim    = 0x6b7090
+	colDim    = 0x8b91b0
 	colGood   = 0x34d399
 	colMid    = 0xfbbf24
 	colBad    = 0xf87171

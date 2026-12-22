@@ -40,7 +40,7 @@ func (a *Agent) turboStart(pid uint32) *turboState {
 				if checks.SetPlan(best.GUID) == nil {
 					g := cur.GUID
 					ts.prevPlan = &g
-					os.WriteFile(planBackupPath(), []byte(g.String()), 0o644)
+					escribeSeguro(planBackupPath(), []byte(g.String()))
 					logf("modo Turbo: plan «%s» (antes «%s»)", best.Name, cur.Name)
 				}
 			}

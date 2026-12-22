@@ -63,7 +63,7 @@ func (t *Test) Get() State {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.st
-	s.Cores = append([]CoreResult(nil), t.st.Cores...)
+	s.Cores = append([]CoreResult{}, t.st.Cores...)
 	return s
 }
 

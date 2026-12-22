@@ -20,7 +20,7 @@ fixPanels.stable = {
   render: () => {
     const s = state.stab;
     const running = s && s.running;
-    const cores = (s && s.cores) || Array.from({ length: (state.live && state.live.cpu.threads) || 16 }, (_, i) => ({ logical: i, errors: 0, items: 0 }));
+    const cores = s && s.cores && s.cores.length ? s.cores : Array.from({ length: (state.live && state.live.cpu.threads) || 16 }, (_, i) => ({ logical: i, errors: 0, items: 0 }));
     const grid = cores.map(c => {
       let cls = "";
       if (c.errors > 0) cls = "err";

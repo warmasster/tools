@@ -70,10 +70,10 @@ async function runChecks() {
   state.checking = false; render();
 }
 async function saveSettings(mut) {
-  const s = JSON.parse(JSON.stringify(state.settings));
+  const antes = state.settings, s = JSON.parse(JSON.stringify(antes));
   mut(s);
   state.settings = s; render();
-  try { state.settings = await App.SaveSettings(s); } catch (e) { toast(errMsg(e), true); }
+  try { state.settings = await App.SaveSettings(s); } catch (e) { state.settings = antes; toast(errMsg(e), true); }
   render();
 }
 
@@ -84,7 +84,7 @@ Object.assign(actions, {
   overlay: async () => {
     const on = !state.settings.overlay.on;
     state.settings.overlay.on = on; render();
-    try { state.settings = await App.SetOverlay(on); } catch (e) { toast(errMsg(e), true); }
+    try { state.settings = await App.SetOverlay(on); } catch (e) { state.settings.overlay.on = !on; render(); return toast(errMsg(e), true); }
     toast(on ? "Overlay puesto (Ctrl+Alt+O para quitarlo)" : "Overlay quitado");
     render();
   },
@@ -106,7 +106,7 @@ Object.assign(actions, {
   },
   quitall: async () => {
     if (!await confirmBox("¿Cerrar TurboMON del todo?", "Se quitan el overlay y el icono de la bandeja, y deja de apuntar partidas hasta que lo vuelvas a abrir (o reinicies).", "Cerrar del todo", true)) return;
-    App.QuitAgent();
+    try { await App.QuitAgent(); } catch (e) { toast(errMsg(e), true); }
   },
 });
 
@@ -131,6 +131,11 @@ document.addEventListener("change", e => {
 $("#wb-min").onclick = () => RT.WindowMinimise();
 $("#wb-max").onclick = () => RT.WindowToggleMaximise();
 $("#wb-close").onclick = () => RT.Quit();
+// Escape cierra la ventana de encima como si se pulsara fuera.
+document.addEventListener("keydown", e => {
+  const m = $("#modal");
+  if (e.key === "Escape" && !m.hidden && m.onclick) { e.preventDefault(); m.onclick({ target: m }); }
+});
 window.addEventListener("resize", () => { const v = views[state.view]; if (v && v.after) requestAnimationFrame(v.after); });
 document.addEventListener("visibilitychange", () => !document.hidden && render());
 

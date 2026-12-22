@@ -91,4 +91,4 @@ go test -run TestRun -v ./internal/checks/             # la revisión de este PC
 Start-Process powershell -Verb RunAs -ArgumentList '-ExecutionPolicy Bypass -File dev\pruebas-admin.ps1 -Log C:\ruta\pruebas.log'
 ```
 
-Interfaz en el navegador con datos de muestra: servidor `turbomon-ui` de `.claude/launch.json` (`?mal` para un PC con problemas, `?nofps` sin permiso, `?nogame` sin juego).
+Interfaz en el navegador con datos de muestra: servidor `turbomon-ui` (`?mal` para un PC con problemas, `?nofps` sin permiso, `?nogame` sin juego).

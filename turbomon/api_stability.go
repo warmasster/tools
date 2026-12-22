@@ -56,8 +56,7 @@ func (a *Agent) hStability(w http.ResponseWriter, r *http.Request) {
 					time.Sleep(time.Second)
 				}
 				s := t.Get()
-				b, _ := json.Marshal(s)
-				os.WriteFile(stabilityPath(), b, 0o644)
+				guardaCache(stabilityPath(), s)
 				bad := 0
 				for _, c := range s.Cores {
 					if c.Errors > 0 {

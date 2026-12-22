@@ -84,7 +84,7 @@ func Run(comp *parts.Components) Report {
 	rs = append(rs, checkDisks()...)
 	rs = append(rs, checkMouse(), checkStartup())
 	rs = append(rs, tailoredChecks(*comp)...)
-	var out []Result
+	out := []Result{}
 	for _, r := range rs {
 		if r.Status != "" {
 			out = append(out, r)

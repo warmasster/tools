@@ -181,8 +181,7 @@ func (a *Agent) hNoise(w http.ResponseWriter, r *http.Request) {
 				time.Sleep(500 * time.Millisecond)
 			}
 			s := t.Get()
-			b, _ := json.Marshal(s)
-			os.WriteFile(noisePath(), b, 0o644)
+			guardaCache(noisePath(), s)
 			logf("mapa de ruido: acaba (%d núcleos, %d drivers, %s)", len(s.Cores), len(s.Drivers), s.Error)
 		}(noiseTest)
 	}

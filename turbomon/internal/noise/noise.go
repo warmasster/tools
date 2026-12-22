@@ -182,8 +182,8 @@ func (t *Test) Get() State {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.st
-	s.Cores = append([]Core(nil), t.st.Cores...)
-	s.Drivers = append([]Driver(nil), t.st.Drivers...)
+	s.Cores = append([]Core{}, t.st.Cores...)
+	s.Drivers = append([]Driver{}, t.st.Drivers...)
 	return s
 }
 

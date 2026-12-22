@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -546,13 +547,43 @@ func appendSession(r SessionRecord) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(sessionsPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(sessionsPath(), os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o644)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	_, err = f.Write(append(b, '\n'))
-	return err
+	// Si la última línea se quedó a medias (se fue la luz), se cierra: si no, la partida
+	// nueva quedaría pegada a ella y se perderían las dos.
+	if st, err := f.Stat(); err == nil && st.Size() > 0 {
+		last := make([]byte, 1)
+		if _, err := f.ReadAt(last, st.Size()-1); err == nil && last[0] != '\n' {
+			b = append([]byte{'\n'}, b...)
+		}
+	}
+	if _, err = f.Write(append(b, '\n')); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// eachSession recorre el archivo línea a línea, sin límite de largo. ok es false en las
+// líneas que esta versión no entiende.
+func eachSession(rd io.Reader, fn func(line []byte, r SessionRecord, ok bool)) error {
+	br := bufio.NewReaderSize(rd, 256<<10)
+	for {
+		line, err := br.ReadBytes('\n')
+		if line = bytes.TrimSpace(line); len(line) > 0 {
+			var r SessionRecord
+			ok := json.Unmarshal(line, &r) == nil && r.ID != ""
+			fn(line, r, ok)
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 // readSessions lee las partidas (las más nuevas primero). Sin series si withSeries=false.
@@ -565,12 +596,9 @@ func readSessions(withSeries bool) []SessionRecord {
 	}
 	defer f.Close()
 	var out []SessionRecord
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 8<<20)
-	for sc.Scan() {
-		var r SessionRecord
-		if json.Unmarshal(sc.Bytes(), &r) != nil || r.ID == "" {
-			continue
+	eachSession(f, func(_ []byte, r SessionRecord, ok bool) {
+		if !ok {
+			return
 		}
 		if !withSeries {
 			r.Series = nil
@@ -581,7 +609,7 @@ func readSessions(withSeries bool) []SessionRecord {
 			}
 		}
 		out = append(out, r)
-	}
+	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Start > out[j].Start })
 	return out
 }
@@ -596,30 +624,47 @@ func findSession(id string) (SessionRecord, bool) {
 }
 
 // rewriteSessions deja en el archivo solo las partidas que keep acepte, y a las de
-// más de 90 días les quita la gráfica (el resumen se queda para siempre).
+// más de 90 días les quita la gráfica (el resumen se queda para siempre). Las líneas que
+// no entiende se quedan como están: pueden ser de una versión más nueva.
 func rewriteSessions(keep func(SessionRecord) bool) error {
-	all := readSessions(true)
 	sessFileMu.Lock()
 	defer sessFileMu.Unlock()
+	raw, err := leeConPaciencia(sessionsPath())
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err // sin leerlo entero no se toca: se perdería todo
+	}
 	var b bytes.Buffer
 	old := time.Now().AddDate(0, 0, -90).Unix()
-	for i := len(all) - 1; i >= 0; i-- {
-		r := all[i]
-		if keep != nil && !keep(r) {
-			continue
+	err = eachSession(bytes.NewReader(raw), func(line []byte, r SessionRecord, ok bool) {
+		if ok && keep != nil && !keep(r) {
+			return
 		}
-		if r.Start < old {
+		if ok && r.Start < old && r.Series != nil {
 			r.Series = nil
+			if j, err := json.Marshal(r); err == nil {
+				line = j
+			}
 		}
-		j, _ := json.Marshal(r)
-		b.Write(j)
+		b.Write(line)
 		b.WriteByte('\n')
-	}
-	tmp := sessionsPath() + ".tmp"
-	if err := os.WriteFile(tmp, b.Bytes(), 0o644); err != nil {
+	})
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, sessionsPath())
+	return escribeSeguro(sessionsPath(), b.Bytes())
+}
+
+// clearSessions borra todas las partidas (lo pide el usuario en Partidas).
+func clearSessions() error {
+	sessFileMu.Lock()
+	defer sessFileMu.Unlock()
+	if err := os.Remove(sessionsPath()); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 func sessionsSize() int64 {

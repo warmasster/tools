@@ -152,7 +152,7 @@ function drawGameChart() {
   if (len < 2) return;
   const maxF = Math.max(...fps) * 1.12 || 1;
   const L = 34, B = 18, T = 6, W = w - L - 4, H = h - B - T;
-  c.font = "11px Segoe UI"; c.fillStyle = "#5f6580"; c.strokeStyle = "rgba(255,255,255,.06)"; c.lineWidth = 1;
+  c.font = "11px Segoe UI"; c.fillStyle = "#7f86a6"; c.strokeStyle = "rgba(255,255,255,.06)"; c.lineWidth = 1;
   for (let i = 0; i <= 4; i++) {
     const y = T + H - H * i / 4;
     c.beginPath(); c.moveTo(L, y); c.lineTo(L + W, y); c.stroke();

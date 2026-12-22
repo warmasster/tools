@@ -136,7 +136,6 @@ func Collect(o Options) Report {
 	if o.Days <= 0 {
 		o.Days = 30
 	}
-	rep := Report{Days: o.Days}
 	since := Since(o.Days)
 	sys, _ := Query("System", `*[System[(`+
 		`(Provider[@Name='Display'] and EventID=4101) or Provider[@Name='nvlddmkm'] or Provider[@Name='amdkmdag'] or Provider[@Name='amdwddmg'] or `+
@@ -148,8 +147,13 @@ func Collect(o Options) Report {
 		`) and `+since+`]]`, 400)
 	all := append(sys, app...)
 	sort.Slice(all, func(i, j int) bool { return all[i].Time.Before(all[j].Time) })
+	return analyze(o, all)
+}
 
-	var out []Incident
+// analyze saca el informe de los avisos, del más viejo al más nuevo.
+func analyze(o Options, all []Event) Report {
+	rep := Report{Days: o.Days}
+	out := []Incident{} // nunca nil: en un PC sin cierres la ventana recibía null y no pintaba «Solucionar»
 	add := func(in Incident) { out = append(out, in) }
 	lastGPU := time.Time{}
 	gpuIdx := -1

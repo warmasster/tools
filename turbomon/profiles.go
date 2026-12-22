@@ -6,7 +6,6 @@ package main
 import (
 	"encoding/json"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -36,8 +35,9 @@ func loadProfiles() map[string]GameProfile {
 	defer profMu.Unlock()
 	if profiles == nil {
 		profiles = map[string]GameProfile{}
-		if b, err := os.ReadFile(profilesPath()); err == nil {
-			json.Unmarshal(b, &profiles)
+		_ = loadJSON(profilesPath(), &profiles)
+		if profiles == nil { // el archivo decía «null»
+			profiles = map[string]GameProfile{}
 		}
 	}
 	out := make(map[string]GameProfile, len(profiles))
@@ -55,11 +55,9 @@ func getProfile(exe string) (GameProfile, bool) {
 func setProfile(exe string, p GameProfile) {
 	loadProfiles()
 	profMu.Lock()
+	defer profMu.Unlock()
 	profiles[strings.ToLower(exe)] = p
-	b, _ := json.MarshalIndent(profiles, "", "  ")
-	profMu.Unlock()
-	os.MkdirAll(dataDir(), 0o755)
-	os.WriteFile(profilesPath(), b, 0o644)
+	guardaOAvisa(profilesPath(), profiles)
 }
 
 func (a *Agent) hProfiles(w http.ResponseWriter, r *http.Request) {

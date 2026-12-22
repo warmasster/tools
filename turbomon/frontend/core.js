@@ -122,6 +122,8 @@ function toast(msg, err) {
   toast.t = setTimeout(() => (t.className = "toast"), 3600);
 }
 
+window.avisar = t => toast(t, true);
+
 function confirmBox(title, text, ok, danger) {
   return new Promise(res => {
     const m = $("#modal");

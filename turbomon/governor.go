@@ -95,7 +95,7 @@ func (a *Agent) govStart() *govRun {
 	windows.LocalFree(windows.Handle(unsafe.Pointer(dup)))
 	name, _ := windows.UTF16FromString("TurboMON (ahorro en partida)")
 	pWriteName.Call(0, uintptr(unsafe.Pointer(&g)), 0, 0, uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)*2))
-	os.WriteFile(govMarker(), []byte(cur.GUID.String()+" "+g.String()), 0o644)
+	escribeSeguro(govMarker(), []byte(cur.GUID.String()+" "+g.String()))
 	if err := writeProcFreq(g, 0); err != nil {
 		checks.SetPlan(cur.GUID)
 		pDelScheme.Call(0, uintptr(unsafe.Pointer(&g)))
