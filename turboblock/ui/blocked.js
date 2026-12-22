@@ -9,11 +9,13 @@ let framed = true;
 try { framed = window.top !== window; } catch {}
 if (framed) document.getElementById('go').hidden = true;
 document.getElementById('back').onclick = () => {
-  if (history.length > 1) history.back();
-  else window.close();
+  if (framed) { history.back(); return; }
+  // Sin página a la que volver (se abrió en una pestaña nueva) se deja la pestaña en blanco.
+  chrome.tabs.goBack().catch(() => chrome.tabs.update({ url: 'chrome://newtab/' }));
 };
 document.getElementById('go').onclick = async () => {
   if (framed || !/^https?:\/\//.test(url)) return;
-  await chrome.runtime.sendMessage({ type: 'allowOnce', host, url });
+  const r = await chrome.runtime.sendMessage({ type: 'allowOnce', host, url }).catch((e) => ({ error: e.message }));
+  if (r?.error) { document.getElementById('msg').textContent = 'No se ha podido abrir: ' + r.error; return; }
   location.replace(url);
 };

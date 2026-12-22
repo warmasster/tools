@@ -120,7 +120,11 @@ const handlers = {
     const tab = await chrome.tabs.get(msg.tabId);
     await toggleSite(tab);
   },
-  async pick(msg) { await startPicker(msg.tabId); },
+  async pick(msg) {
+    // Aquí sí se dice si falla: en la tienda de Chrome y en sus páginas no deja entrar.
+    await chrome.scripting.executeScript({ target: { tabId: msg.tabId }, files: ['content/picker.js'] })
+      .catch(() => { throw new Error('Chrome no deja ocultar nada en esta página'); });
+  },
   async update(msg) { return updater.runUpdate(!!msg.force); },
   async overview() {
     const meta = await getMeta();

@@ -104,7 +104,7 @@ body.off .site, .site.paused { filter: saturate(.25); }
 .row-txt span { font-size: 13.5px; }
 .row-txt small { font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mini {
-  font: inherit; font-size: 11px; padding: 2px 8px; border-radius: 99px; cursor: pointer;
+  font: inherit; font-size: 11px; min-height: 24px; padding: 2px 8px; border-radius: 99px; cursor: pointer;
   background: transparent; border: 1px solid var(--brd2); color: var(--dim); transition: all .15s;
 }
 .mini.on { border-color: transparent; background: color-mix(in srgb, #34d399 18%, transparent); color: #34d399; }

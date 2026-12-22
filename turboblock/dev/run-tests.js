@@ -159,8 +159,9 @@ const pages = async (b, part) => (await b.send('Target.getTargets')).targetInfos
   if (!CHROME) throw new Error('No encuentro Chrome (variable CHROME)');
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
   PORT = server.address().port;
-  // Los filtros "||dominio/ruta" no admiten puerto: los de vídeo se prueban en el 80.
-  await new Promise((ok) => server80.listen(80, '127.0.0.1', ok).on('error', () => { log('Puerto 80 ocupado: IMA y VAST se prueban con puerto'); P80 = `http://imasdk.googleapis.com:${PORT}`; ok(); }));
+  // Los filtros "||dominio/ruta" no admiten puerto: los de vídeo se prueban en el 80, en una
+  // dirección local aparte porque el 80 de 127.0.0.1 suele tenerlo Docker, WSL o un servidor web.
+  await new Promise((ok) => server80.listen(80, '127.0.0.80', ok).on('error', () => { log('Puerto 80 ocupado: IMA y VAST se prueban con puerto'); P80 = `http://imasdk.googleapis.com:${PORT}`; ok(); }));
 
   // Extensión de prueba: copia + listas reales + filtros de prueba.
   const ext = mkdtempSync(join(tmpdir(), 'turboblock-ext-'));
@@ -175,7 +176,7 @@ const pages = async (b, part) => (await b.send('Target.getTargets')).targetInfos
   process.stdout.write(out);
 
   const profile = mkdtempSync(join(tmpdir(), 'turboblock-prof-'));
-  const b = new Browser(profile, { headed: flag('--headed'), args: ['--host-resolver-rules=MAP * 127.0.0.1, EXCLUDE localhost'] });
+  const b = new Browser(profile, { headed: flag('--headed'), args: ['--host-resolver-rules=MAP imasdk.googleapis.com 127.0.0.80, MAP pubads.g.doubleclick.net 127.0.0.80, MAP * 127.0.0.1, EXCLUDE localhost'] });
   await b.launch();
   try {
     const id = await b.loadExtension(ext);

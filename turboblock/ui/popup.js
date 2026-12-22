@@ -6,6 +6,16 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => chrome.runtime.sendMessage(msg);
+/** Una orden que puede fallar: si falla, se dice abajo. Devuelve si ha salido bien. */
+async function orden(msg) {
+  let error = '';
+  try { error = (await send(msg))?.error || ''; } catch (e) { error = e.message; }
+  if (!error) return true;
+  $('lists').textContent = error;
+  $('lists').title = error;
+  $('lists').classList.add('err');
+  return false;
+}
 
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 let s = await getSettings();
@@ -53,6 +63,7 @@ function renderState() {
   $('strict').classList.toggle('on', s.strictPopups);
   $('strict').disabled = !s.popups;
   $('strict-txt').textContent = !s.popups ? 'Desactivado' : s.strictPopups ? 'Modo estricto: todas las sospechosas' : 'Solo las de las listas';
+  $('strict-txt').title = $('strict-txt').textContent;
 }
 
 // ---------- web actual ----------
@@ -71,6 +82,7 @@ async function renderSite() {
     return;
   }
   $('host').textContent = info.host.replace(/^www\./, '');
+  $('host').title = info.host;
   $('fav').src = `/_favicon/?pageUrl=${encodeURIComponent(info.url)}&size=32`;
   const on = !info.allowed && s.enabled;
   $('site-on').setAttribute('aria-pressed', String(!info.allowed));
@@ -126,10 +138,10 @@ $('popups').onchange = async (e) => { s = await saveSettings({ popups: e.target.
 $('strict').onclick = async () => { s = await saveSettings({ strictPopups: !s.strictPopups }); renderState(); };
 $('site-on').onclick = async () => {
   $('site-on').disabled = true;
-  await send({ type: 'toggleSite', tabId: tab.id });
+  await orden({ type: 'toggleSite', tabId: tab.id });
   setTimeout(() => { $('site-on').disabled = false; renderSite(); }, 450);
 };
-$('pick').onclick = async () => { await send({ type: 'pick', tabId: tab.id }); window.close(); };
+$('pick').onclick = async () => { if (await orden({ type: 'pick', tabId: tab.id })) window.close(); };
 $('reload').onclick = () => { chrome.tabs.reload(tab.id); window.close(); };
 $('options').onclick = () => { chrome.runtime.openOptionsPage(); window.close(); };
 $('stats').onclick = () => { chrome.tabs.create({ url: 'options.html#panel' }); window.close(); };

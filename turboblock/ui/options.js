@@ -36,6 +36,9 @@ function toast(msg, kind = 'ok') {
   toast.timer = setTimeout(() => { t.hidden = true; }, 2200);
 }
 
+// Si algo falla y nadie lo ha contado, se cuenta: ningún botón se queda callado.
+addEventListener('unhandledrejection', (e) => toast('No se ha podido: ' + (e.reason?.message || e.reason), 'err'));
+
 // ---------- navegación ----------
 function route() {
   const id = (location.hash || '#panel').slice(1);
@@ -222,9 +225,9 @@ $('filters').value = s.userFilters;
 $('filters').oninput = countFilters;
 $('save-filters').onclick = async () => {
   s = await saveSettings({ userFilters: $('filters').value });
-  await send({ type: 'reapply' });
+  const r = await send({ type: 'reapply' });
   await renderErrors();
-  toast('Filtros aplicados');
+  if (r?.error) toast('No se han podido aplicar: ' + r.error, 'err'); else toast('Filtros aplicados');
 };
 async function renderErrors() {
   const { status } = await chrome.storage.local.get('status');
