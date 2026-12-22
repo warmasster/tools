@@ -29,4 +29,6 @@ Programas para Windows hechos a medida: rápidos, en un solo `.exe` y con una in
 
 Cada carpeta tiene su `build.ps1`. Hace falta [Go](https://go.dev) y, para las apps con ventana, [Wails v2](https://wails.io).
 
+Para comprobar que todo funciona sin que nada salga en la pantalla: `.\qa\qa.ps1` ([cómo va](qa/README.md) y [qué se exige](qa/ESTANDARES.md)).
+
 Las versiones se publican solas: al subir el número de versión de un programa y hacer push, GitHub Actions lo compila y lo sube a la Release. Más detalles en [TurboSETUP](installer/README.md#cómo-se-publica-una-versión).

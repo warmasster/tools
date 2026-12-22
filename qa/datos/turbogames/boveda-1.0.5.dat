@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "kdf": {
+    "alg": "argon2id",
+    "salt": "rwrrNLgFlv9xymK0S7co+Q==",
+    "t": 2,
+    "m": 16384,
+    "p": 4
+  },
+  "nonce": "Gs9DctoChc3AWDfj",
+  "data": "TLjB8gQB33s3esTmteBT0s0uQ3aO2dTAE73DUfGPTthnVdM4oK/3t9yCtbeShPDldPcBI2qzPEzxJUlOL0AkzwZEv0x/DXFHv52wOOGzaGplzOhc3bMLbbgGHoPNfz+EhP6et7TsMFSFqrNXXDk/83yKwwS9ucLRBAFbNs03eJ0w0Lx0jBasFB2VgOGzYXVbj/sd7noZNOCfZG1peMXFYzM6uHtjAXndpSfUJhmspPUgg6EWEZFOdkl3f0mtWjEyQEKaOtEmnC3tBD/z9PT1nIyIwU9sT5biZS+lP6XB0VXzL3tA88/f0KIQmdnWyWN8kcqd79vxrtcbOQ=="
+}

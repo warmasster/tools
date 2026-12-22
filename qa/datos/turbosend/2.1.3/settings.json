@@ -1,0 +1,17 @@
+{
+  "hostName": "Ana",
+  "port": 48931,
+  "tunnel": false,
+  "upnp": true,
+  "showDirectOnTunnel": false,
+  "forceDirect": false,
+  "connections": 7,
+  "recvDir": "C:\\Recibidos",
+  "autoAccept": false,
+  "autoLimitGB": 0,
+  "sounds": true,
+  "lanLink": true,
+  "tunnelToken": "",
+  "tunnelHost": "",
+  "rev": 0
+}

@@ -36,3 +36,7 @@ turbogames/dev/icons/appsheet.png
 # TurboCAM: DLL de la cámara virtual (se compilan con turbocam/camera/build.ps1 y van
 # dentro de TurboCAM.exe)
 turbocam/camera/bin/
+
+# QA: informe con capturas y caché (se rehacen con qa/qa.ps1)
+qa/informe/
+qa/.cache/

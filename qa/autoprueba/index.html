@@ -1,0 +1,28 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><title>Autoprueba del QA</title>
+<!-- Página con fallos puestos a propósito: si el QA deja de ver alguno, el que está roto es el QA. -->
+<style>body{margin:0;background:#0c0e16;color:#fff;font:14px sans-serif;height:100vh;overflow:hidden;position:relative}button{position:absolute;height:32px;width:120px}
+#bien{left:10px;top:10px}#muerto{left:140px;top:10px}#tapado{left:270px;top:10px}#tapa{position:absolute;left:260px;top:5px;width:140px;height:42px;background:#333}
+#fuera{left:10px;top:2000px}#rompe{left:410px;top:10px}#promesa{left:540px;top:10px}#icono{left:670px;top:10px}
+#caja{position:absolute;left:10px;top:60px;width:200px;height:60px;overflow:hidden}#oculto{left:0;top:100px}
+#rueda{position:absolute;left:230px;top:60px;width:200px;height:60px;overflow:auto}#rueda div{height:400px;position:relative}#llega{left:0;top:300px}
+#corta{position:absolute;left:10px;top:140px;width:60px;overflow:hidden;white-space:nowrap}#t1,#t2{position:absolute;left:100px;top:140px}#gris{position:absolute;left:300px;top:140px;color:#30333f}
+#nulo{position:absolute;left:400px;top:140px}#abre{left:800px;top:10px}#menu{position:absolute;left:800px;top:45px;background:#222;width:120px;height:80px}#menu button{position:static}
+#reloj{position:absolute;left:500px;top:140px}#pronto{left:600px;top:200px}#invisible{left:10px;top:200px}</style>
+<button id="bien">Bien</button><button id="muerto">No hago nada</button><button id="tapado">Tapado</button><div id="tapa"></div>
+<button id="fuera">Fuera</button><button id="rompe">Rompe</button><button id="promesa">Promesa</button><button id="icono"><svg width="16" height="16"></svg></button>
+<div id="caja"><button id="oculto">Recortado</button></div><div id="rueda"><div><button id="llega">Con la rueda</button></div></div>
+<div id="corta">Texto larguísimo que se corta</div><span id="t1">Encima del otro</span><span id="t2">Montado aquí</span><span id="gris">No se lee</span><span id="nulo">Hola undefined</span><span id="reloj"></span>
+<button id="abre">Abrir menú</button><div id="menu" hidden><button id="dentro">Dentro</button><button id="muerto2">Muerto dentro</button></div>
+<button id="pronto">Antes de tiempo</button>
+<script>
+  // Va bien con los datos ya cargados y falla si se pulsa antes de que lleguen.
+  let datos = null;
+  window.go = { main: { App: { GetState: async () => ({ n: 1 }) } } };
+  window.go.main.App.GetState().then((d) => { datos = d; });
+  document.querySelector('#pronto').onclick = (e) => { e.target.textContent = 'Van ' + datos.n++; };
+
+const $=(i)=>document.getElementById(i);let n=0;
+$('bien').onclick=()=>{$('bien').textContent='Bien '+(++n)};$('tapado').onclick=()=>n++;$('rompe').onclick=()=>{noExiste.nada()};$('promesa').onclick=()=>{Promise.reject(new Error('sin atender'))};
+$('icono').onclick=()=>{document.title='x';document.body.dataset.x=++n};$('llega').onclick=()=>{document.body.dataset.x=++n};$('abre').onclick=()=>{$('menu').hidden=!$('menu').hidden};$('dentro').onclick=()=>{$('menu').hidden=true};
+setInterval(()=>{$('reloj').textContent=Date.now()%1000},50);
+</script></html>
