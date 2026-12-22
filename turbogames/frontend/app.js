@@ -336,7 +336,7 @@
     const v = S.vault;
     const head = `<div class="sec-h"><span class="label">Acceso</span>${v.unlocked ? `<span class="mini">${ic("unlock")}</span>` : ""}</div>`;
     const user = `<div class="frow"><span class="k">Usuario</span><span class="v mono">${esc(a.name)}</span><span class="acts"><button class="ibtn" data-copy-field="name" title="Copiar">${ic("copy")}</button></span></div>`;
-    if (v.damaged) return head + user + `<div class="warn-box red">El archivo de la bóveda está dañado: ${esc(v.damaged)}</div>`;
+    if (v.damaged) return head + user + `<div class="warn-box red">No se puede leer la bóveda: ${esc(v.damaged)}${v.rescue ? `<div style="margin-top:10px"><button class="btn primary xs" data-act="vault-rescue">Recuperar la copia</button></div>` : ""}</div>`;
     if (!v.exists) {
       return head + user + `<div class="vault-cta"><div class="tile">${ic("shield")}</div><div class="txt"><b>Guarda su contraseña cifrada</b>Crea la bóveda con una contraseña maestra y tendrás todas a un clic.</div><button class="btn primary xs" data-act="vault-create">Crear</button></div>`;
     }
@@ -591,7 +591,7 @@
     if (S.games && !force && Date.now() - S.gamesAt < 30000) { renderGames(); return Promise.resolve(); }
     if (!S.games) $("#game-grid").innerHTML = `<div class="empty"><div class="spinner"></div><b>Leyendo tu biblioteca…</b></div>`;
     gamesLoading = api.Games().then((d) => {
-      S.games = d || { games: [], libraries: [] };
+      S.games = { games: (d && d.games) || [], libraries: (d && d.libraries) || [] };
       S.gamesAt = Date.now();
       renderGames();
       renderPills();
@@ -653,7 +653,7 @@
 
   function renderGameTagSelect() {
     const sel = $("#game-tag");
-    const gs = S.games.games;
+    const gs = S.games.games || [];
     const tags = [...new Set(gs.flatMap((g) => g.tags || []))].sort((a, b) => a.localeCompare(b, "es"));
     const cols = [...new Set(gs.flatMap((g) => g.collections || []))].sort((a, b) => a.localeCompare(b, "es"));
     const anyMods = gs.some((g) => g.mods);
@@ -909,7 +909,7 @@
   // juegos de la pestaña: los que tienen Workshop o mods en este PC, y los de
   // presets que te han pasado aunque no tengas el juego
   function modGames() {
-    const list = S.games ? S.games.games.filter((g) => g.workshop || g.mods) : [];
+    const list = S.games ? (S.games.games || []).filter((g) => g.workshop || g.mods) : [];
     for (const p of MS.presets || []) {
       if (!list.some((g) => g.appid === p.appid)) list.push({ appid: p.appid, name: p.game || ("Juego " + p.appid), mods: 0, workshop: true, players: [], tags: [], collections: [], notOwned: true });
     }
@@ -1441,7 +1441,7 @@
       : `<button class="ibtn danger" data-unsub="${m.id}" title="Quitar la suscripción">${ic("minus")}</button>`;
     const sel = MS.sel && MS.sel.kind === "mod" && MS.sel.id === m.id;
     return `<div class="mrow${sel ? " sel" : ""}${!m.subscribed && mode !== "search" ? " dim" : ""}${MS.checked.has(m.id) ? " checked" : ""}" data-mod="${m.id}">
-      <input type="checkbox" class="ck" data-check="${m.id}"${MS.checked.has(m.id) ? " checked" : ""} title="Elegir (Mayús para elegir varios seguidos)">
+      <label class="ckz"><input type="checkbox" class="ck" data-check="${m.id}"${MS.checked.has(m.id) ? " checked" : ""} title="Elegir (Mayús para elegir varios seguidos)"></label>
       ${thumbMod(m)}
       <div class="mtxt"><div class="mn" title="${esc(m.title)}">${esc(m.title)}</div><div class="ms">${sub.join(" · ") || "&nbsp;"}</div></div>
       <div class="mchips">${modChips(m, mode)}</div>
@@ -1466,7 +1466,7 @@
     const sel = MS.sel && MS.sel.kind === "mod" && MS.sel.id === m.id;
     const tags = [...(m.myTags || []).map((t) => `<span class="chip from">#${esc(t)}</span>`), ...(m.tags || []).slice(0, 6).map((t) => `<span class="chip tag clickable" data-wtag="${esc(t)}">${esc(t)}</span>`)].join("");
     return `<div class="mrow drow${sel ? " sel" : ""}${!m.subscribed && mode !== "search" ? " dim" : ""}${MS.checked.has(m.id) ? " checked" : ""}" data-mod="${m.id}">
-      <input type="checkbox" class="ck" data-check="${m.id}"${MS.checked.has(m.id) ? " checked" : ""} title="Elegir (Mayús para elegir varios seguidos)">
+      <label class="ckz"><input type="checkbox" class="ck" data-check="${m.id}"${MS.checked.has(m.id) ? " checked" : ""} title="Elegir (Mayús para elegir varios seguidos)"></label>
       ${modImg(m, "big")}
       <div class="mtxt">
         <div class="mn" title="${esc(m.title)}">${esc(m.title)}</div>
@@ -1488,7 +1488,7 @@
     const sel = MS.sel && MS.sel.kind === "mod" && MS.sel.id === m.id;
     return `<div class="mcard${sel ? " sel" : ""}${!m.subscribed && mode !== "search" ? " dim" : ""}${MS.checked.has(m.id) ? " checked" : ""}" data-mod="${m.id}">
       <div class="mc-img">${modImg(m, "card")}
-        <input type="checkbox" class="ck" data-check="${m.id}"${MS.checked.has(m.id) ? " checked" : ""} title="Elegir">
+        <label class="ckz"><input type="checkbox" class="ck" data-check="${m.id}"${MS.checked.has(m.id) ? " checked" : ""} title="Elegir"></label>
         <div class="mc-chips">${modChips({ ...m, myTags: [] }, mode)}</div>
         <div class="mc-act">${modAct(m)}</div>
       </div>
@@ -1579,7 +1579,7 @@
     for (const t of p.tags || []) chips.push(`<span class="chip tag">#${esc(t)}</span>`);
     const sel = MS.sel && MS.sel.kind === "preset" && MS.sel.id === p.id;
     return `<div class="pcard${sel ? " sel" : ""}${p.auto ? " auto" : ""}" data-preset="${esc(p.id)}">
-      <div class="ph"><input type="checkbox" class="ck" data-pcheck="${esc(p.id)}"${MS.pchecked.has(p.id) ? " checked" : ""} title="Elegir para activar varios juntos">
+      <div class="ph"><label class="ckz"><input type="checkbox" class="ck" data-pcheck="${esc(p.id)}"${MS.pchecked.has(p.id) ? " checked" : ""} title="Elegir para activar varios juntos"></label>
         <div class="pt"><div class="pn" title="${esc(p.name)}">${esc(p.name)}</div><div class="pg">${plural(p.mods.length, "mod", "mods")}${p.author && p.author !== p.from ? " · hecho por " + esc(p.author) : ""} · ${esc(ago(p.updated) || fmtDate(p.updated))}</div></div>
         <button class="ibtn" data-pmenu="${esc(p.id)}" title="Más opciones">${ic("more")}</button></div>
       <div class="pchips">${chips.join("")}</div>
@@ -2263,6 +2263,7 @@
     if (rf) { removeFilter(rf.dataset.rmf); return; }
     const gal = t.closest("[data-gal]");
     if (gal) { const d = MS.sel && MS.info.get(MS.sel.id); if (d && d.gallery && d.gallery.length) openLightbox(d.gallery, +gal.dataset.gal); return; }
+    if (t.classList.contains("ckz")) return; // el margen de la casilla: ya la marca el navegador
     const ck = t.closest("[data-check]");
     if (ck) {
       const id = +ck.dataset.check;
@@ -2358,7 +2359,7 @@
   });
   $("#mod-list").addEventListener("dblclick", (e) => {
     const card = e.target.closest("[data-preset]");
-    if (card && !e.target.closest("button,input")) { const p = presetById(card.dataset.preset); if (p) activatePresets([p], true); }
+    if (card && !e.target.closest("button,input,label")) { const p = presetById(card.dataset.preset); if (p) activatePresets([p], true); }
   });
   // fichas: se guardan al salir de cada campo
   $("#mod-detail").addEventListener("change", (e) => {
@@ -2458,6 +2459,10 @@
 
   let vaultThen = null;
   function openVault(mode, then) {
+    if (mode === "create" && S.vault.damaged) { // hay bóveda, pero no se puede leer: no se crea otra encima
+      if (!S.vault.rescue) { toast("No se puede leer la bóveda: " + S.vault.damaged + ". No se ha borrado nada: el archivo sigue en la carpeta de datos.", "error"); return; }
+      mode = "rescue";
+    }
     vaultThen = then || null;
     const m = $("#m-vault"), f = $("#mv-form"), go = $("#mv-go");
     m.dataset.mode = mode;
@@ -2469,10 +2474,18 @@
         ${pwField("mv-a", "Contraseña maestra", "new-password")}<div class="strength"><i id="mv-str"></i></div><div class="hint" id="mv-strt">Al menos 12 caracteres. Mejor una frase larga que no uses en otro sitio.</div><div style="height:12px"></div>
         ${pwField("mv-b", "Repítela", "new-password")}<div class="hint" id="mv-err"></div>`;
       go.textContent = "Crear bóveda";
+      if (S.vault.rescue) {
+        f.insertAdjacentHTML("afterbegin", `<div class="warn-box" style="margin-bottom:14px">Hay una copia de una bóveda anterior en este PC. <button type="button" class="btn ghost xs" id="mv-rescue">Recuperarla</button></div>`);
+        $("#mv-rescue").onclick = () => openVault("rescue", vaultThen);
+      }
     } else if (mode === "unlock") {
       $("#mv-title").textContent = "Abrir la bóveda";
       f.innerHTML = `<div class="v-hero"><div class="tile">${ic("lock")}</div><p>Escribe la contraseña maestra. Se cerrará sola tras ${S.settings.lockMinutes || 5} min sin usarla.</p></div>${pwField("mv-a", "Contraseña maestra", "current-password")}<div class="hint" id="mv-err"></div>`;
       go.textContent = "Abrir";
+    } else if (mode === "rescue") {
+      $("#mv-title").textContent = "Recuperar la bóveda";
+      f.innerHTML = `<div class="v-hero"><div class="tile">${ic("shield")}</div><p>El archivo de la bóveda no se puede leer, pero TurboGAMES guarda siempre la versión anterior y está entera. Escribe tu contraseña maestra para volver a ella: solo puede faltarle el último cambio. El archivo dañado se queda guardado al lado.</p></div>${pwField("mv-a", "Contraseña maestra", "current-password")}<div class="hint" id="mv-err"></div>`;
+      go.textContent = "Recuperar";
     } else if (mode === "change") {
       $("#mv-title").textContent = "Cambiar la contraseña maestra";
       f.innerHTML = `${pwField("mv-o", "Contraseña maestra actual", "current-password")}${pwField("mv-a", "Nueva contraseña maestra", "new-password")}<div class="strength"><i id="mv-str"></i></div><div class="hint" id="mv-strt">Al menos 12 caracteres.</div><div style="height:12px"></div>${pwField("mv-b", "Repite la nueva", "new-password")}<div class="hint" id="mv-err"></div>`;
@@ -2511,12 +2524,13 @@
     try {
       if (mode === "create") S.vault = await api.VaultCreate(a);
       else if (mode === "unlock") S.vault = await api.VaultUnlock(a);
+      else if (mode === "rescue") S.vault = await api.VaultRescue(a);
       else if (mode === "change") S.vault = await api.VaultChangeMaster(val("#mv-o"), a);
       else if (mode === "destroy") S.vault = await api.VaultDestroy(a);
       m.hidden = true;
       S.secrets.clear(); S.reveal.clear();
       renderVaultBtn();
-      toast({ create: "Bóveda creada", unlock: "Bóveda abierta", change: "Contraseña maestra cambiada", destroy: "Bóveda borrada" }[mode]);
+      toast({ create: "Bóveda creada", rescue: "Bóveda recuperada", unlock: "Bóveda abierta", change: "Contraseña maestra cambiada", destroy: "Bóveda borrada" }[mode]);
       await loadAccounts();
       const then = vaultThen; vaultThen = null;
       if (then && S.vault.unlocked) then();
@@ -2557,7 +2571,10 @@
 
   async function vaultClick() {
     await refreshVault();
-    if (S.vault.damaged) { toast("El archivo de la bóveda está dañado: " + S.vault.damaged, "error"); return; }
+    if (S.vault.damaged) {
+      openVault("create"); // enseña cómo recuperarla
+      return;
+    }
     if (!S.vault.exists) openVault("create");
     else if (!S.vault.unlocked) openVault("unlock");
     else openVaultPop();
@@ -2859,7 +2876,7 @@
   function toast(text, kind = "ok", secs) {
     const el = document.createElement("div");
     el.className = "toast " + kind;
-    el.innerHTML = ic(kind === "error" ? "alert" : kind === "secret" ? "lock" : "check") + `<span>${esc(text)}</span>`;
+    el.innerHTML = ic(kind === "error" ? "alert" : kind === "secret" ? "lock" : "check") + `<span>${esc(sinJerga(text))}</span>`;
     let dur = kind === "error" ? 6000 : 2800;
     if (kind === "secret" && secs) {
       dur = Math.min(secs, 8) * 1000;
@@ -2871,6 +2888,7 @@
     $("#toasts").appendChild(el);
     setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 260); }, dur);
   }
+  window.avisar = (t) => toast(t, "error");
 
   function wireEyes(root) {
     $$("[data-eye]", root).forEach((b) => {
@@ -3278,7 +3296,7 @@
       { appid: 1304930, name: "The Outlast Trials", type: "game", installed: false, dir: "", library: "", size: 0, updated: 0, lastPlayed: 0, minutes: 0, owner: "", players: [], inLibrary: ["76561198000000002"], running: false },
       { appid: 4900640, name: "Shreddead Demo", type: "demo", installed: true, dir: "C:\\Games\\Shreddead", library: "C:\\", size: 420e6, updated: now - 86400 * 5, lastPlayed: now - 86400 * 6, minutes: 75, owner: "76561198000000001", players: [{ key: "nightowl_99", name: "nightowl_99", persona: "NightOwl", steamId: "76561198000000001", minutes: 75, lastPlayed: now - 86400 * 6 }], running: false },
     ];
-    let vault = { exists: true, unlocked: false, lockMinutes: 5, locksIn: 0 };
+    let vault = /[?&]danada\b/.test(location.search) ? { exists: false, unlocked: false, lockMinutes: 5, locksIn: 0, damaged: "el archivo de la bóveda está dañado", rescue: true } : { exists: true, unlocked: false, lockMinutes: 5, locksIn: 0 };
     // mods de muestra
     const myTags = { 2009463077: ["imprescindible"], 1561769193: ["imprescindible", "base"] };
     const mk = (id, title, author, size, o = {}) => ({ id, appid: o.appid || 294100, title, author, myTags: myTags[id] || [], since: now - 86400 * (id % 40), summary: "Añade " + title.toLowerCase() + " al juego con nuevas mecánicas, objetos y opciones. Compatible con la última versión y con los mods más usados.", owner: "7656119800" + id, preview: false, size, updated: now - 86400 * (o.days || 12), tags: o.tags || [], votesUp: o.up || 900, votesDown: o.down || 40, score: .9, hasVotes: true, subscriptions: o.subs || 120000, comments: 40, children: o.children || [], missing: !!o.missing, banned: false, collection: false, known: true, subscribed: o.sub !== false, subscribedBy: o.sub === false ? "" : "76561198000000001", installed: o.inst !== false, dir: o.inst === false ? "" : "C:\\Program Files (x86)\\Steam\\steamapps\\workshop\\content\\294100\\" + id, diskSize: o.inst === false ? 0 : size, needsUpdate: !!o.upd, downloading: !!o.dl, pending: false, progress: o.dl ? .42 : 0 });
@@ -3350,6 +3368,7 @@
       async VaultState() { return vault; },
       async VaultCreate(m) { await wait(400); vault = { ...vault, exists: true, unlocked: true, locksIn: 300 }; return vault; },
       async VaultUnlock(m) { await wait(400); if (m !== "maestra123") throw "Contraseña maestra incorrecta"; vault = { ...vault, unlocked: true, locksIn: 300 }; return vault; },
+      async VaultRescue(m) { await wait(400); if (m !== "maestra123") throw "Contraseña maestra incorrecta"; vault = { exists: true, unlocked: true, lockMinutes: 5, locksIn: 300 }; return vault; },
       async VaultLock() { vault = { ...vault, unlocked: false }; return vault; },
       async VaultTouch() { return vault; },
       async VaultGet(name) { if (!vault.unlocked) throw "La bóveda está cerrada"; return secrets[name.toLowerCase()] || {}; },

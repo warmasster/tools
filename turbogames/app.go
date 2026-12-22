@@ -19,8 +19,6 @@ import (
 	"turbogames/internal/vault"
 )
 
-const version = "1.1.2"
-
 type App struct {
 	ctx context.Context
 
@@ -104,6 +102,9 @@ func (a *App) startup(ctx context.Context) {
 	// oscuro y la pantalla de carga de la interfaz.
 	runtime.WindowShow(ctx)
 	go a.watch(ctx)
+	go vigilaAvisos(ctx, func(t string) {
+		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.WarningDialog, Title: "TurboGAMES", Message: t})
+	})
 	a.watchSession()
 }
 

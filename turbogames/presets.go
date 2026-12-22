@@ -59,11 +59,7 @@ type presetStore struct {
 
 func loadPresetStore(path string) *presetStore {
 	s := &presetStore{path: path}
-	if err := loadJSON(path, &s.items); err != nil && !os.IsNotExist(err) {
-		// dañado: se aparta en vez de pisarlo
-		os.Rename(path, path+".dañado-"+time.Now().Format("20060102-150405"))
-		s.items = nil
-	}
+	_ = loadJSON(path, &s.items)
 	return s
 }
 

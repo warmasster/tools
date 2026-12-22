@@ -28,7 +28,7 @@ Todas tus cuentas de Steam a un clic, sin el límite del selector de Steam, con 
 - **Copiar sin dejar rastro**: lo que copias de la bóveda no entra en el historial del portapapeles de Windows (Win+V) ni en el portapapeles en la nube, y se borra solo a los 20 s (configurable) si no has copiado otra cosa después.
 - **Se cierra sola** tras 5 minutos sin usarla (configurable), al bloquear Windows (Win+L), al suspender el PC y siempre al cerrar TurboGAMES.
 - Desde el candado de la barra de título: cerrarla, cambiar la contraseña maestra o borrarla entera.
-- El archivo es `%APPDATA%\TurboGAMES\boveda.dat` (y `boveda.dat.bak`, la versión anterior por si el disco falla a mitad de guardar).
+- El archivo es `%APPDATA%\TurboGAMES\boveda.dat` (y `boveda.dat.bak`, la versión anterior por si el disco falla a mitad de guardar). Si la bóveda se daña, TurboGAMES ofrece recuperar esa copia con tu contraseña maestra; el archivo dañado no se borra.
 
 ## Juegos
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"os"
 	"path/filepath"
 
@@ -16,6 +17,22 @@ import (
 
 //go:embed all:frontend
 var assets embed.FS
+
+//go:embed wails.json
+var wailsJSON []byte
+
+// version sale de wails.json (info.productVersion), que es lo que publica el workflow.
+var version = func() string {
+	var w struct {
+		Info struct {
+			ProductVersion string `json:"productVersion"`
+		} `json:"info"`
+	}
+	if json.Unmarshal(wailsJSON, &w) == nil && w.Info.ProductVersion != "" {
+		return w.Info.ProductVersion
+	}
+	return "0.0.0"
+}()
 
 func main() {
 	// proceso aparte del Workshop (ver workshop_host.go)

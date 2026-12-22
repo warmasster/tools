@@ -8,8 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -46,7 +44,7 @@ type wsCache struct {
 
 func loadWsCache(path string) *wsCache {
 	c := &wsCache{path: path}
-	_ = loadJSON(path, c)
+	_ = leeCache(path, c)
 	if c.Items == nil {
 		c.Items = map[uint64]*wsEntry{}
 	}
@@ -59,8 +57,7 @@ func loadWsCache(path string) *wsCache {
 func (c *wsCache) save() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_ = os.MkdirAll(filepath.Dir(c.path), 0o755)
-	_ = saveJSON(c.path, c)
+	_ = guardaCache(c.path, c)
 }
 
 func (c *wsCache) get(id uint64) (wsEntry, bool) {

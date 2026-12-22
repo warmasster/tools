@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,9 +30,7 @@ type modStore struct {
 
 func loadModStore(path string) *modStore {
 	s := &modStore{path: path}
-	if err := loadJSON(path, s); err != nil && !os.IsNotExist(err) {
-		os.Rename(path, path+".dañado-"+time.Now().Format("20060102-150405"))
-	}
+	_ = loadJSON(path, s)
 	if s.Tags == nil {
 		s.Tags = map[string][]string{}
 	}
@@ -43,7 +40,7 @@ func loadModStore(path string) *modStore {
 	return s
 }
 
-func (s *modStore) saveLocked() error { return saveJSON(s.path, s) }
+func (s *modStore) saveLocked() error { return guardaOAvisa(s.path, s) }
 
 func (s *modStore) tags(id uint64) []string {
 	s.mu.Lock()

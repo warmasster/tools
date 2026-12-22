@@ -14,6 +14,7 @@ type VaultState struct {
 	Exists      bool   `json:"exists"`
 	Unlocked    bool   `json:"unlocked"`
 	Damaged     string `json:"damaged,omitempty"`
+	Rescue      bool   `json:"rescue,omitempty"` // no se puede leer, pero hay una copia entera
 	LockMinutes int    `json:"lockMinutes"`
 	LocksIn     int    `json:"locksIn"` // segundos hasta que se cierre sola
 }
@@ -22,7 +23,9 @@ func (a *App) VaultState() VaultState {
 	s := VaultState{Exists: a.vault.Exists(), Unlocked: a.vault.Unlocked(), LockMinutes: a.getSettings().LockMinutes}
 	if err := a.vault.Damaged(); err != nil {
 		s.Damaged = err.Error()
+		s.Exists, s.Unlocked = a.vault.Exists(), a.vault.Unlocked()
 	}
+	s.Rescue = a.vault.CanRescue()
 	if s.Unlocked {
 		a.vmu.Lock()
 		left := time.Until(a.lastUse.Add(time.Duration(s.LockMinutes) * time.Minute))
@@ -75,6 +78,16 @@ func (a *App) VaultCreate(master string) (VaultState, error) {
 // VaultUnlock abre la bóveda.
 func (a *App) VaultUnlock(master string) (VaultState, error) {
 	err := a.vault.Unlock(master)
+	if err == nil {
+		a.touchVault()
+		a.syncSecretFlags()
+	}
+	return a.VaultState(), vaultErr(err)
+}
+
+// VaultRescue recupera la copia automática cuando la bóveda está dañada.
+func (a *App) VaultRescue(master string) (VaultState, error) {
+	err := a.vault.Rescue(master)
 	if err == nil {
 		a.touchVault()
 		a.syncSecretFlags()

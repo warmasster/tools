@@ -1,10 +1,8 @@
 package main
 
 import (
-	"os"
 	"strconv"
 	"sync"
-	"time"
 )
 
 // GameMeta es lo que TurboGAMES guarda de cada juego (en juegos.json): por ahora,
@@ -21,9 +19,7 @@ type gameMetaStore struct {
 
 func loadGameMetaStore(path string) *gameMetaStore {
 	s := &gameMetaStore{path: path, items: map[string]*GameMeta{}}
-	if err := loadJSON(path, &s.items); err != nil && !os.IsNotExist(err) {
-		os.Rename(path, path+".dañado-"+time.Now().Format("20060102-150405"))
-	}
+	_ = loadJSON(path, &s.items)
 	if s.items == nil {
 		s.items = map[string]*GameMeta{}
 	}

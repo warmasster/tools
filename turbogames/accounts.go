@@ -40,16 +40,11 @@ func keyOf(name string) string { return strings.ToLower(strings.TrimSpace(name))
 func loadMetaStore(path string) *metaStore {
 	s := &metaStore{path: path, items: map[string]*Meta{}}
 	var list []*Meta
-	if err := loadJSON(path, &list); err == nil {
-		for _, m := range list {
-			if m != nil && keyOf(m.Name) != "" {
-				s.items[keyOf(m.Name)] = m
-			}
+	_ = loadJSON(path, &list) // si está dañado, lo aparta y recupera la copia (ver guardado.go)
+	for _, m := range list {
+		if m != nil && keyOf(m.Name) != "" {
+			s.items[keyOf(m.Name)] = m
 		}
-	} else if !os.IsNotExist(err) {
-		// Dañado: se aparta en vez de pisarlo con el siguiente guardado (se perderían
-		// apodos, notas y etiquetas de todas las cuentas).
-		os.Rename(path, path+".dañado-"+time.Now().Format("20060102-150405"))
 	}
 	return s
 }

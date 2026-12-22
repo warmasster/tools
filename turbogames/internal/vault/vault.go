@@ -112,14 +112,74 @@ func (v *Vault) reload() {
 		}
 		return
 	}
+	v.file, v.err = parseFile(b)
+}
+
+func parseFile(b []byte) (*fileData, error) {
 	var f fileData
 	if err := json.Unmarshal(b, &f); err != nil || f.V != fileVersion || f.KDF.Alg != "argon2id" || len(f.KDF.Salt) < 16 || len(f.Nonce) != 12 ||
 		// Parámetros fuera de rango: con t=0 Argon2 falla y con m enorme se queda sin memoria.
 		f.KDF.Time < 1 || f.KDF.Time > 10 || f.KDF.Memory < 8*1024 || f.KDF.Memory > 1024*1024 || f.KDF.Threads < 1 || f.KDF.Threads > 16 {
-		v.err = ErrCorrupted
-		return
+		return nil, ErrCorrupted
 	}
-	v.file = &f
+	return &f, nil
+}
+
+// backup lee la copia automática (.bak): la versión anterior al último cambio.
+func (v *Vault) backup() ([]byte, *fileData, error) {
+	b, err := os.ReadFile(v.path + ".bak")
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := parseFile(b)
+	return b, f, err
+}
+
+// CanRescue: la bóveda está dañada o ha desaparecido, pero su copia está entera.
+func (v *Vault) CanRescue() bool {
+	v.mu.Lock()
+	broken := v.file == nil && (v.err == nil || errors.Is(v.err, ErrCorrupted))
+	v.mu.Unlock()
+	if !broken {
+		return false
+	}
+	_, f, err := v.backup()
+	return err == nil && f != nil
+}
+
+// Rescue vuelve a la copia automática y la deja abierta. El archivo dañado no se
+// borra: se queda al lado con otro nombre.
+func (v *Vault) Rescue(master string) error {
+	if !v.CanRescue() {
+		return errors.New("no hay ninguna copia que recuperar")
+	}
+	b, f, err := v.backup()
+	if err != nil {
+		return err
+	}
+	key := derive(master, f.KDF)
+	data, err := decrypt(key, f)
+	if err != nil {
+		wipe(key)
+		return err
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if _, serr := os.Stat(v.path); serr == nil {
+		err = os.Rename(v.path, v.path+".dañado-"+time.Now().Format("20060102-150405"))
+	}
+	if err == nil {
+		err = writeSynced(v.path, b)
+	}
+	if err != nil {
+		wipe(key)
+		return err
+	}
+	if v.key != nil {
+		wipe(v.key)
+	}
+	v.file, v.err, v.key, v.data = f, nil, key, data
+	return nil
 }
 
 // Exists dice si ya se ha creado la bóveda.
@@ -133,6 +193,9 @@ func (v *Vault) Exists() bool {
 func (v *Vault) Damaged() error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.err != nil && v.key == nil {
+		v.reload() // a lo mejor solo lo tenía cogido otro programa
+	}
 	return v.err
 }
 
@@ -186,6 +249,12 @@ func (v *Vault) Create(master string) error {
 	// .bak, que es la versión buena anterior).
 	if _, err := os.Stat(v.path); v.err != nil || err == nil {
 		return errors.New("ya hay una bóveda en este PC aunque ahora no se puede leer: no se crea otra encima")
+	}
+	// Una copia de una bóveda anterior tampoco se pisa: se aparta.
+	if _, err := os.Stat(v.path + ".bak"); err == nil {
+		if err := os.Rename(v.path+".bak", v.path+".anterior-"+time.Now().Format("20060102-150405")); err != nil {
+			return err
+		}
 	}
 	p := newParams()
 	key := derive(master, p)
@@ -474,8 +543,14 @@ func writeSynced(path string, data []byte) error {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil {
-		err = os.Rename(tmp, path)
+	for i := 0; err == nil; i++ { // el antivirus la puede tener cogida un instante
+		if err = os.Rename(tmp, path); err == nil {
+			return nil
+		}
+		if i < 15 {
+			time.Sleep(40 * time.Millisecond)
+			err = nil
+		}
 	}
 	if err != nil {
 		os.Remove(tmp)
