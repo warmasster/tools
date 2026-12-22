@@ -243,6 +243,12 @@ func (v *Vault) reload() {
 
 func readFile(path string) (*fileData, error) {
 	b, err := os.ReadFile(path)
+	// El antivirus o una copia de seguridad la pueden tener cogida un momento: eso no es
+	// una bóveda dañada.
+	for i := 0; err != nil && !errors.Is(err, os.ErrNotExist) && i < 8; i++ {
+		time.Sleep(60 * time.Millisecond)
+		b, err = os.ReadFile(path)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -278,6 +284,9 @@ func (v *Vault) Exists() bool {
 func (v *Vault) Damaged() error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.err != nil && v.key == nil {
+		v.reload() // puede que ya se deje leer
+	}
 	return v.err
 }
 
@@ -567,11 +576,15 @@ func writeAtomic(path string, data, prev []byte) error {
 		os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
+	var rerr error
+	for i := 0; i < 15; i++ { // el antivirus la puede tener cogida un instante
+		if rerr = os.Rename(tmp, path); rerr == nil {
+			return nil
+		}
+		time.Sleep(40 * time.Millisecond)
 	}
-	return nil
+	os.Remove(tmp)
+	return rerr
 }
 
 func (v *Vault) save() error { return v.write(v.key, v.file, v.data) }

@@ -113,7 +113,7 @@ Ctrl+F buscar (Esc borra la búsqueda) · Ctrl+N nueva · Ctrl+L cerrar la bóve
 | `TurboVAULT.exe --window` | La ventana (Wails). Solo la abre el agente; le pide todo a él y al cerrarla no queda nada en memoria. Con `--card`, la ventanita para confirmar una tarjeta con la contraseña maestra. |
 | `TurboVAULT.exe chrome-extension://…` | Puente que lanza Chrome (Native Messaging, `com.turbovault.native`). Pasa los mensajes de la extensión al agente. |
 
-Archivos: `%APPDATA%\TurboVAULT\boveda.tvault` (la bóveda; y `.bak`, la versión anterior por si el disco falla a mitad de guardar), `ajustes.json`, y en `%LOCALAPPDATA%\TurboVAULT` la extensión y un registro técnico sin datos personales.
+Archivos: `%APPDATA%\TurboVAULT\boveda.tvault` (la bóveda; y `.bak`, la versión anterior por si el disco falla a mitad de guardar: si la bóveda se daña, TurboVAULT ofrece recuperarla), `ajustes.json`, y en `%LOCALAPPDATA%\TurboVAULT` la extensión y un registro técnico sin datos personales.
 
 ## Compilar y probar
 

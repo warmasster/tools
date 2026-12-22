@@ -9,6 +9,7 @@ package main
 // equipo y al cerrar sesión.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -83,6 +84,7 @@ type PairInfo struct {
 type State struct {
 	Exists     bool      `json:"exists"`
 	Damaged    string    `json:"damaged,omitempty"`
+	Rescue     bool      `json:"rescue,omitempty"` // hay una copia automática de justo antes (.bak)
 	Unlocked   bool      `json:"unlocked"`
 	Expires    int64     `json:"expires,omitempty"` // ms
 	Now        int64     `json:"now"`               // ms
@@ -200,6 +202,9 @@ func runAgent() int {
 	a.srv = srv
 	logf("agente %s en marcha", version)
 	a.tray = startTray(a)
+	ctx, fin := context.WithCancel(context.Background())
+	defer fin()
+	go vigilaAvisos(ctx, func(t string) { a.tray.notify("TurboVAULT: tus ajustes", t) })
 	go a.backupLoop()
 	a.requestBackup()
 	<-a.quit
@@ -382,6 +387,7 @@ func (a *Agent) stateFor(cs *connState) State {
 	}
 	if err := a.v.Damaged(); err != nil {
 		st.Damaged = err.Error()
+		st.Rescue = vault.LooksLikeVault(rescuePath())
 	}
 	a.mu.Lock()
 	if st.Unlocked {

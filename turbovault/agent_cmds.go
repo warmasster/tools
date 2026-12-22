@@ -522,6 +522,9 @@ func (a *Agent) appCmd(cmd string, raw json.RawMessage) (any, error) {
 	case "checkBackup":
 		var p struct{ Path, Master string }
 		decode(raw, &p)
+		if p.Path == "auto" {
+			p.Path = rescuePath()
+		}
 		if !vault.LooksLikeVault(p.Path) {
 			return nil, errCode("invalid", "Ese archivo no es una copia de TurboVAULT.")
 		}
@@ -545,6 +548,9 @@ func (a *Agent) appCmd(cmd string, raw json.RawMessage) (any, error) {
 	case "restore":
 		var p struct{ Path, Master string }
 		decode(raw, &p)
+		if p.Path == "auto" {
+			p.Path = rescuePath()
+		}
 		if winsec.SamePath(p.Path, vaultPath()) {
 			return nil, errCode("invalid", "Esa es la bóveda que ya estás usando.")
 		}

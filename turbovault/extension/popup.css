@@ -1,6 +1,6 @@
 :root {
   --bg: #0d0e16; --panel: rgba(255,255,255,.04); --brd: rgba(255,255,255,.08); --brd2: rgba(255,255,255,.13);
-  --txt: #eceef8; --muted: #9196ae; --dim: #5f6580; --ok: #34d399; --warn: #fbbf24; --bad: #f87171; --c: #22d3ee;
+  --txt: #eceef8; --muted: #9196ae; --dim: #7f86a6; --ok: #34d399; --warn: #fbbf24; --bad: #f87171; --c: #22d3ee;
   --grad: linear-gradient(135deg, #8b5cf6 0%, #6366f1 45%, #06b6d4 100%);
   color-scheme: dark;
 }

@@ -51,16 +51,13 @@ func runUI(mode string) {
 	_ = winsec.HardenExistingThreads()
 	_ = winsec.BlockInjection(false)
 	app := &App{mode: mode}
-	w, h := 1180, 760
-	if mode != "" {
-		w, h = 440, 600
-	}
+	w, h, minW, minH := windowSize(mode)
 	opts := &options.App{
 		Title:            "TurboVAULT",
 		Width:            w,
 		Height:           h,
-		MinWidth:         400,
-		MinHeight:        520,
+		MinWidth:         minW,
+		MinHeight:        minH,
 		Frameless:        true,
 		BackgroundColour: &options.RGBA{R: 10, G: 11, B: 18, A: 255},
 		AssetServer:      &assetserver.Options{Assets: assets},
@@ -206,12 +203,19 @@ func (a *App) SetMode(m string) {
 	a.mu.Lock()
 	a.mode = m
 	a.mu.Unlock()
-	if m == "" {
-		runtime.WindowSetSize(a.ctx, 1180, 760)
-	} else {
-		runtime.WindowSetSize(a.ctx, 440, 600)
-	}
+	w, h, minW, minH := windowSize(m)
+	runtime.WindowSetMinSize(a.ctx, minW, minH) // antes que el tamaño: si no, no dejaría encoger
+	runtime.WindowSetSize(a.ctx, w, h)
 	runtime.WindowCenter(a.ctx)
+}
+
+// windowSize da el tamaño de cada ventana y hasta dónde se puede encoger. La completa no
+// puede ser tan pequeña como la de desbloquear: la lista y la ficha se montaban.
+func windowSize(mode string) (w, h, minW, minH int) {
+	if mode != "" {
+		return 440, 600, 400, 520
+	}
+	return 1180, 760, 840, 560
 }
 
 func modeArg(m string) []string {

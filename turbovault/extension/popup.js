@@ -77,8 +77,9 @@
         <p>Por seguridad, TurboVAULT solo da contraseñas a navegadores que tú apruebas. Pulsa «Vincular» y confirma en TurboVAULT que ves este código:</p>
         <div class="code">${esc(info.code)}</div><button class="btn" id="pair">Vincular</button></div>`;
       $('#pair').onclick = async (e) => {
-        e.currentTarget.disabled = true;
-        try { await bg({ type: 'pair' }); toast('Confirma en la ventana de TurboVAULT'); } catch (err) { toast(err.message); e.currentTarget.disabled = false; }
+        const b = e.currentTarget; // después del await ya no está en el evento
+        b.disabled = true;
+        try { await bg({ type: 'pair' }); toast('Confirma en la ventana de TurboVAULT'); } catch (err) { toast(err.message); b.disabled = false; }
       };
       return;
     }
@@ -112,7 +113,7 @@
 
   function row(m, canFill) {
     return `<div class="item"><div class="av" style="--c2:${colorOf(m.host || m.title)}">${esc((m.title || '?').charAt(0))}</div>
-      <div class="tx"><b>${esc(m.title)}</b><span>${esc(m.username || m.host || '')}</span></div>
+      <div class="tx"><b title="${esc(m.title)}">${esc(m.title)}</b><span title="${esc(m.username || m.host || '')}">${esc(m.username || m.host || '')}</span></div>
       <div class="acts">
         ${m.username ? `<button class="ib" data-c="username" data-id="${esc(m.id)}" title="Copiar usuario">${ic('user')}</button>` : ''}
         ${m.hasPassword ? `<button class="ib" data-c="password" data-id="${esc(m.id)}" title="Copiar contraseña">${ic('key')}</button>` : ''}

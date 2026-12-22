@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"sync"
@@ -22,7 +21,10 @@ func dataDir() string {
 	return filepath.Join(base, "TurboVAULT")
 }
 
-func vaultPath() string    { return filepath.Join(dataDir(), "boveda.tvault") }
+func vaultPath() string { return filepath.Join(dataDir(), "boveda.tvault") }
+
+// rescuePath es la copia que se guarda sola justo antes de cada cambio de la bóveda.
+func rescuePath() string   { return vaultPath() + ".bak" }
 func settingsPath() string { return filepath.Join(dataDir(), "ajustes.json") }
 
 // localDir es para lo que no hace falta que viaje con el perfil (la extensión,
@@ -125,9 +127,7 @@ func getSettings() Settings {
 	defer settingsMu.Unlock()
 	if settings == nil {
 		s := defaultSettings()
-		if b, err := os.ReadFile(settingsPath()); err == nil {
-			_ = json.Unmarshal(b, &s)
-		}
+		_ = loadJSON(settingsPath(), &s)
 		s.sanitize()
 		settings = &s
 	}
@@ -143,13 +143,8 @@ func updateSettings(fn func(s *Settings)) Settings {
 	defer settingsMu.Unlock()
 	fn(settings)
 	settings.sanitize()
-	if b, err := json.MarshalIndent(settings, "", "  "); err == nil {
-		os.MkdirAll(dataDir(), 0o700)
-		tmp := settingsPath() + ".tmp"
-		if os.WriteFile(tmp, b, 0o600) == nil {
-			os.Rename(tmp, settingsPath())
-		}
-	}
+	os.MkdirAll(dataDir(), 0o700)
+	guardaOAvisa(settingsPath(), settings)
 	c := *settings
 	c.Backups = append([]BackupTarget(nil), settings.Backups...)
 	return c

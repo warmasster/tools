@@ -78,7 +78,7 @@
     const el = document.createElement('div');
     el.className = `toast ${kind}`;
     const iconName = kind === 'error' ? 'err' : kind === 'secret' ? 'shieldOk' : kind === 'warn' ? 'warn' : 'ok';
-    el.innerHTML = `${ic(iconName)}<span>${esc(msg)}</span>`;
+    el.innerHTML = `${ic(iconName)}<span>${esc(sinJerga(msg))}</span>`;
     if (opts.action) {
       const b = document.createElement('button');
       b.className = 'btn xs ghost';
@@ -99,6 +99,7 @@
     function close() { clearTimeout(t); el.classList.add('out'); setTimeout(() => el.remove(), 260); }
     return close;
   }
+  window.avisar = (t) => toast(t, 'error');
   const fail = (e) => toast(e.message || String(e), 'error');
 
   // ---------- modales ----------
@@ -146,7 +147,7 @@
       });
       const go = async () => {
         const pw = $('#am-pw', m.el).value;
-        if (!pw) return;
+        if (!pw) { $('#am-err', m.el).textContent = 'Escribe la contraseña maestra.'; $('#am-pw', m.el).focus(); return; }
         const b = $('#am-ok', m.el);
         b.classList.add('busy');
         try {
@@ -187,6 +188,7 @@
     ctxEl = m;
   }
   document.addEventListener('mousedown', (e) => { if (ctxEl && !ctxEl.contains(e.target)) closeCtx(); });
+  window.addEventListener('resize', closeCtx); // si no, al encoger la ventana se quedaba fuera
   document.addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea')) e.preventDefault(); });
 
   // ---------- estado ----------
@@ -448,10 +450,19 @@
     el.innerHTML = `<div class="lock-card">
       <div class="ok-big" style="background:rgba(248,113,113,.12);color:var(--bad)">${ic('warn')}</div>
       <h1>No se puede leer la bóveda</h1>
-      <p class="sub">${esc(S.state.damaged)}. Puedes restaurar una copia de seguridad.</p>
-      <button class="btn primary" id="lk-restore">${ic('upload')}Restaurar una copia</button>
-      <div class="lock-links"><button class="link" id="lk-folder">Abrir la carpeta de datos</button></div></div>`;
-    $('#lk-restore').onclick = restoreFlow;
+      <p class="sub">${esc(S.state.damaged)}. ${S.state.rescue ? 'TurboVAULT guardó una copia justo antes del último cambio: puedes recuperarla.' : 'Puedes restaurar una copia de seguridad.'} El archivo dañado no se borra.</p>
+      ${S.state.rescue ? `<button class="btn primary" id="lk-rescue">${ic('upload')}Recuperar la copia automática</button>` : ''}
+      <button class="btn ${S.state.rescue ? 'ghost' : 'primary'}" id="lk-restore">${ic('upload')}Restaurar una copia</button>
+      <div class="lock-links"><button class="link" id="lk-retry">Volver a intentar</button><button class="link" id="lk-folder">Abrir la carpeta de datos</button></div></div>`;
+    $('#lk-restore').onclick = () => restoreFlow();
+    if (S.state.rescue) $('#lk-rescue').onclick = () => restoreFlow('auto');
+    $('#lk-retry').onclick = async () => {
+      try {
+        S.state = await call('state');
+        if (S.state.damaged) toast('Sigue sin poderse leer', 'warn');
+        else renderLock();
+      } catch (e) { fail(e); }
+    };
     $('#lk-folder').onclick = async () => api.ShowInFolder(await api.DataFolder());
   }
 
@@ -480,7 +491,7 @@
     pw.addEventListener('keyup', (e) => { $('#lk-caps').hidden = !(e.getModifierState && e.getModifierState('CapsLock')); });
     $('#lk-form').onsubmit = async (e) => {
       e.preventDefault();
-      if (!pw.value) return;
+      if (!pw.value) { $('#lk-err').textContent = 'Escribe tu contraseña maestra.'; pw.focus(); return; }
       const b = $('#lk-go');
       b.classList.add('busy');
       $('#lk-err').textContent = '';
@@ -495,7 +506,7 @@
       } finally { b.classList.remove('busy'); }
     };
     const r = $('#lk-restore');
-    if (r) r.onclick = restoreFlow;
+    if (r) r.onclick = () => restoreFlow();
     const f = $('#lk-full');
     if (f) f.onclick = () => setMode('');
     renderWait();
@@ -538,7 +549,7 @@
         <button class="btn primary wide" id="cr-start">${ic('key')}Crear mi bóveda</button>
         <div class="lock-links"><button class="link" id="lk-restore">Ya tengo una copia de TurboVAULT</button></div></div>`;
       $('#cr-start').onclick = () => { S.lockStep = 'master'; renderLock(); };
-      $('#lk-restore').onclick = restoreFlow;
+      $('#lk-restore').onclick = () => restoreFlow();
       return;
     }
     el.innerHTML = `<div class="lock-card wide" id="cr-card">
@@ -710,7 +721,7 @@
     $('#cq-no', root).onclick = () => answerCard(req.nonce, false);
     $('#cq-form', root).onsubmit = async (e) => {
       e.preventDefault();
-      if (!pw.value) return;
+      if (!pw.value) { $('#cq-err', root).textContent = 'Escribe tu contraseña maestra.'; pw.focus(); return; }
       const b = $('#cq-go', root);
       b.classList.add('busy');
       $('#cq-err', root).textContent = '';
@@ -785,7 +796,7 @@
         const sc = S.health.score;
         right = `<span class="badge ${sc >= 80 ? 'good' : sc >= 50 ? 'mid' : 'bad'}">${sc}</span>`;
       }
-      h += `<button class="nav-i ${cur === n.id ? 'on' : ''}" data-nav="${n.id}">${ic(n.icon)}<span>${esc(n.label)}</span>${right}</button>`;
+      h += `<button class="nav-i ${cur === n.id ? 'on' : ''}" data-nav="${n.id}" title="${esc(n.label)}">${ic(n.icon)}<span>${esc(n.label)}</span>${right}</button>`;
     }
     h += `<div class="side-foot">${ic('shieldOk')}Cifrada en este PC</div>`;
     $('#side').innerHTML = h;
@@ -1412,15 +1423,15 @@
       drawOpts(); regen();
     }));
     let cur = '';
-    const regen = debounce(async () => {
+    const regen = debounce(async (pedida) => {
       try {
         const g = await call('generate', o);
         cur = g.password;
         $('#g-out').innerHTML = colorPw(cur);
         meter('#g', g.strength);
-      } catch (e) { $('#g-out').textContent = e.message; }
+      } catch (e) { $('#g-out').textContent = e.message; if (pedida === true) fail(e); }
     }, 60);
-    $('#g-new').onclick = regen;
+    $('#g-new').onclick = () => regen(true);
     $('#g-copy').onclick = async () => {
       try { const r = await call('copyText', { text: cur, secret: true }); toast(`Copiada · se borra del portapapeles en ${r.clearIn} s`, 'secret', { bar: r.clearIn }); } catch (e) { fail(e); }
     };
@@ -1561,7 +1572,7 @@
   async function renderBackup() {
     const el = $('#backup');
     let targets = [];
-    try { targets = await call('backupTargets'); S.settings = await call('settings'); } catch (e) { fail(e); return; }
+    try { targets = (await call('backupTargets')) || []; S.settings = await call('settings'); } catch (e) { fail(e); return; }
     let tl = targets.map((t) => {
       const [kic, kname] = KIND[t.kind] || KIND.otro;
       const status = !t.connected ? '<span class="dot"></span> No conectado'
@@ -1596,7 +1607,7 @@
       if (!dir) return;
       try { const f = await call('backupNow', { path: dir }); toast('Copia guardada', 'ok', { action: 'Ver', onAction: () => api.ShowInFolder(f) }); } catch (e) { fail(e); }
     };
-    $('#bk-restore').onclick = restoreFlow;
+    $('#bk-restore').onclick = () => restoreFlow();
     $('#bk-import').onclick = importFlow;
     $('#bk-export').onclick = exportFlow;
     $$('[data-rm]').forEach((b) => (b.onclick = async () => {
@@ -1613,8 +1624,11 @@
     try { await call('addBackupTarget', { path: dir, keep: 10 }); toast('Copia automática configurada'); renderBackup(); } catch (e) { fail(e); }
   }
 
-  async function restoreFlow() {
-    const file = await api.PickFile('Elige una copia de TurboVAULT', 'Copias de TurboVAULT', '*.tvault');
+  async function restoreFlow(auto) {
+    let file = auto || '';
+    try {
+      file = file || await api.PickFile('Elige una copia de TurboVAULT', 'Copias de TurboVAULT', '*.tvault');
+    } catch (e) { fail(e); return; }
     if (!file) return;
     try { await call('checkBackup', { path: file }); } catch (e) { fail(e); return; }
     let info = null;

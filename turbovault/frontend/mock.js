@@ -5,7 +5,7 @@ window.__tvMock = function () {
   const handlers = {};
   const emit = (n, d) => (handlers[n] || []).forEach((f) => f(d));
   const now = () => Math.floor(Date.now() / 1000);
-  let unlocked = false, exists = !new URLSearchParams(location.search).has('nueva'), expires = 0, fails = 0;
+  let unlocked = false, danada = new URLSearchParams(location.search).has('danada'), exists = !danada && !new URLSearchParams(location.search).has('nueva'), expires = 0, fails = 0;
   let pending = null, cardReq = null;
   const settings = { cards: true, cardAsk: true, cardMask: true, sessionMin: 10, clipSeconds: 20, revealSec: 30, lockOnClose: false, lockOnMin: false, autoBreach: false, notifyFill: false, autostart: true, hideCapture: true, gen: { mode: 'random', length: 20, lower: true, upper: true, digits: true, symbols: true, noAmbiguous: false, words: 5, sep: '-', capitalize: true, number: true }, backups: [] };
   let n = 0;
@@ -48,7 +48,7 @@ window.__tvMock = function () {
     { t: now() - 86400, kind: 'lock', title: 'Se acabó el tiempo de la sesión', src: 'agente' },
     { t: now() - 86400 - 600, kind: 'add', title: 'Amazon', src: 'app' },
   ];
-  const state = () => ({ exists, unlocked, expires: unlocked ? expires : 0, now: Date.now(), sessionMin: settings.sessionMin, count: items.filter((i) => !i.deleted).length, version: 'muestra', fails, pair: unlocked ? pending : null, cardReq: unlocked ? cardReq : null });
+  const state = () => ({ ...(danada ? { damaged: 'El archivo de la bóveda está dañado', rescue: true } : {}), exists, unlocked, expires: unlocked ? expires : 0, now: Date.now(), sessionMin: settings.sessionMin, count: items.filter((i) => !i.deleted).length, version: 'muestra', fails, pair: unlocked ? pending : null, cardReq: unlocked ? cardReq : null });
   const push = () => setTimeout(() => emit('state', state()), 10);
   const ok = (data) => ({ ok: true, data });
   const err = (error, code = 'error') => ({ ok: false, error, code });
@@ -152,7 +152,7 @@ window.__tvMock = function () {
         case 'removeBackupTarget': settings.backups = settings.backups.filter((b) => b.id !== a.id); return ok(settings.backups);
         case 'backupNow': return ok(a.path ? a.path + '\\TurboVAULT-2026-10-24.tvault' : settings.backups);
         case 'checkBackup': return a.master && a.master !== 'maestra-de-prueba' ? err('La contraseña maestra de esa copia no es esa.', 'wrong') : ok(a.master ? { items: 8, created: now() - 86400 * 30, rev: 3 } : null);
-        case 'restore': return ok({ saved: '' });
+        case 'restore': danada = false; exists = true; unlocked = false; push(); return ok({ saved: '' });
       }
       return err('Orden desconocida: ' + cmd);
     },
