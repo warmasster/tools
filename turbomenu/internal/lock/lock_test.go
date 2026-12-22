@@ -160,6 +160,34 @@ func TestReleaseForce(t *testing.T) {
 	}
 }
 
+// Un programa terminado del que alguien guarda un «handle» sigue existiendo para Windows.
+func TestEndedProcessIsGone(t *testing.T) {
+	_, file := tempFile(t)
+	cmd := startHolder(t, file)
+	pid := uint32(cmd.Process.Pid)
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	if ended(pid) {
+		t.Fatal("aún está abierto")
+	}
+	if err := windows.TerminateProcess(h, 1); err != nil {
+		t.Fatal(err)
+	}
+	windows.WaitForSingleObject(h, 5000)
+	if !ended(pid) {
+		t.Error("ya ha terminado")
+	}
+	if r := terminate(context.Background(), Result{PID: int(pid)}); r.Status != StatusGone {
+		t.Errorf("esperaba gone: %v", r)
+	}
+	if r := Release(context.Background(), int(pid), []string{file}, true); r.Status != StatusGone {
+		t.Errorf("esperaba gone: %v", r)
+	}
+}
+
 // Cierre amable de un programa con ventana (PowerShell con un formulario).
 func TestReleaseGentle(t *testing.T) {
 	if testing.Short() {

@@ -128,6 +128,9 @@ func terminate(ctx context.Context, r Result) Result {
 	defer windows.CloseHandle(h)
 	if err := windows.TerminateProcess(h, 1); err != nil {
 		if err == windows.ERROR_ACCESS_DENIED {
+			if ev, _ := windows.WaitForSingleObject(h, 300); ev == windows.WAIT_OBJECT_0 {
+				return gone(r) // se estaba cerrando justo ahora
+			}
 			return denied(r, KindApp)
 		}
 		r.Status = StatusFailed
@@ -268,7 +271,7 @@ func sameProcess(pid uint32) (procEntry, bool) {
 		return procEntry{pid: pid, exeName: "System"}, true
 	}
 	e, ok := processSnapshot()[pid]
-	if !ok {
+	if !ok || ended(pid) {
 		return e, false
 	}
 	startMu.Lock()
@@ -280,6 +283,19 @@ func sameProcess(pid uint32) (procEntry, bool) {
 		}
 	}
 	return e, true
+}
+
+// ended indica si el proceso ya ha terminado aunque Windows aún lo enseñe en la lista: pasa
+// mientras se está cerrando o si otro programa sigue pendiente de él. Pedir que se cierre
+// daría «acceso denegado», como si fuera de administrador.
+func ended(pid uint32) bool {
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		return err == windows.ERROR_INVALID_PARAMETER
+	}
+	defer windows.CloseHandle(h)
+	ev, _ := windows.WaitForSingleObject(h, 0)
+	return ev == windows.WAIT_OBJECT_0
 }
 
 func gone(r Result) Result {
