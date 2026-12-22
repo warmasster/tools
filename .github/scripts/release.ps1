@@ -9,7 +9,8 @@
 #     siempre está entero aunque se esté publicando otra versión.
 #   - "apps", la de siempre: TurboSETUP.exe (el enlace del README), el .exe de la
 #     última versión de cada programa con su nombre de siempre (para bajarlo suelto y
-#     para los TurboSETUP de antes) y manifest.json, el catálogo. Se sube lo último.
+#     para los TurboSETUP de antes) y manifest.json, el catálogo. Se sube lo último. Es
+#     la «Latest» y sale siempre la primera de la lista, con la fecha de hoy.
 #
 # Si un programa ya publicado no tiene todavía su Release de versión (las de antes de
 # este sistema), se le crea con el mismo .exe que hay en "apps", sin recompilarlo.
@@ -128,23 +129,31 @@ function Version-Runs($file) {
     return $runs
 }
 
-# Qué commits van en las novedades de la versión $v: desde el que puso la versión
-# anterior hasta $end. Con -Backfill (Release de una versión ya publicada), hasta el
+# Qué commits van en las novedades de la versión $v: desde donde se publicó la versión
+# anterior (su etiqueta; si no tiene, el commit que la puso) hasta $end. Con -Backfill (Release de una versión ya publicada), hasta el
 # commit que puso esta versión, que es también donde se pone la etiqueta.
-function Version-Range($file, $v, [switch]$Backfill) {
+function Version-Range($file, $v, $id, [switch]$Backfill) {
     $runs = @(Version-Runs $file)
     $head = (Run-Git rev-parse HEAD) | Select-Object -First 1
     $i = -1
     for ($k = 0; $k -lt $runs.Count; $k++) { if ($runs[$k].version -eq $v) { $i = $k; break } }
     if ($i -lt 0) {
         # Versión subida sin commit todavía (en local).
-        $start = if ($runs.Count) { $runs[0].first } else { $null }
+        $start = if ($runs.Count) { Published-At $id $runs[0] } else { $null }
         return [pscustomobject]@{ start = $start; end = $head; prev = $(if ($runs.Count) { $runs[0].version }) }
     }
     $start = $null; $prev = $null
-    if ($i + 1 -lt $runs.Count) { $start = $runs[$i + 1].first; $prev = $runs[$i + 1].version }
+    if ($i + 1 -lt $runs.Count) { $start = Published-At $id $runs[$i + 1]; $prev = $runs[$i + 1].version }
     $end = if ($Backfill) { $runs[$i].first } else { $head }
     return [pscustomobject]@{ start = $start; end = $end; prev = $prev }
+}
+
+# El commit con el que se publicó una versión: lo que hubiera hasta ahí ya salió en sus
+# novedades, aunque la versión se pusiera unos commits antes.
+function Published-At($id, $run) {
+    $c = (Run-Git rev-parse --verify --quiet "refs/tags/$id-v$($run.version)^{commit}") | Select-Object -First 1
+    if ($c) { return $c }
+    return $run.first
 }
 
 # Archivos que no cambian nada para quien usa el programa.
@@ -237,6 +246,10 @@ if ($local) {
     if (Test-Path $prev) { $old = Get-Content $prev -Raw | ConvertFrom-Json }
     Get-ChildItem $OutDir -Directory | Where-Object { $_.Name -match $relPattern } | ForEach-Object { $releases[$_.Name] = $true }
 } else {
+    # Si una ejecución anterior se cortó justo al subir "apps" arriba, se quedó en borrador.
+    if ((gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft) | .tagName') -contains $tag) {
+        gh release edit $tag --draft=false --latest
+    }
     foreach ($r in (gh release list --limit 1000 --json tagName --jq '.[].tagName')) {
         if (-not $r) { continue }
         if ($r -eq $tag -or $r -match $relPattern) { $releases[$r] = $true; continue }
@@ -252,6 +265,7 @@ if ($local) {
         gh release download $tag --pattern manifest.json --dir $work --clobber 2>$null
         $prev = Join-Path $work "manifest.json"
         if (Test-Path $prev) { $old = Get-Content $prev -Raw | ConvertFrom-Json }
+        if (-not $old -and -not $Force) { throw "No se pudo leer el catálogo publicado: no se sigue, para no recompilarlo todo sobre lo que ya hay" }
     }
 }
 
@@ -278,7 +292,7 @@ function Pick($e) {
                 # Las novedades, hasta el commit que puso esta versión; la etiqueta, en el
                 # actual: GitHub no deja al workflow crear etiquetas en commits viejos
                 # (donde release.yml era distinto).
-                $range = Version-Range $e.version $v -Backfill
+                $range = Version-Range $e.version $v $e.id -Backfill
                 $script:uploads += [pscustomobject]@{
                     entry = $e; version = $v; tag = $relTag; path = $file; target = ((Run-Git rev-parse HEAD) | Select-Object -First 1); built = $false
                     notes = Tool-Notes $e $v $p.asset $p.sha256 $relTag $range
@@ -291,7 +305,7 @@ function Pick($e) {
         return $same
     }
     $b = Build-One $e $v
-    $range = Version-Range $e.version $v
+    $range = Version-Range $e.version $v $e.id
     $script:uploads += [pscustomobject]@{
         entry = $e; version = $v; tag = $relTag; path = $b.path; target = $range.end; built = $true
         notes = Tool-Notes $e $v $b.asset $b.sha256 $relTag $range
@@ -344,17 +358,21 @@ function Version-Cell($a) {
     if ($a.release) { return "[$($a.version)]($web/releases/tag/$($a.release))" }
     return $a.version
 }
+function File-Cell($a) {
+    $mb = ($a.size / 1MB).ToString("0.0", [Globalization.CultureInfo]::InvariantCulture).Replace(".", ",")
+    return "[$($a.asset)]($web/releases/download/$tag/$($a.asset))<br><sub>$mb MB</sub>"
+}
 $notes = @(
     "## [⬇ Descargar TurboSETUP.exe]($setupUrl)",
     "",
     "Ábrelo, elige qué herramientas quieres y las instala. También se encarga de las actualizaciones.",
     "",
-    "| Herramienta | Qué hace | Versión |",
-    "|---|---|---|",
-    "| **TurboSETUP** | $($entries[0].summary) | $(Version-Cell $setup) |"
-) + ($tools | ForEach-Object { "| **$($_.name)** | $($_.summary) | $(Version-Cell $_) |" }) + @(
+    "| Herramienta | Qué hace | Novedades | Descargar |",
+    "|---|---|---|---|",
+    "| **TurboSETUP** | $($entries[0].summary) | $(Version-Cell $setup) | $(File-Cell $setup) |"
+) + ($tools | ForEach-Object { "| **$($_.name)** | $($_.summary) | $(Version-Cell $_) | $(File-Cell $_) |" }) + @(
     "",
-    "Las novedades de cada versión están en su propia Release (el enlace de la versión). Aquí abajo está siempre el ``.exe`` de la última versión de cada herramienta, por si prefieres bajarla suelta; ``manifest.json`` es el catálogo que lee TurboSETUP."
+    "Aquí está siempre la última versión de todo. Las novedades de cada una, y las versiones anteriores, están en su propia Release. ``manifest.json`` es el catálogo que lee TurboSETUP: no hace falta bajarlo."
 )
 $notesPath = Join-Path $work "apps.md"
 Write-Utf8 $notesPath ($notes -join "`n")
@@ -411,5 +429,43 @@ foreach ($n in (gh release view $tag --json assets --jq '.assets[].name')) {
         gh release delete-asset $tag $n --yes
         if ($LASTEXITCODE) { Write-Host "No se pudo borrar $n (no pasa nada: se intenta en la próxima publicación)" }
     }
+}
+
+# 5. "apps", la primera de la lista. GitHub las ordena por el día del commit de su
+# etiqueta y, dentro del mismo día, por nombre al revés: «apps» quedaba enterrada debajo
+# de todas. Su etiqueta pasa a un commit aparte con lo mismo que main y fecha del día
+# siguiente, y se vuelve a publicar para que enseñe la fecha de hoy. Es solo cosmético:
+# si algo falla se avisa, y lo publicado no cambia.
+function Send-Api($method, $path, $body) {
+    $f = Join-Path $work "api.json"
+    Write-Utf8 $f ($body | ConvertTo-Json -Depth 5)
+    return (Invoke-Gh api -X $method "repos/$($env:GITHUB_REPOSITORY)/$path" --input $f) -join "`n" | ConvertFrom-Json
+}
+try {
+    $who = @{
+        name  = [string]((Run-Git log -1 --format=%an) | Select-Object -First 1)
+        email = [string]((Run-Git log -1 --format=%ae) | Select-Object -First 1)
+        date  = [DateTime]::UtcNow.Date.AddDays(1).ToString("yyyy-MM-ddTHH:mm:ssZ")
+    }
+    $commit = Send-Api POST "git/commits" @{
+        message = "Release: la última versión de todo"
+        tree    = [string]((Run-Git rev-parse "HEAD^{tree}") | Select-Object -First 1)
+        parents = @([string]((Run-Git rev-parse HEAD) | Select-Object -First 1))
+        author = $who; committer = $who
+    }
+    $null = Send-Api PATCH "git/refs/tags/$tag" @{ sha = $commit.sha; force = $true }
+    $id = Invoke-Gh api "repos/$($env:GITHUB_REPOSITORY)/releases/tags/$tag" --jq .id
+    try {
+        $null = Send-Api PATCH "releases/$id" @{ draft = $true }
+    } finally {
+        # En borrador nadie puede bajar nada: se insiste hasta que vuelva a estar publicada.
+        for ($k = 1; ; $k++) {
+            try { $r = Send-Api PATCH "releases/$id" @{ tag_name = $tag; draft = $false; make_latest = "true" }; break }
+            catch { if ($k -ge 20) { throw }; Start-Sleep -Seconds 3 }
+        }
+    }
+    Write-Host "'$tag' arriba: commit $($r.created_at), publicada $($r.published_at)"
+} catch {
+    Write-Host "::warning::No se pudo poner '$tag' la primera de la lista: $($_.Exception.Message)"
 }
 Write-Host "`nPublicado: $(@($uploads | Where-Object { $_.built }).Count) programa(s) nuevo(s), $(@($uploads | Where-Object { -not $_.built }).Count) Release(s) de versión de lo ya publicado."

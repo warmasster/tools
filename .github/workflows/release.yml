@@ -16,6 +16,7 @@ on:
       - "turbogames/**"
       - "turbovault/**"
       - "turbocam/**"
+      - "turbomon/**"
       - "tools.json"
       - ".github/**"
   workflow_dispatch:
