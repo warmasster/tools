@@ -109,14 +109,16 @@ const maxMessages = 3000
 
 type RoomStore struct {
 	mu       sync.Mutex
+	flushMu  sync.Mutex
 	dir      string
 	rooms    map[string]*Room
 	dirty    map[string]bool
 	onChange func(roomID string)
+	stop     chan struct{}
 }
 
 func newRoomStore(base string) *RoomStore {
-	s := &RoomStore{dir: filepath.Join(base, "rooms"), rooms: map[string]*Room{}, dirty: map[string]bool{}}
+	s := &RoomStore{dir: filepath.Join(base, "rooms"), rooms: map[string]*Room{}, dirty: map[string]bool{}, stop: make(chan struct{})}
 	os.MkdirAll(s.dir, 0o755)
 	entries, _ := os.ReadDir(s.dir)
 	for _, e := range entries {
@@ -140,31 +142,64 @@ func newRoomStore(base string) *RoomStore {
 }
 
 func (s *RoomStore) flushLoop() {
-	for range time.Tick(time.Second) {
-		s.Flush()
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.stop:
+			return
+		case <-t.C:
+			s.Flush()
+		}
 	}
 }
 
+// Close guarda lo pendiente y deja de guardar.
+func (s *RoomStore) Close() {
+	s.mu.Lock()
+	select {
+	case <-s.stop:
+	default:
+		close(s.stop)
+	}
+	s.mu.Unlock()
+	s.Flush()
+}
+
 func (s *RoomStore) Flush() {
+	s.flushMu.Lock() // de uno en uno: dos a la vez podrían dejar guardado lo más viejo
+	defer s.flushMu.Unlock()
 	s.mu.Lock()
 	type job struct {
-		path string
-		data []byte
+		id, path string
+		data     []byte
 	}
 	var jobs []job
 	for id := range s.dirty {
 		if r, ok := s.rooms[id]; ok {
 			if b, err := json.Marshal(r); err == nil {
-				jobs = append(jobs, job{filepath.Join(s.dir, id+".json"), b})
+				jobs = append(jobs, job{id, filepath.Join(s.dir, id+".json"), b})
 			}
 		}
 		delete(s.dirty, id)
 	}
 	s.mu.Unlock()
 	for _, j := range jobs {
-		tmp := j.path + ".tmp"
-		if os.WriteFile(tmp, j.data, 0o644) == nil {
-			os.Rename(tmp, j.path)
+		s.mu.Lock()
+		_, alive := s.rooms[j.id]
+		s.mu.Unlock()
+		if !alive {
+			continue // lo han borrado mientras tanto: no se vuelve a crear
+		}
+		err := guardaBytes(j.path, j.data)
+		avisaFallo(j.path, err)
+		if err != nil {
+			// Disco lleno, antivirus…: se vuelve a intentar en vez de darlo por guardado.
+			s.mu.Lock()
+			if _, ok := s.rooms[j.id]; ok {
+				s.dirty[j.id] = true
+			}
+			s.mu.Unlock()
 		}
 	}
 }
@@ -222,7 +257,10 @@ func (s *RoomStore) Delete(id string) {
 	delete(s.rooms, id)
 	delete(s.dirty, id)
 	s.mu.Unlock()
+	s.flushMu.Lock()
 	os.Remove(filepath.Join(s.dir, id+".json"))
+	os.Remove(filepath.Join(s.dir, id+".json.bak"))
+	s.flushMu.Unlock()
 	s.changed(id)
 }
 

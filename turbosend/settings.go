@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -125,25 +124,4 @@ func dataDir() string {
 	dir := filepath.Join(base, "EnviadorV2")
 	_ = os.MkdirAll(dir, 0o755)
 	return dir
-}
-
-func loadJSON(path string, v any) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(b, v)
-}
-
-// saveJSON escribe de forma atómica (archivo temporal + rename).
-func saveJSON(path string, v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }

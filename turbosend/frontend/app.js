@@ -103,11 +103,12 @@
   function toast(text, kind = "ok", onClick) {
     const el = document.createElement("div");
     el.className = "toast " + kind + (onClick ? " click" : "");
-    el.innerHTML = svg(kind === "error" ? "alert" : kind === "msg" ? "msg" : "check") + `<span>${esc(text)}</span>`;
+    el.innerHTML = svg(kind === "error" ? "alert" : kind === "msg" ? "msg" : "check") + `<span>${esc(sinJerga(text))}</span>`;
     if (onClick) el.addEventListener("click", () => { onClick(); el.remove(); });
     $("#toasts").appendChild(el);
     setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 260); }, kind === "error" ? 6000 : kind === "msg" ? 5000 : 2400);
   }
+  window.avisar = (t) => toast(t, "error");
   const call = (p) => Promise.resolve(p).catch((e) => toast(String(e), "error"));
 
   // ---------- píldoras ----------
@@ -588,7 +589,8 @@
 
   // ---------- ajustes ----------
   let draftRecv = "";
-  function openSettings() {
+  async function openSettings() {
+    if (!S) S = await api.GetState(); // recién abierto aún no han llegado los datos
     const s = S.settings;
     $("#s-name").value = s.hostName;
     $("#s-sounds").checked = s.sounds;

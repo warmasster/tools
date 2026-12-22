@@ -213,7 +213,7 @@ func (tr *Tracker) Tick() {
 func (tr *Tracker) SpeedIn() (float64, []float64) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	return tr.speedIn, append([]float64(nil), tr.historyIn...)
+	return tr.speedIn, append([]float64{}, tr.historyIn...) // vacía, nunca nil: a la ventana le llegaría null
 }
 
 // SpeedOf devuelve la velocidad actual de una transferencia concreta.
@@ -241,7 +241,7 @@ func (tr *Tracker) Snapshot() (list []TransferView, speed float64, hist []float6
 		})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Started > list[j].Started })
-	hist = append([]float64(nil), tr.history...)
+	hist = append([]float64{}, tr.history...)
 	return list, tr.speed, hist
 }
 

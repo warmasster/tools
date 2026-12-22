@@ -16,6 +16,7 @@ func testApp(t *testing.T) (*App, string, *Member) {
 	a.settings.RecvDir = filepath.Join(dir, "recibido")
 	a.settings.AutoAccept = false
 	a.rooms = newRoomStore(dir)
+	t.Cleanup(a.rooms.Close)
 	r := a.rooms.Create("Prueba")
 	m, _, err := a.rooms.Join(r.ID, "0123456789abcdef0123", "Ana")
 	if err != nil {

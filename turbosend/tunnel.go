@@ -54,7 +54,7 @@ func (t *Tunnel) State() TunnelState {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.st
-	s.Log = append([]string(nil), t.st.Log...)
+	s.Log = append([]string{}, t.st.Log...) // vacía, nunca nil: a la ventana le llegaría null
 	return s
 }
 

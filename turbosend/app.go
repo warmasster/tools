@@ -88,6 +88,9 @@ func (a *App) startup(ctx context.Context) {
 	go a.finishPending()
 	a.startNetwork()
 	a.startControl()
+	go vigilaAvisos(ctx, func(t string) {
+		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.WarningDialog, Title: "TurboSEND", Message: t})
+	})
 
 	runtime.OnFileDrop(ctx, func(x, y int, paths []string) {
 		a.mu.RLock()
@@ -139,7 +142,7 @@ func (a *App) startNetwork() {
 
 func (a *App) shutdown(ctx context.Context) {
 	a.stopControl()
-	a.rooms.Flush()
+	a.rooms.Close()
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); a.direct.Stop() }()
@@ -203,14 +206,13 @@ func (a *App) importV1() {
 	if _, err := os.Stat(flag); err == nil {
 		return
 	}
-	os.WriteFile(flag, []byte("1"), 0o644)
 	base, err := os.UserConfigDir()
 	if err != nil {
 		return
 	}
 	var old []*Share
-	if loadJSON(filepath.Join(base, "Enviador", "shares.json"), &old) != nil {
-		return
+	if loadJSON(filepath.Join(base, "Enviador", "shares.json"), &old) == errNoLeido {
+		return // están, pero ahora no se dejan leer: se intenta la próxima vez
 	}
 	for _, sh := range old {
 		if sh == nil || len(sh.Files) == 0 {
@@ -225,6 +227,9 @@ func (a *App) importV1() {
 		m.Time = sh.Created * 1000
 		a.rooms.Post(r.ID, m, false)
 	}
+	a.rooms.Flush()
+	// Al final: si se corta a medias, la próxima vez se vuelve a intentar.
+	os.WriteFile(flag, []byte("1"), 0o644)
 }
 
 // ---------- mensajería interna ----------
@@ -419,7 +424,7 @@ func (a *App) GetState() State {
 	port, srvErr, set := a.port, a.srvErr, a.settings
 	a.mu.RUnlock()
 	ts := a.tunnel.State()
-	ts.Log = nil
+	ts.Log = []string{} // el registro se pide aparte (TunnelLog)
 	_, _, lan := a.bases()
 	list, speed, hist := a.tracker.Snapshot()
 	sin, hin := a.tracker.SpeedIn()

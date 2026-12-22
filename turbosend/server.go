@@ -194,6 +194,25 @@ func (p *PublicServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 	p.serveWeb(w, "index.html", 200)
 }
 
+// serveGone: el archivo se ha movido o borrado en el PC que lo envía. Quien ha pulsado el
+// enlace ve una página normal, no un texto suelto en una página en blanco.
+func (p *PublicServer) serveGone(w http.ResponseWriter, r *http.Request) {
+	b, err := fs.ReadFile(p.web, "404.html")
+	if err != nil || !strings.Contains(r.Header.Get("Accept"), "text/html") {
+		http.Error(w, "el archivo ya no está disponible en el PC de origen", http.StatusGone)
+		return
+	}
+	s := string(b)
+	if a, z := strings.Index(s, "<h2>"), strings.Index(s, "</p>"); a >= 0 && z > a {
+		s = s[:a] + "<h2>El archivo ya no está</h2>\n      <p>Lo han movido o borrado en el PC que lo envía. Vuelve al chat y pide que te lo manden otra vez." + s[z:]
+	}
+	s = strings.Replace(s, "<title>Enlace no válido", "<title>Archivo no disponible", 1)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusGone)
+	io.WriteString(w, s)
+}
+
 func (p *PublicServer) handleNotFound(w http.ResponseWriter, r *http.Request) {
 	p.serveWeb(w, "404.html", 404)
 }
@@ -304,7 +323,7 @@ func (p *PublicServer) handleFile(w http.ResponseWriter, r *http.Request) {
 	sf := sh.Files[i]
 	f, err := os.Open(sf.Path)
 	if err != nil {
-		http.Error(w, "el archivo ya no está disponible en el PC de origen", http.StatusGone)
+		p.serveGone(w, r)
 		return
 	}
 	defer f.Close()

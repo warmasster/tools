@@ -61,7 +61,7 @@ func (s *ShareStore) saveLocked() {
 	for _, id := range s.order {
 		list = append(list, s.shares[id])
 	}
-	_ = saveJSON(s.path, list)
+	guardaOAvisa(s.path, list)
 }
 
 func (s *ShareStore) Get(id string) *Share {
