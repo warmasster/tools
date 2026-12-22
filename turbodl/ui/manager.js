@@ -309,7 +309,7 @@ $('add-form').addEventListener('submit', async (e) => {
   }
 });
 
-$('clear-history').addEventListener('click', () => send('clearHistory'));
+$('clear-history').addEventListener('click', () => send('clearHistory').catch((e) => alert(e.message)));
 
 $('settings-btn').addEventListener('click', () => {
   const panel = $('settings-panel');

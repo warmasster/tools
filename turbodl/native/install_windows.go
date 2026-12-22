@@ -80,6 +80,8 @@ func uninstall() (string, error) {
 	}
 	dir := AppDir()
 	os.RemoveAll(ExtensionDir())
+	os.RemoveAll(ExtensionDir() + ".old")
+	os.RemoveAll(ExtensionDir() + ".new")
 	os.Remove(filepath.Join(dir, hostName+".json"))
 	removeOld(dir)
 	os.Remove(filepath.Join(dir, "turbodl-native.exe.new"))

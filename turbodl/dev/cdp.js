@@ -27,7 +27,7 @@ export class Browser {
       '--remote-debugging-pipe',
       '--enable-unsafe-extension-debugging',
       '--no-first-run', '--no-default-browser-check', '--disable-search-engine-choice-screen',
-      '--window-size=1200,800',
+      '--window-size=1200,800', '--mute-audio',
     ];
     if (!this.headed) a.push('--headless=new');
     this.proc = spawn(CHROME, a, { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });

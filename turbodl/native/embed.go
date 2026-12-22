@@ -30,11 +30,31 @@ func installExtension() (string, error) {
 		return "", nil
 	}
 	dir := ExtensionDir()
-	// Borrar antes para que no queden archivos de versiones viejas.
-	if err := os.RemoveAll(dir); err != nil {
+	tmp, old := dir+".new", dir+".old"
+	os.RemoveAll(tmp)
+	if err := copyExtension(tmp); err != nil { // disco lleno…: la que hay sigue entera
+		os.RemoveAll(tmp)
 		return "", err
 	}
-	err := fs.WalkDir(extFS, "ext", func(p string, d fs.DirEntry, err error) error {
+	// Se cambia la carpeta entera de golpe: sin restos de versiones viejas y sin un rato
+	// a medias en el que Chrome la vea rota y la quite.
+	os.RemoveAll(old)
+	if _, err := os.Stat(dir); err == nil {
+		if err := os.Rename(dir, old); err != nil {
+			os.RemoveAll(tmp) // algo la tiene abierta: se copia encima
+			return dir, copyExtension(dir)
+		}
+	}
+	if err := os.Rename(tmp, dir); err != nil {
+		os.Rename(old, dir)
+		return "", err
+	}
+	os.RemoveAll(old)
+	return dir, nil
+}
+
+func copyExtension(dir string) error {
+	return fs.WalkDir(extFS, "ext", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -52,8 +72,4 @@ func installExtension() (string, error) {
 		}
 		return os.WriteFile(dst, raw, 0o644)
 	})
-	if err != nil {
-		return "", err
-	}
-	return dir, nil
 }

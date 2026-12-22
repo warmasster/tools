@@ -78,6 +78,7 @@ export async function mountSettingsForm(root, { saved = root.querySelector('.sav
   chrome.storage.onChanged.addListener((c, area) => { if (area === 'local' && (c.engine || c.settings)) showEngine(); });
 
   fill(await getSettings());
+  showEngine(); // otra vez: lo que se ve depende del motor elegido, que hasta ahora no estaba puesto
 
   let timer;
   async function save() {

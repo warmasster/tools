@@ -1417,7 +1417,16 @@ func (d *Download) saveState() {
 	}
 	raw, _ := json.Marshal(st)
 	tmp := statePath(d.partPath) + ".tmp"
-	if os.WriteFile(tmp, raw, 0o644) == nil {
+	// Con Sync: si se va la luz, un estado vacío haría empezar de cero la descarga.
+	f, err := os.Create(tmp)
+	if err != nil {
+		return
+	}
+	_, err = f.Write(raw)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil && cerr == nil {
 		os.Rename(tmp, statePath(d.partPath))
 	}
 }

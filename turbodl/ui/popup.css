@@ -32,7 +32,7 @@ body.off .sub { color: var(--muted); }
 .dl-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ft {
   flex: none; font: 700 9px/1 var(--font); letter-spacing: .04em; text-transform: uppercase;
-  color: var(--accent); background: var(--surface-3); border-radius: 4px; padding: 3px 4px;
+  color: #6f9fff; background: var(--surface-3); border-radius: 4px; padding: 3px 4px;
 }
 .dl-name { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dl .act {
@@ -81,3 +81,6 @@ body.off .sub { color: var(--muted); }
 
 .foot { display: grid; gap: 4px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .faint { color: var(--faint); }
+
+/* Algo que se ha pulsado y no ha salido bien. */
+.aviso { margin: 6px 0 0; font-size: 12px; color: #ff8a8b; overflow-wrap: anywhere; }

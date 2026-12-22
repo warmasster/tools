@@ -16,9 +16,16 @@ await bindEnabledToggle($('enabled'), (on) => {
 });
 await mountSettingsForm($('settings'), { saved: document.querySelector('.settings .saved') });
 
+let avisoT;
+function avisar(e) {
+  $('aviso').textContent = `No se ha podido: ${String(e?.message || e || 'error desconocido').replace(/\.$/, '')}.`;
+  $('aviso').hidden = false;
+  clearTimeout(avisoT);
+  avisoT = setTimeout(() => { $('aviso').hidden = true; }, 6000);
+}
+
 const openManager = async () => {
-  await chrome.runtime.sendMessage({ target: 'background', cmd: 'openManager' });
-  window.close();
+  try { await send('openManager'); window.close(); } catch (e) { avisar(e); }
 };
 $('open-manager').addEventListener('click', openManager);
 
@@ -50,8 +57,16 @@ $('shortcut').innerHTML = key
 
 const STATUS_TEXT = { queued: 'En cola', paused: 'En pausa', ready: 'Guardando…', delivering: 'Guardando en Descargas…' };
 
-function send(cmd, id) {
-  return chrome.runtime.sendMessage({ target: 'background', cmd, id });
+async function send(cmd, id) {
+  const r = await chrome.runtime.sendMessage({ target: 'background', cmd, id });
+  if (r && !r.ok) throw new Error(r.error);
+  return r?.result;
+}
+
+/** Orden desde un botón: si falla, se dice y el botón se puede volver a pulsar. */
+async function orden(b, cmd, id) {
+  b.disabled = true;
+  try { await send(cmd, id); } catch (e) { b.disabled = false; avisar(e); }
 }
 
 function iconButton(icon, title, onClick, cls = '') {
@@ -72,18 +87,17 @@ function iconButton(icon, title, onClick, cls = '') {
 function actionButtons(rec) {
   const out = [];
   if (rec.status === 'downloading' || rec.status === 'queued') {
-    out.push(iconButton('pause', 'Pausar', (b) => { b.disabled = true; send('pause', rec.id); }));
+    out.push(iconButton('pause', 'Pausar', (b) => orden(b, 'pause', rec.id)));
   } else if (rec.status === 'paused') {
-    out.push(iconButton('play', 'Reanudar', (b) => { b.disabled = true; send('resume', rec.id); }, 'go'));
+    out.push(iconButton('play', 'Reanudar', (b) => orden(b, 'resume', rec.id), 'go'));
   } else if (rec.status === 'error') {
-    out.push(iconButton('retry', 'Reintentar', (b) => { b.disabled = true; send('retry', rec.id); }, 'go'));
+    out.push(iconButton('retry', 'Reintentar', (b) => orden(b, 'retry', rec.id), 'go'));
   }
   if (rec.status !== 'ready' && rec.status !== 'delivering') {
     // Cancelar borra lo descargado: hace falta un segundo clic para confirmarlo.
     out.push(iconButton('x', 'Cancelar', (b) => {
       if (b.classList.contains('confirm')) {
-        b.disabled = true;
-        send('cancel', rec.id);
+        orden(b, 'cancel', rec.id);
         return;
       }
       b.classList.add('confirm');

@@ -25,6 +25,8 @@ let maxConns = 0;
 let gen = 0; // sube al reiniciar la descarga; las conexiones de otra generación se descartan
 let stopping = false;
 let finished = false;
+let iniciando = Promise.resolve(); // init(), que espera al disco y a IndexedDB
+let listo = false; // init() ha terminado: ya hay registro y segmentos
 const active = new Map(); // segmento → { ctrl, yielded }
 const samples = []; // [{t, bytes}] para la media móvil de velocidad
 let timers = [];
@@ -45,7 +47,7 @@ class ChangedError extends Error {
 self.onmessage = async ({ data }) => {
   try {
     switch (data.cmd) {
-      case 'init': await init(data.id, data.maxConns); break;
+      case 'init': await (iniciando = init(data.id, data.maxConns)); break;
       case 'setMaxConnections': setMaxConnections(data.n); break;
       case 'pause': await stop('paused'); break;
       case 'cancel': await stop('cancelled'); break;
@@ -81,6 +83,7 @@ async function init(id, n) {
   timers.push(setInterval(persist, PERSIST_MS));
   timers.push(setInterval(reportProgress, PROGRESS_MS));
   reportProgress();
+  listo = true;
   fill();
   checkDone();
 }
@@ -106,6 +109,7 @@ function resetSingle() {
 
 function setMaxConnections(n) {
   maxConns = n;
+  if (!listo) return; // aún arrancando: init() ya empezará con las que tocan
   // Si nos quitan conexiones, cerramos las sobrantes; su segmento queda a medias y
   // lo retoma otra conexión cuando vuelva a haber hueco.
   const extra = [...active.values()].slice(n);
@@ -295,6 +299,7 @@ function checkDone() {
 }
 
 async function stop(kind) {
+  await iniciando.catch(() => {}); // pausar o cancelar nada más empezar: primero que haya qué parar
   if (finished) return;
   stopping = true;
   clearTimers();
@@ -307,7 +312,7 @@ async function stop(kind) {
   }
   if (kind === 'cancelled') {
     const root = await navigator.storage.getDirectory();
-    await root.removeEntry(rec.opfsName).catch(() => {});
+    if (rec) await root.removeEntry(rec.opfsName).catch(() => {});
   }
   self.postMessage({ type: kind });
 }
