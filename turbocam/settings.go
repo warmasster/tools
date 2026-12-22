@@ -3,11 +3,11 @@ package main
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // testRoot: en las pruebas, ajustes y caché van a una carpeta temporal.
@@ -43,26 +43,6 @@ func cacheDir() string {
 }
 
 func binDir() string { return filepath.Join(cacheDir(), "bin") }
-
-func loadJSON(path string, v any) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(b, v)
-}
-
-func saveJSON(path string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
 
 func randHex(n int) string {
 	b := make([]byte, n)
@@ -257,7 +237,11 @@ func defaultSettings() Settings {
 var (
 	settingsMu sync.Mutex
 	settings   *Settings
+	savedAt    time.Time   // última vez que se escribieron
+	saveTimer  *time.Timer // hay cambios esperando a escribirse
 )
+
+const saveEvery = 400 * time.Millisecond // mover un deslizador no escribe 60 veces por segundo
 
 func settingsPath() string { return filepath.Join(dataDir(), "settings.json") }
 
@@ -267,10 +251,12 @@ func getSettings() Settings {
 	defer settingsMu.Unlock()
 	if settings == nil {
 		s := defaultSettings()
-		loadJSON(settingsPath(), &s)
+		err := loadJSON(settingsPath(), &s)
 		s = s.normalized()
 		settings = &s
-		saveJSON(settingsPath(), settings) // guarda el secreto nuevo si no lo había
+		if err != errNoLeido { // si está pero no se deja leer, no se cambia el secreto por uno nuevo
+			writeSettings() // guarda el secreto nuevo si no lo había
+		}
 	}
 	return settings.clone()
 }
@@ -283,8 +269,31 @@ func updateSettings(f func(s *Settings)) Settings {
 	f(settings)
 	n := settings.normalized()
 	*settings = n
-	saveJSON(settingsPath(), settings)
+	if d := saveEvery - time.Since(savedAt); d <= 0 {
+		writeSettings()
+	} else if saveTimer == nil {
+		saveTimer = time.AfterFunc(d, flushSettings)
+	}
 	return settings.clone()
+}
+
+// writeSettings escribe los ajustes. Con settingsMu cogido.
+func writeSettings() {
+	if saveTimer != nil {
+		saveTimer.Stop()
+		saveTimer = nil
+	}
+	guardaOAvisa(settingsPath(), settings)
+	savedAt = time.Now()
+}
+
+// flushSettings escribe ya lo que esté esperando (al cerrar el programa).
+func flushSettings() {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	if settings != nil && saveTimer != nil {
+		writeSettings()
+	}
 }
 
 func (s Settings) clone() Settings {

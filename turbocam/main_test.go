@@ -21,6 +21,9 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	real := os.Getenv("TURBOCAM_REAL") != ""
+	if !real && os.Getenv("TURBOCAM_PHONE") == "" {
+		listenHost = "127.0.0.1" // sin aviso del cortafuegos en la pantalla
+	}
 	if !real {
 		testRoot = dir
 		shmName = fmt.Sprintf(`Local\TurboCAM.Test.%d`, os.Getpid())

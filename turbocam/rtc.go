@@ -48,9 +48,9 @@ type rtcHub struct {
 }
 
 func newRTCHub(port int) (*rtcHub, error) {
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(listenHost), Port: port})
 	if err != nil {
-		if conn, err = net.ListenUDP("udp4", &net.UDPAddr{}); err != nil {
+		if conn, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(listenHost)}); err != nil {
 			return nil, err
 		}
 	}

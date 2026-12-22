@@ -51,6 +51,9 @@ func NewApp() *App {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	go a.notifier()
+	go vigilaAvisos(ctx, func(t string) {
+		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.WarningDialog, Title: "TurboCAM", Message: t})
+	})
 
 	if err := installCamera(); err != nil {
 		a.setCamErr(err.Error())
@@ -110,6 +113,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 
 func (a *App) shutdown(ctx context.Context) {
 	close(a.quit)
+	flushSettings()
 	if a.hotkeys != nil {
 		a.hotkeys.Stop()
 	}
@@ -132,6 +136,7 @@ func (a *App) shutdown(ctx context.Context) {
 		a.preview.Close()
 	}
 	wg.Wait()
+	flushSettings() // lo que haya cambiado mientras se cerraba
 	a.shm.Close()
 }
 

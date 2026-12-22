@@ -14,9 +14,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
+	"io/fs"
 	"math/big"
 	"net"
-	"os"
 	"path/filepath"
 	"time"
 )
@@ -24,7 +25,8 @@ import (
 func loadOrCreateCert() (tls.Certificate, error) {
 	certPath := filepath.Join(dataDir(), "cert.pem")
 	keyPath := filepath.Join(dataDir(), "key.pem")
-	if c, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil {
+	c, lerr := tls.LoadX509KeyPair(certPath, keyPath)
+	if lerr == nil {
 		if leaf, err := x509.ParseCertificate(c.Certificate[0]); err == nil && time.Until(leaf.NotAfter) > 30*24*time.Hour {
 			return c, nil
 		}
@@ -58,7 +60,13 @@ func loadOrCreateCert() (tls.Certificate, error) {
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb})
-	os.WriteFile(certPath, certPEM, 0o644)
-	os.WriteFile(keyPath, keyPEM, 0o600)
+	// Si están pero ahora no se pueden leer, no se pisan: los móviles ya se fían de ese
+	// certificado y habría que volver a aceptarlo en todos.
+	var pe *fs.PathError
+	if lerr == nil || !errors.As(lerr, &pe) || errors.Is(lerr, fs.ErrNotExist) {
+		if escribeSeguro(certPath, certPEM) == nil {
+			escribeSeguro(keyPath, keyPEM)
+		}
+	}
 	return tls.X509KeyPair(certPEM, keyPEM)
 }

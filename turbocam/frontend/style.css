@@ -7,7 +7,7 @@
   --brd2: rgba(255, 255, 255, .12);
   --txt: #eceef8;
   --muted: #9196ae;
-  --dim: #5f6580;
+  --dim: #7f86a6;
   --v: #8b5cf6;
   --i: #6366f1;
   --c: #22d3ee;
@@ -199,8 +199,8 @@ kbd:empty { display: none; }
 .fsel { height: 30px; padding: 0 28px 0 10px; border-radius: 9px; border: 1px solid var(--brd); background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239196ae' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 8px center / 12px; color: var(--txt); font-size: 12.5px; outline: none; cursor: pointer; appearance: none; max-width: 200px; }
 .fsel:hover { border-color: var(--brd2); }
 .fsel option { background: #12141f; color: var(--txt); }
-.corner { display: grid; grid-template-columns: repeat(2, 16px); gap: 3px; padding: 4px; border-radius: 8px; background: rgba(0, 0, 0, .3); border: 1px solid var(--brd); }
-.corner button { width: 16px; height: 11px; border-radius: 3px; border: 0; background: rgba(255, 255, 255, .12); cursor: pointer; padding: 0; }
+.corner { display: grid; grid-template-columns: repeat(2, 30px); gap: 2px; padding: 3px; border-radius: 8px; background: rgba(0, 0, 0, .3); border: 1px solid var(--brd); }
+.corner button { width: 30px; height: 24px; border-radius: 3px; border: 0; background: rgba(255, 255, 255, .12); cursor: pointer; padding: 0; }
 .corner button.on { background: var(--grad); }
 
 input[type=range] { -webkit-appearance: none; appearance: none; height: 22px; background: transparent; width: 130px; cursor: pointer; }
@@ -252,7 +252,8 @@ input[type=range]:focus { outline: none; }
 .adj > span { color: var(--muted); }
 .adj input[type=range] { width: 100%; }
 .adj output { text-align: right; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.adj .wide { grid-column: 2 / 4; justify-self: start; display: flex; gap: 10px; align-items: center; white-space: nowrap; }
+.adj .wide { grid-column: 2 / 4; justify-self: start; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.adj .wide > * { white-space: nowrap; } /* las frases sueltas sí pasan de línea */
 .err-line { font-size: 12px; color: #fecaca; background: rgba(248, 113, 113, .08); border: 1px solid rgba(248, 113, 113, .25); padding: 7px 10px; border-radius: 10px; }
 
 .empty-pane { text-align: center; padding: 28px 16px; color: var(--muted); font-size: 13px; }
@@ -268,7 +269,7 @@ input[type=range]:focus { outline: none; }
 .pf-desc { font-size: 12px; color: var(--dim); }
 .apps { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .app-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 9px; border-radius: 99px; font-size: 11.5px; font-weight: 600; background: rgba(34, 211, 238, .08); border: 1px solid rgba(34, 211, 238, .25); color: #a5f3fc; }
-.app-chip button { border: 0; background: transparent; color: inherit; cursor: pointer; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; padding: 0; opacity: .7; }
+.app-chip button { border: 0; background: transparent; color: inherit; cursor: pointer; width: 24px; height: 24px; margin: -4px -6px -4px -2px; border-radius: 50%; display: grid; place-items: center; padding: 0; opacity: .7; }
 .app-chip button:hover { opacity: 1; background: rgba(255, 255, 255, .1); }
 .app-chip svg { width: 10px; height: 10px; }
 .app-add { height: 24px; width: 120px; padding: 0 9px; border-radius: 99px; border: 1px dashed var(--brd2); background: transparent; color: var(--txt); font-size: 11.5px; outline: none; }
@@ -282,7 +283,7 @@ input[type=range]:focus { outline: none; }
 /* ---------- avisos ---------- */
 .toasts { position: absolute; right: 22px; bottom: 22px; z-index: 95; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
 .toast {
-  pointer-events: auto; display: flex; align-items: center; gap: 10px; max-width: 460px;
+  display: flex; align-items: center; gap: 10px; max-width: 460px;
   padding: 11px 14px; border-radius: 13px; font-size: 13px;
   background: #171a2a; border: 1px solid var(--brd2); box-shadow: 0 18px 40px -12px rgba(0, 0, 0, .7);
   animation: tin .3s cubic-bezier(.2, 1.2, .4, 1) both;
@@ -290,7 +291,7 @@ input[type=range]:focus { outline: none; }
 .toast svg { width: 17px; height: 17px; flex: none; color: var(--c); }
 .toast.ok svg { color: var(--ok); }
 .toast.error svg { color: var(--bad); }
-.toast .btn { margin-left: 4px; }
+.toast .btn { margin-left: 4px; pointer-events: auto; }
 .toast.out { animation: tout .25s ease forwards; }
 
 /* ---------- modales ---------- */

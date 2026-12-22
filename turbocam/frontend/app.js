@@ -35,6 +35,7 @@
   };
   const ic = (n) => `<svg viewBox="0 0 24 24">${I[n]}</svg>`;
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const VACIA = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="; // un punto transparente
   const pct = (v) => Math.round(v * 100) + "%";
 
   const S = { st: null, tab: "connect", openAdj: null, editing: false, rendering: false };
@@ -136,6 +137,7 @@
   function render() {
     const st = S.st;
     if (!st) return;
+    if (S.luego) { setTimeout(S.luego); S.luego = null; } // lo que se pulsó antes de que llegaran los datos
     document.body.classList.toggle("float", st.windowMode);
     renderPills(st);
     renderStage(st);
@@ -204,10 +206,10 @@
     const img = $("#out");
     const { base, k } = previewBase();
     const want = on && base ? `${base}/out?k=${k}` : "";
-    if (img.dataset.src !== want) { img.dataset.src = want; img.src = want || "data:,"; }
+    if (img.dataset.src !== want) { img.dataset.src = want; img.src = want || VACIA; }
     $$(".thumb img").forEach((t) => {
       const w = on && base ? `${base}/src/${t.dataset.id}?k=${k}` : "";
-      if (t.dataset.src !== w) { t.dataset.src = w; t.src = w || "data:,"; }
+      if (t.dataset.src !== w) { t.dataset.src = w; t.src = w || VACIA; }
     });
   }
 
@@ -265,6 +267,7 @@
   $("#scene-kind").addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) return;
+    if (!S.st) { S.luego = () => b.click(); return; }
     const sc = { ...S.st.settings.scene, kind: b.dataset.k };
     if (sc.kind === "pip" && !sc.pip) sc.pip = sc.main === "screen" ? firstPhone() : "screen";
     if (sc.kind === "pip" && sc.main === sc.pip) sc.main = sc.pip === "screen" ? firstPhone() : "screen";
@@ -406,7 +409,7 @@
     }
     if (a.dataset.act === "bigqr") {
       const L = S.st.links[S.st.settings.link];
-      if (L && L.qr) modal(`<div class="modal-head"><h2>Escanea con el móvil</h2><button class="ibtn" data-close>${ic("x")}</button></div>
+      if (L && L.qr) modal(`<div class="modal-head"><h2>Escanea con el móvil</h2><button class="ibtn" data-close title="Cerrar">${ic("x")}</button></div>
         <div class="modal-body"><div class="qr-big"><img src="${L.qr}" alt="Código QR"></div><p style="margin:12px 0 0;text-align:center;color:var(--muted);font-size:12.5px">Conexión «${esc(MODES[S.st.settings.link].label)}» · Esc para cerrar</p></div>`, "qr");
     }
     if (a.dataset.act === "renew") {
@@ -469,7 +472,7 @@
       const off = !p.visible ? "En pausa" : !p.live ? "Sin emitir" : "";
       return `<div class="card ph ${p.role === "main" ? "main" : ""}" data-id="${esc(p.id)}">
         <div class="ph-top">
-          <div class="thumb"><img data-id="${esc(p.id)}" data-src="${esc(src)}" src="${esc(src || "data:,")}" alt="">${off ? `<div class="off">${off}</div>` : ""}</div>
+          <div class="thumb"><img data-id="${esc(p.id)}" data-src="${esc(src)}" src="${esc(src || VACIA)}" alt="">${off ? `<div class="off">${off}</div>` : ""}</div>
           <div style="min-width:0">
             <div class="ph-name"><b title="${esc(p.model)}">${esc(p.name)}</b><button class="ibtn" data-act="rename" title="Cambiar el nombre">${ic("edit")}</button></div>
             <div class="ph-meta"><span class="chip ${role[0]}">${role[1]}</span><span class="chip ${p.path === "rtc" ? "ok" : ""}" title="${p.path === "rtc" ? "El vídeo llega directo por WebRTC" : "Conexión"}">${ic(via[0])}${via[1]}</span><span data-bat></span></div>
@@ -506,7 +509,7 @@
   function adjustPanel(p, a, caps) {
     const zmax = caps.zoom ? Math.min(caps.zoom.max, 10) : 5, zmin = caps.zoom ? caps.zoom.min : 1;
     const slider = (key, label, min, max, step, fmt) =>
-      `<span>${label}</span><input type="range" data-adj="${key}" min="${min}" max="${max}" step="${step}" value="${a[key]}"><output>${fmt(a[key])}</output>`;
+      `<span>${label}</span><input type="range" aria-label="${label}" data-adj="${key}" min="${min}" max="${max}" step="${step}" value="${a[key]}"><output>${fmt(a[key])}</output>`;
     const x = (v) => v.toFixed(1).replace(".", ",") + "×";
     const cams = (caps.cameras || []);
     return `<div class="adj">
@@ -518,7 +521,7 @@
       <span>Cámara</span><div class="wide"><div class="seg mini" data-adjseg="facing"><button data-v="user" class="${a.facing === "user" ? "on" : ""}">Delantera</button><button data-v="environment" class="${a.facing === "environment" ? "on" : ""}">Trasera</button></div>
         ${caps.torch ? `<label class="field" title="Linterna"><label class="toggle"><input type="checkbox" data-adjck="torch" ${a.torch ? "checked" : ""}><i></i></label><span>Luz</span></label>` : ""}</div>
       ${cams.length > 2 ? `<span>Lente</span><div class="wide"><select class="fsel" data-adjsel="lens"><option value="">Automática</option>${cams.map((c) => `<option value="${esc(c.id)}" ${c.id === a.lens ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select></div>` : ""}
-      <span>Espejo</span><div class="wide"><label class="toggle"><input type="checkbox" data-adjck="mirror" ${a.mirror ? "checked" : ""}><i></i></label></div>
+      <span>Espejo</span><div class="wide"><label class="toggle" title="Espejo"><input type="checkbox" aria-label="Espejo" data-adjck="mirror" ${a.mirror ? "checked" : ""}><i></i></label></div>
       <span>Girar</span><div class="wide"><div class="seg mini" data-adjseg="rotate">${[0, 90, 180, 270].map((r) => `<button data-v="${r}" class="${a.rotate === r ? "on" : ""}">${r}°</button>`).join("")}</div></div>
       <span>Envío</span><div class="wide"><select class="fsel" data-adjsel="res" title="Resolución que manda el móvil">${[[0, "Automática"], [1080, "1080p"], [720, "720p"], [540, "540p"], [480, "480p"], [360, "360p"], [240, "240p"]].map(([v, l]) => `<option value="${v}" ${a.res === v ? "selected" : ""}>${l}</option>`).join("")}</select>
         <select class="fsel" data-adjsel="fps" title="Fotogramas por segundo que manda el móvil">${[[0, "fps del PC"], [30, "30 fps"], [24, "24 fps"], [20, "20 fps"], [15, "15 fps"], [10, "10 fps"]].map(([v, l]) => `<option value="${v}" ${a.fps === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
@@ -674,6 +677,7 @@
 
   // ---------- ajustes ----------
   function openSettings() {
+    if (!S.st) { S.luego = openSettings; return; } // recién abierto: se abre en cuanto lleguen los datos
     const st = S.st, s = st.settings;
     const res = [["auto", "Automática"], ["1080", "1080p"], ["720", "720p"], ["540", "540p"], ["480", "480p"], ["360", "360p"]];
     const fps = [15, 24, 30];
@@ -681,7 +685,7 @@
       <div class="ctl"><button class="keycap" data-key="${act}">${esc(s.hotkeys[act] || "Sin atajo")}</button><button class="ibtn" data-clear="${act}" title="Quitar el atajo">${ic("x")}</button></div></div>`;
     const cam = st.camera;
     const m = modal(`
-      <div class="modal-head"><h2>Ajustes</h2><button class="ibtn" data-close>${ic("x")}</button></div>
+      <div class="modal-head"><h2>Ajustes</h2><button class="ibtn" data-close title="Cerrar">${ic("x")}</button></div>
       <div class="modal-body">
         <div class="sec">Imagen</div>
         <div class="srow"><div><b>Resolución</b><span class="s">En «Automática», la que pida la app que usa la cámara (Discord, Meet…).</span></div>
@@ -800,7 +804,7 @@
     let mon = mons.find((m) => cur && cur.w && cur.x >= m.x && cur.x < m.x + m.w && cur.y >= m.y && cur.y < m.y + m.h) || mons.find((m) => m.primary) || mons[0];
     let sel = cur && cur.w ? { ...cur } : { x: mon.x, y: mon.y, w: mon.w, h: mon.h };
     const m = modal(`
-      <div class="modal-head"><h2>Elegir región de la pantalla</h2><button class="ibtn" data-close>${ic("x")}</button></div>
+      <div class="modal-head"><h2>Elegir región de la pantalla</h2><button class="ibtn" data-close title="Cerrar">${ic("x")}</button></div>
       <div class="modal-body">
         <p style="margin:0 0 10px;color:var(--muted);font-size:12.5px">Arrastra sobre la imagen para marcar el trozo que quieres emitir. Se ajusta solo a la forma de la cámara.</p>
         <div class="mon-tabs">${mons.map((x) => `<button class="btn ghost sm ${x.index === mon.index ? "on" : ""}" data-mon="${x.index}">${ic("screen")}${esc(x.name)} · ${x.w}×${x.h}${x.primary ? " (principal)" : ""}</button>`).join("")}</div>
@@ -892,7 +896,7 @@
   function promptDialog(title, text, value) {
     return new Promise((resolve) => {
       let v = null;
-      const m = modal(`<div class="modal-head"><h2>${esc(title)}</h2></div><div class="modal-body">${text ? `<p style="margin:0 0 10px;color:var(--muted)">${esc(text)}</p>` : ""}<input class="inp" id="pv" maxlength="40" value="${esc(value)}" style="width:100%"></div>
+      const m = modal(`<div class="modal-head"><h2>${esc(title)}</h2></div><div class="modal-body">${text ? `<p style="margin:0 0 10px;color:var(--muted)">${esc(text)}</p>` : ""}<input class="inp" id="pv" aria-label="${esc(title)}" maxlength="40" value="${esc(value)}" style="width:100%"></div>
         <div class="modal-foot"><button class="btn ghost" data-close>Cancelar</button><button class="btn primary" id="ok">Guardar</button></div>`);
       m._done = () => resolve(v);
       const inp = $("#pv", m);
@@ -939,7 +943,9 @@
     while ($("#toasts").children.length > 4) $("#toasts").firstElementChild.remove();
   }
 
-  function errText(e) { return String(e && e.message ? e.message : e).replace(/^Error:\s*/, ""); }
+  window.avisar = (t) => toast("error", esc(t));
+
+  function errText(e) { return e instanceof TypeError || e instanceof ReferenceError ? sinJerga(String(e)) : String(e && e.message ? e.message : e).replace(/^Error:\s*/, ""); }
 
   // Cambia el HTML solo si ha cambiado (para no perder el foco ni reiniciar imágenes).
   function setHTML(el, h) {

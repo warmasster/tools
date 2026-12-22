@@ -34,6 +34,10 @@ import (
 //go:embed web
 var webFS embed.FS
 
+// listenHost: vacío = todas las redes (el móvil entra por la wifi). Las pruebas ponen
+// 127.0.0.1: escuchando fuera, Windows saca el aviso del cortafuegos en la pantalla.
+var listenHost = ""
+
 const (
 	frameKindVideo = 1
 	frameKindPhoto = 2
@@ -74,12 +78,12 @@ func startServer(e *Engine, nonce string) (*Server, error) {
 		if p <= 0 {
 			continue
 		}
-		if raw, err = net.Listen("tcp", fmt.Sprintf(":%d", p)); err == nil {
+		if raw, err = net.Listen("tcp", fmt.Sprintf("%s:%d", listenHost, p)); err == nil {
 			break
 		}
 	}
 	if raw == nil {
-		if raw, err = net.Listen("tcp", ":0"); err != nil {
+		if raw, err = net.Listen("tcp", listenHost+":0"); err != nil {
 			return nil, errors.New("no se pudo abrir ningún puerto en este PC")
 		}
 	}

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -52,7 +51,7 @@ func (d *Direct) loadRecord() *upnpRecord {
 		return nil
 	}
 	var r upnpRecord
-	if loadJSON(d.recordPath, &r) != nil || r.Ext <= 0 {
+	if leeCache(d.recordPath, &r) != nil || r.Ext <= 0 {
 		return nil
 	}
 	return &r
@@ -60,9 +59,7 @@ func (d *Direct) loadRecord() *upnpRecord {
 
 func (d *Direct) saveRecord(r upnpRecord) {
 	if d.recordPath != "" {
-		if b, err := json.Marshal(r); err == nil {
-			os.WriteFile(d.recordPath, b, 0o644)
-		}
+		guardaCache(d.recordPath, r)
 	}
 }
 
