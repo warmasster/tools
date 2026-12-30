@@ -36,23 +36,13 @@ for (let t = 0.9; t > 0; t -= 0.1) {
 shield.push([0.22, 0.48], [0.22, 0.25]);
 const bar = (x, y) => x >= 0.35 && x <= 0.65 && y >= 0.445 && y <= 0.535;
 
-// Degradado violeta → índigo → cian, como el resto de herramientas.
-function grad(t) {
-  const stops = [[0, [139, 92, 246]], [0.5, [99, 102, 241]], [1, [6, 182, 212]]];
-  for (let i = 1; i < stops.length; i++) {
-    if (t <= stops[i][0]) {
-      const [t0, c0] = stops[i - 1], [t1, c1] = stops[i];
-      const k = (t - t0) / (t1 - t0);
-      return c0.map((v, j) => Math.round(v + (c1[j] - v) * k));
-    }
-  }
-  return stops[stops.length - 1][1];
-}
 function pixel(x, y) {
-  if (!inRoundRect(x, y, 0.23)) return null;
-  const g = grad((x + y) / 2);
-  if (inPolygon(x, y, shield)) return bar(x, y) ? g : [255, 255, 255];
-  return g;
+  if (!inRoundRect(x, y, 0.155)) return null;
+  if (inPolygon(x, y, shield)) return bar(x, y) ? [16, 18, 22] : [238, 240, 243];
+  // Tinta, con un filo gris para que se vea también sobre una barra oscura.
+  const m = 0.025, k = 1 - 2 * m;
+  const dentro = x >= m && x <= 1 - m && y >= m && y <= 1 - m && inRoundRect((x - m) / k, (y - m) / k, 0.137);
+  return dentro ? [16, 18, 22] : [65, 72, 86];
 }
 
 function render(size) {

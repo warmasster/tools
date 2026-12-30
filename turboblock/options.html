@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TurboBLOCK</title>
   <link rel="icon" href="icons/icon32.png">
+  <link rel="stylesheet" href="ui/tinta.css">
   <link rel="stylesheet" href="ui/theme.css">
   <link rel="stylesheet" href="ui/options.css">
 </head>
@@ -53,14 +54,14 @@
         <div class="card list" id="cats"></div>
         <h2 class="sec">Ventanas emergentes</h2>
         <div class="card list">
-          <label class="opt"><span class="cic" style="--c:#34d399" data-ico="popups"></span><div><b>Bloquear ventanas emergentes</b><small>Cierra las que se abren al hacer clic en cualquier parte de la página (popunder).</small></div><span class="switch"><input type="checkbox" id="popups"><span></span></span></label>
-          <label class="opt"><span class="cic" style="--c:#22d3ee" data-ico="bolt"></span><div><b>Modo estricto</b><small>También las que no están en las listas: cualquier ventana a otra web que no venga de un enlace o un botón.</small></div><span class="switch"><input type="checkbox" id="strict"><span></span></span></label>
-          <label class="opt"><span class="cic" style="--c:#8b5cf6" data-ico="bell"></span><div><b>Avisar en la página</b><small>Muestra «Ventana emergente bloqueada» con Abrir y Permitir en esta web.</small></div><span class="switch"><input type="checkbox" id="toasts"><span></span></span></label>
+          <label class="opt"><span class="cic" data-ico="popups"></span><div><b>Bloquear ventanas emergentes</b><small>Cierra las que se abren al hacer clic en cualquier parte de la página (popunder).</small></div><span class="switch"><input type="checkbox" id="popups"><span></span></span></label>
+          <label class="opt"><span class="cic" data-ico="bolt"></span><div><b>Modo estricto</b><small>También las que no están en las listas: cualquier ventana a otra web que no venga de un enlace o un botón.</small></div><span class="switch"><input type="checkbox" id="strict"><span></span></span></label>
+          <label class="opt"><span class="cic" data-ico="bell"></span><div><b>Avisar en la página</b><small>Muestra «Ventana emergente bloqueada» con Abrir y Permitir en esta web.</small></div><span class="switch"><input type="checkbox" id="toasts"><span></span></span></label>
         </div>
         <h2 class="sec">Más</h2>
         <div class="card list">
-          <label class="opt"><span class="cic" style="--c:#f472b6" data-ico="belloff"></span><div><b>Bloquear peticiones de notificaciones</b><small>Las webs que preguntan «¿Permitir notificaciones?» reciben un no sin que salga la pregunta. Las que ya tienen permiso siguen igual.</small></div><span class="switch"><input type="checkbox" id="nonotif"><span></span></span></label>
-          <label class="opt"><span class="cic" style="--c:#fbbf24" data-ico="refresh"></span><div><b>Actualizar las listas solas</b><small>Cada 6 horas, con TurboBLOCK.exe. Solo se descarga lo que ha cambiado.</small></div><span class="switch"><input type="checkbox" id="auto"><span></span></span></label>
+          <label class="opt"><span class="cic" data-ico="belloff"></span><div><b>Bloquear peticiones de notificaciones</b><small>Las webs que preguntan «¿Permitir notificaciones?» reciben un no sin que salga la pregunta. Las que ya tienen permiso siguen igual.</small></div><span class="switch"><input type="checkbox" id="nonotif"><span></span></span></label>
+          <label class="opt"><span class="cic" data-ico="refresh"></span><div><b>Actualizar las listas solas</b><small>Cada 6 horas, con TurboBLOCK.exe. Solo se descarga lo que ha cambiado.</small></div><span class="switch"><input type="checkbox" id="auto"><span></span></span></label>
         </div>
         <p class="muted small">Atajos: <kbd>Alt</kbd>+<kbd>Mayús</kbd>+<kbd>B</kbd> activa o desactiva en la web actual · <kbd>Alt</kbd>+<kbd>Mayús</kbd>+<kbd>H</kbd> ocultar elemento. Se cambian en <a href="#" id="shortcuts">chrome://extensions/shortcuts</a>.</p>
       </section>

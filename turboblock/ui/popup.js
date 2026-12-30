@@ -114,10 +114,9 @@ async function renderOverview() {
   const vals = days.map((d) => sumCounts(d.counts));
   const max = Math.max(1, ...vals);
   const w = 100 / vals.length;
-  $('spark').innerHTML = `<defs><linearGradient id="sg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#06b6d4"/></linearGradient></defs>` +
-    vals.map((v, i) => {
+  $('spark').innerHTML = vals.map((v, i) => {
       const h = Math.max(1.5, (v / max) * 26);
-      return `<rect x="${i * w + w * 0.18}" y="${28 - h}" width="${w * 0.64}" height="${h}" rx="1" fill="url(#sg)" opacity="${i === vals.length - 1 ? 1 : 0.55}"><title>${days[i].date.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })}: ${fmtNum(v)}</title></rect>`;
+      return `<rect x="${i * w + w * 0.18}" y="${28 - h}" width="${w * 0.64}" height="${h}" rx="1" fill="#eef0f3" opacity="${i === vals.length - 1 ? 1 : 0.55}"><title>${days[i].date.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })}: ${fmtNum(v)}</title></rect>`;
     }).join('');
 
   const u = o.updateState;

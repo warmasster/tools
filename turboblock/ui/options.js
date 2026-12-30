@@ -113,7 +113,7 @@ function chart(days) {
       const v = d.counts[c] || 0;
       if (!v) continue;
       const y1 = y(acc + v), y0 = y(acc);
-      out += `<rect class="bar" x="${x}" y="${y1}" width="${w}" height="${Math.max(0.5, y0 - y1)}" rx="2" fill="${CAT_INFO[c].color}"/>`;
+      out += `<rect class="bar" x="${x}" y="${y1}" width="${w}" height="${Math.max(0.5, y0 - y1)}" rx="1" fill="${CAT_INFO[c].color}"/>`;
       acc += v;
     }
     if (!acc) out += `<rect x="${x}" y="${y(0) - 1.5}" width="${w}" height="1.5" rx="1" fill="rgba(255,255,255,.08)"/>`;
@@ -180,7 +180,9 @@ function renderProtection() {
 function syncOpt() {
   for (const id of ['strict', 'toasts']) {
     $(id).disabled = !s.popups;
-    $(id).closest('.opt').classList.toggle('dis', !s.popups);
+    const o = $(id).closest('.opt');
+    o.classList.toggle('dis', !s.popups);
+    o.title = s.popups ? '' : 'Activa antes «Bloquear ventanas emergentes»';
   }
 }
 $('shortcuts').onclick = (e) => { e.preventDefault(); chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }); };

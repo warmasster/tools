@@ -10,18 +10,18 @@
   const root = wrap.attachShadow({ mode: 'closed' });
   root.innerHTML = `<style>
     :host{all:initial}
-    .hl{position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #8b5cf6;background:rgba(139,92,246,.18);border-radius:3px;transition:all .05s}
+    .hl{position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #eef0f3;background:rgba(238,240,243,.22);outline:1px solid #101216;border-radius:3px;transition:all .05s}
     .panel{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483647;font:13px/1.4 "Segoe UI",system-ui,sans-serif;
-      color:#eceef8;background:#11131d;border:1px solid rgba(255,255,255,.12);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.5);
+      color:#eef0f3;background:#171a20;border:1px solid #414856;border-radius:5px;
       padding:10px 12px;display:grid;gap:8px;width:min(560px,calc(100vw - 32px))}
     .row{display:flex;gap:6px;align-items:center}
-    .tip{color:#9196ae;font-size:12px}
-    input{flex:1;font:12px "Cascadia Mono",Consolas,monospace;color:#eceef8;background:#0a0b12;border:1px solid rgba(255,255,255,.12);border-radius:7px;padding:6px 8px;outline:none}
-    input:focus{border-color:#8b5cf6}
-    button{font:inherit;font-size:12px;color:#eceef8;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:7px;padding:5px 10px;cursor:pointer}
-    button:hover{background:rgba(255,255,255,.12)}
-    button.p{background:linear-gradient(135deg,#8b5cf6,#6366f1 45%,#06b6d4);border-color:transparent;font-weight:600}
-    .n{color:#22d3ee;font-variant-numeric:tabular-nums;min-width:70px;text-align:right;font-size:12px}
+    .tip{color:#b3b8c2;font-size:12px}
+    input{flex:1;font:12px "Cascadia Mono",Consolas,monospace;color:#eef0f3;background:#101216;border:1px solid #2c313b;border-radius:4px;padding:6px 8px;outline:none}
+    input:focus{border-color:#eef0f3}
+    button{font:inherit;font-size:12px;color:#eef0f3;background:#1e222a;border:1px solid #2c313b;border-radius:4px;padding:5px 10px;cursor:pointer}
+    button:hover{background:#262b34}
+    button.p{background:#eef0f3;color:#101216;border-color:#eef0f3;font-weight:600}
+    .n{color:#eef0f3;font-variant-numeric:tabular-nums;min-width:70px;text-align:right;font-size:12px}
   </style>
   <div class="hl" hidden></div>
   <div class="panel"><div class="tip">Haz clic en lo que quieres ocultar · ↑ ↓ para ampliar o reducir · Esc para salir</div>

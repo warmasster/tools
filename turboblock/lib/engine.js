@@ -323,8 +323,8 @@ export async function learnEntityHost(host, list, tabId, frameId) {
 export async function updateBadge(s) {
   s ||= await getSettings();
   await chrome.declarativeNetRequest.setExtensionActionOptions({ displayActionCountAsBadgeText: s.enabled }).catch(() => {});
-  await chrome.action.setBadgeBackgroundColor({ color: s.enabled ? '#6d4aff' : '#5f6580' });
-  if (chrome.action.setBadgeTextColor) await chrome.action.setBadgeTextColor({ color: '#ffffff' });
+  await chrome.action.setBadgeBackgroundColor({ color: s.enabled ? '#eef0f3' : '#5f6580' });
+  if (chrome.action.setBadgeTextColor) await chrome.action.setBadgeTextColor({ color: s.enabled ? '#101216' : '#ffffff' });
   await chrome.action.setBadgeText({ text: s.enabled ? '' : 'OFF' });
 }
 

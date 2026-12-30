@@ -69,7 +69,7 @@
     if (msg?.type === 'popupBlocked') show(msg);
   });
 
-  const ICON = '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 3l7 2.6V11c0 4.4-3 8.3-7 9.6C8 19.3 5 15.4 5 11V5.6z" fill="#fff"/><rect x="8.6" y="10.2" width="6.8" height="2.4" rx=".8" fill="#6366f1"/></svg>';
+  const ICON = '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 3l7 2.6V11c0 4.4-3 8.3-7 9.6C8 19.3 5 15.4 5 11V5.6z" fill="#eef0f3"/><rect x="8.6" y="10.2" width="6.8" height="2.4" rx=".8" fill="#101216"/></svg>';
 
   function show(msg) {
     count++;
@@ -78,26 +78,25 @@
       const root = hostEl.attachShadow({ mode: 'closed' });
       root.innerHTML = `<style>
         :host{all:initial;position:fixed;z-index:2147483647;right:18px;bottom:18px}
-        .t{font:13px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:#eceef8;width:330px;
-          background:linear-gradient(#11131df2,#0d0f18f2) padding-box,linear-gradient(135deg,#8b5cf6,#6366f1 45%,#06b6d4) border-box;
-          border:1px solid transparent;border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,.5),0 0 0 1px rgba(255,255,255,.03);
-          padding:12px 14px 12px;display:grid;gap:9px;backdrop-filter:blur(10px);animation:in .28s cubic-bezier(.2,.9,.3,1.2)}
-        @keyframes in{from{transform:translateY(14px) scale(.96);opacity:0}}
+        .t{font:13px/1.4 system-ui,"Segoe UI",sans-serif;color:#eef0f3;width:330px;
+          background:#171a20;border:1px solid #414856;border-radius:5px;
+          padding:12px 14px 12px;display:grid;gap:9px;animation:in .2s ease-out}
+        @keyframes in{from{transform:translateY(10px);opacity:0}}
         .h{display:flex;align-items:center;gap:10px}
-        .ic{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;flex:none;
-          background:linear-gradient(135deg,#8b5cf6,#6366f1 45%,#06b6d4);box-shadow:0 6px 18px rgba(99,102,241,.45)}
+        .ic{width:30px;height:30px;border-radius:4px;display:grid;place-items:center;flex:none;
+          background:#101216;border:1px solid #2c313b}
         .tx{display:grid;min-width:0;flex:1}
         .m{font-weight:650}
-        .u{color:#9196ae;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-        .n{display:none;font:700 11px/18px system-ui;min-width:18px;padding:0 5px;border-radius:9px;background:#22d3ee;color:#04121a;text-align:center}
+        .u{color:#b3b8c2;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .n{display:none;font:700 11px/18px system-ui;min-width:18px;padding:0 5px;border-radius:4px;background:#eef0f3;color:#101216;text-align:center}
         .n.on{display:inline-block}
         .b{display:flex;gap:6px;justify-content:flex-end}
-        button{font:inherit;font-size:12px;color:#eceef8;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);
-          border-radius:8px;padding:5px 11px;cursor:pointer;transition:background .12s}
-        button:hover{background:rgba(255,255,255,.12)}
-        button.p{background:linear-gradient(135deg,#8b5cf6,#6366f1 45%,#06b6d4);border-color:transparent;font-weight:600;color:#fff}
-        button.x{background:none;border:none;color:#9196ae;padding:2px 6px;font-size:14px;align-self:flex-start}
-        .bar{height:2px;border-radius:2px;background:linear-gradient(90deg,#8b5cf6,#06b6d4);transform-origin:left;animation:bar 9s linear forwards}
+        button{font:inherit;font-size:12px;color:#eef0f3;background:#1e222a;border:1px solid #2c313b;
+          border-radius:4px;padding:5px 11px;cursor:pointer;transition:background .12s}
+        button:hover{background:#262b34}
+        button.p{background:#eef0f3;border-color:#eef0f3;font-weight:600;color:#101216}
+        button.x{background:none;border:none;color:#b3b8c2;padding:2px 6px;font-size:14px;align-self:flex-start}
+        .bar{height:2px;border-radius:2px;background:#eef0f3;transform-origin:left;animation:bar 9s linear forwards}
         @keyframes bar{to{transform:scaleX(0)}}
       </style>
       <div class="t"><div class="h"><div class="ic">${ICON}</div><div class="tx"><span class="m"></span><span class="u"></span></div>

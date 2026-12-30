@@ -1239,7 +1239,7 @@ R['tb-video-ads'] = function (site) {
       if (!cover && box) {
         cover = document.createElement('div');
         cover.textContent = 'Anuncio de Twitch · silenciado por TurboBLOCK';
-        cover.style.cssText = 'position:absolute;inset:0;z-index:9;display:grid;place-items:center;background:#0a0b12;color:#9196ae;' +
+        cover.style.cssText = 'position:absolute;inset:0;z-index:9;display:grid;place-items:center;background:#101216;color:#b3b8c2;' +
           'font:600 15px "Segoe UI",system-ui,sans-serif;letter-spacing:.2px;pointer-events:none';
         box.appendChild(cover);
       }
