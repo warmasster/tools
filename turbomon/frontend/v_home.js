@@ -73,7 +73,7 @@ function statBox(v, unit, label, cls = "") {
 function gameCard(l) {
   const s = l.session;
   if (s) {
-    return `<div class="card last-game"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#34d399,#059669);--tile-sh:rgba(16,185,129,.5)">${IC.game}</div><h2>Jugando ahora</h2><span class="meta">${s.turbo ? "Modo juego Turbo activo" : ""}</span></div>
+    return `<div class="card last-game"><div class="card-h"><div class="ic">${IC.game}</div><h2>Jugando ahora</h2><span class="meta">${s.turbo ? "Modo juego Turbo activo" : ""}</span></div>
       <div class="lg-top"><b>${esc(s.game)}</b><span>${dur(s.secs)}</span></div>
       <div class="stats">${statBox(n(s.fpsAvg), "FPS", "de media")}${statBox(n(s.low1), "FPS", "1 % bajo", fpsCls(s.low1))}</div>
       <div class="note">Al cerrar el juego se guarda en «Partidas» con su gráfica.</div></div>`;
@@ -101,7 +101,7 @@ function renderHome() {
     ${fixStrip()}
     ${tiles(l)}
     <div class="grid g2 mt">
-      <div class="card"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#fbbf24,#f97316);--tile-sh:rgba(245,158,11,.6)">${IC.wrench}</div><h2>Para mejorar</h2></div>${todoList(r, 4)}</div>
+      <div class="card"><div class="card-h"><div class="ic">${IC.wrench}</div><h2>Para mejorar</h2></div>${todoList(r, 4)}</div>
       ${gameCard(l)}
     </div>
     <div class="foot"><span>TurboMON gasta ahora <b>${n(a.cpu, 1)} % de CPU</b> y <b>${n(a.memMB, 0)} MB</b> de memoria</span><span>Historial de partidas: <b>${size(a.histBytes)}</b></span><span>Versión ${esc(a.version)}</span></div>`;

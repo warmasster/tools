@@ -13,27 +13,27 @@ function renderSensors() {
     <dt>Temperatura</dt><dd>${c.temp ? n(c.temp, 1) + " °C" + " (HWiNFO)" : "—"}</dd></dl>
     ${c.temp ? "" : `<div class="note">Windows no da la temperatura del procesador sin un driver especial. Si tienes <b>HWiNFO</b> abierto con «Shared Memory Support» activado, TurboMON la lee de ahí.</div>`}
     <div class="chart">${spark(l.hist.cpu, 100, undefined, 70)}</div></div>`;
-  const gpuCards = (l.gpus || []).map(g => `<div class="card"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#22d3ee,#6366f1)">${IC.gpu}</div><h2>Gráfica</h2><span class="meta">${esc(g.name)}</span></div>
+  const gpuCards = (l.gpus || []).map(g => `<div class="card"><div class="card-h"><div class="ic">${IC.gpu}</div><h2>Gráfica</h2><span class="meta">${esc(g.name)}</span></div>
     <div class="bigline"><span class="v">${n(g.usage)}<small>%</small></span>${g.temp ? `<span class="v2 ${tempCls(g.temp)}">${n(g.temp)}<small>°C</small></span>` : ""}${g.clockMHz ? `<span class="v2">${n(g.clockMHz)}<small>MHz</small></span>` : ""}</div>
     <div class="chart">${spark(g === mainGPU(l) ? l.hist.gpu : [], 100, undefined, 70)}</div>
     <dl class="kv"><dt>Memoria de vídeo (VRAM)</dt><dd>${gb(g.vramUsed)} / ${gb(g.vram, 0)} GB</dd></dl>${pctBar(g.vram ? g.vramUsed / g.vram * 100 : 0, g.vram && g.vramUsed / g.vram > .9 ? "warn" : "")}
     <dl class="kv" style="margin-top:10px"><dt>Reloj de la gráfica</dt><dd>${g.clockMHz ? n(g.clockMHz) + " MHz" : "—"}</dd><dt>Reloj de la memoria</dt><dd>${g.memClockMHz ? n(g.memClockMHz) + " MHz" : "—"}</dd>
     <dt>Ventilador</dt><dd>${g.fanRPM ? n(g.fanRPM) + " RPM" : "Parado (o sin dato)"}</dd><dt>Tipo</dt><dd>${g.dedicated ? "Dedicada" : "Integrada"} · ${g.outputs} pantalla${g.outputs === 1 ? "" : "s"}</dd></dl></div>`).join("");
   const used = m.used / m.total * 100, sb = Math.min(100 - used, m.standby / m.total * 100);
-  const memCard = `<div class="card"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#a78bfa,#6366f1)">${IC.ram}</div><h2>Memoria RAM</h2><span class="meta">${gb(m.total, 0)} GB</span></div>
+  const memCard = `<div class="card"><div class="card-h"><div class="ic">${IC.ram}</div><h2>Memoria RAM</h2><span class="meta">${gb(m.total, 0)} GB</span></div>
     <div class="bigline"><span class="v">${gb(m.used)}<small>GB en uso</small></span><span class="v2">${n(m.load)}<small>%</small></span></div>
-    <div class="membar"><i style="width:${used.toFixed(1)}%;background:linear-gradient(90deg,#8b5cf6,#6366f1)"></i><i style="width:${sb.toFixed(1)}%;background:rgba(34,211,238,.45)"></i></div>
-    <div class="legend"><span><i style="background:#7c6cf5"></i>En uso ${gb(m.used)} GB</span><span><i style="background:rgba(34,211,238,.6)"></i>En espera ${gb(m.standby)} GB</span><span><i style="background:rgba(255,255,255,.12)"></i>Libre ${gb(m.free)} GB</span></div>
+    <div class="membar"><i style="width:${used.toFixed(1)}%;background:var(--txt)"></i><i style="width:${sb.toFixed(1)}%;background:var(--dim)"></i></div>
+    <div class="legend"><span><i style="background:var(--txt)"></i>En uso ${gb(m.used)} GB</span><span><i style="background:var(--dim)"></i>En espera ${gb(m.standby)} GB</span><span><i style="background:var(--brd)"></i>Libre ${gb(m.free)} GB</span></div>
     <dl class="kv"><dt>Disponible para programas</dt><dd>${gb(m.available)} GB</dd><dt>Comprometida / límite</dt><dd>${gb(m.commit)} / ${gb(m.commitLimit, 0)} GB</dd></dl>
     <div class="note">La memoria <b>en espera</b> es caché: archivos que Windows guarda por si los vuelves a usar. Cuenta como disponible y Windows la suelta sola cuando un programa la necesita.</div>
     <div class="chart">${spark(l.hist.ram, m.total / GB, undefined, 60)}</div></div>`;
-  const ioCard = `<div class="card"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#34d399,#0891b2)">${IC.disk}</div><h2>Disco y red</h2></div>
+  const ioCard = `<div class="card"><div class="card-h"><div class="ic">${IC.disk}</div><h2>Disco y red</h2></div>
     <dl class="kv"><dt>Disco: lectura</dt><dd>${rate(l.diskRead)}</dd><dt>Disco: escritura</dt><dd>${rate(l.diskWrite)}</dd><dt>Disco: actividad</dt><dd>${n(l.diskBusy)} %</dd></dl>
     <div class="chart" style="height:44px">${spark(l.hist.disk, 100, undefined, 44)}</div>
     <dl class="kv"><dt>Red: bajada</dt><dd>${rate(l.netDown)}</dd><dt>Red: subida</dt><dd>${rate(l.netUp)}</dd></dl>
     <div class="chart" style="height:44px">${spark(l.hist.net, undefined, undefined, 44)}</div>
     <dl class="kv"><dt>Encendido desde hace</dt><dd>${dur(l.uptime)}</dd>${l.battery >= 0 ? `<dt>Batería</dt><dd>${l.battery} % · ${l.plugged ? "enchufado" : "sin cargador"}</dd>` : ""}</dl></div>`;
-  const fpsCard = `<div class="card"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#f472b6,#8b5cf6)">${IC.fps}</div><h2>FPS de lo que tienes delante</h2><span class="meta">${esc(f.name || f.exe || "")}</span></div>
+  const fpsCard = `<div class="card"><div class="card-h"><div class="ic">${IC.fps}</div><h2>FPS de lo que tienes delante</h2><span class="meta">${esc(f.name || f.exe || "")}</span></div>
     ${!f.available ? `<div class="empty">Para medir FPS hace falta dar permiso de administrador una vez. <button class="link" data-act="enablefps">Activar FPS</button></div>` : `
     <div class="bigline"><span class="v ${f.presenting ? fpsCls(f.fps) : ""}">${f.presenting ? n(f.fps) : "—"}<small>FPS</small></span>${f.presenting ? `<span class="v2">${n(f.low1)}<small>1 % bajo</small></span><span class="v2">${n(f.frameMs, 1)}<small>ms</small></span>` : ""}</div>
     <div class="chart" style="height:90px">${spark(l.hist.fps, undefined, undefined, 90)}</div>
@@ -82,8 +82,8 @@ function shortCPU(s) { return (s || "").replace(/\(R\)|\(TM\)|\(tm\)| CPU| Proce
 function shortGPU(s) { return (s || "").replace("NVIDIA GeForce ", "GeForce ").replace("AMD Radeon ", "Radeon ").replace(/\(R\)|\(TM\)/g, "").trim(); }
 const gens = { 1: "1.0", 2: "2.0", 3: "3.0", 4: "4.0", 5: "5.0" };
 
-function partCard(icon, tile, title, sub, body, extra = "") {
-  return `<div class="card part"><div class="part-h"><div class="ic" style="--tile:${tile}">${icon}</div><div class="part-t"><b>${title}</b>${sub ? `<span>${sub}</span>` : ""}</div>${extra}</div>${body}</div>`;
+function partCard(icon, title, sub, body, extra = "") {
+  return `<div class="card part"><div class="part-h"><div class="ic">${icon}</div><div class="part-t"><b>${title}</b>${sub ? `<span>${sub}</span>` : ""}</div>${extra}</div>${body}</div>`;
 }
 
 function renderParts() {
@@ -92,7 +92,7 @@ function renderParts() {
   const cpu = c.cpu;
   const coresTxt = cpu.pCores && cpu.eCores ? `${cpu.pCores} de rendimiento + ${cpu.eCores} de eficiencia` : `${cpu.cores} núcleos`;
   const mc = checkStatus("intel_microcode");
-  const cpuCard = partCard(IC.cpu, "linear-gradient(135deg,#8b5cf6,#6366f1)", esc(shortCPU(cpu.name)), esc(cpu.vendor === "intel" ? "Intel" : cpu.vendor === "amd" ? "AMD" : ""),
+  const cpuCard = partCard(IC.cpu, esc(shortCPU(cpu.name)), esc(cpu.vendor === "intel" ? "Intel" : cpu.vendor === "amd" ? "AMD" : ""),
     `<dl class="kv"><dt>Núcleos</dt><dd>${coresTxt} · ${cpu.threads} hilos</dd>
       ${cpu.l3KB ? `<dt>Caché</dt><dd>L2 ${n(cpu.l2KB / 1024, 1)} MB · L3 ${n(cpu.l3KB / 1024, 0)} MB${cpu.l3Groups > 1 ? ` (${cpu.l3Groups} chips)` : ""}</dd>` : ""}
       ${cpu.maxMHz ? `<dt>Frecuencia</dt><dd>${n(cpu.baseMHz / 1000, 1)} GHz base · hasta ${n(cpu.maxMHz / 1000, 1)} GHz</dd>` : ""}
@@ -105,7 +105,7 @@ function renderParts() {
     if (g.rebar === 1) chips.push(chipOk("Resizable BAR"));
     else if (g.rebar === 0) chips.push(chipWarn("Sin Resizable BAR"));
     const drv = g.vendor === "nvidia" ? nvVer(g.driverVersion) : g.driverVersion;
-    return partCard(IC.gpu, "linear-gradient(135deg,#22d3ee,#6366f1)", esc((g.partner && !g.partner.includes("(") ? g.partner + " " : "") + shortGPU(g.name)), esc(g.dedicated ? "Gráfica dedicada" : "Gráfica integrada"),
+    return partCard(IC.gpu, esc((g.partner && !g.partner.includes("(") ? g.partner + " " : "") + shortGPU(g.name)), esc(g.dedicated ? "Gráfica dedicada" : "Gráfica integrada"),
       `<dl class="kv">${g.vram ? `<dt>Memoria de vídeo</dt><dd>${gb(g.vram, 0)} GB</dd>` : ""}
         ${drv ? `<dt>Driver</dt><dd>${esc(drv)}${g.driverDate ? " · " + dateES(g.driverDate) : ""}</dd>` : ""}
         ${g.partner && g.partner.includes("(") ? `<dt>Modelo</dt><dd>${esc(g.partner)}</dd>` : ""}
@@ -119,11 +119,11 @@ function renderParts() {
   const xmp = checkStatus("ram_xmp"), ch = checkStatus("ram_channels");
   if (xmp) ramChips.push(xmp === "ok" ? chipOk("A su velocidad (XMP)") : chipWarn("Sin XMP"));
   if (ch) ramChips.push(ch === "ok" ? chipOk("Doble canal") : chipWarn("Un solo canal"));
-  const ramCard = partCard(IC.ram, "linear-gradient(135deg,#a78bfa,#6366f1)", `${gb(c.ramTotal || ram.reduce((a, d) => a + d.sizeMB * 1048576, 0), 0)} GB ${esc(r0.type || "")}${sp ? ` a ${sp} MT/s` : ""}`, `${ram.length} módulo${ram.length === 1 ? "" : "s"}`,
+  const ramCard = partCard(IC.ram, `${gb(c.ramTotal || ram.reduce((a, d) => a + d.sizeMB * 1048576, 0), 0)} GB ${esc(r0.type || "")}${sp ? ` a ${sp} MT/s` : ""}`, `${ram.length} módulo${ram.length === 1 ? "" : "s"}`,
     `<div class="mods">${ram.map(d => `<div class="mod"><b>${esc([d.maker, d.part].filter(Boolean).join(" "))}</b><span>${n(d.sizeMB / 1024, 0)} GB · ranura ${esc(d.locator || "?")}${d.voltage ? ` · ${n(d.voltage / 1000, 2)} V` : ""}${d.rated && d.rated > (d.configured || 0) ? ` · hecha para ${d.rated}` : ""}</span></div>`).join("")}</div>
      ${ramChips.length ? `<div class="chips mt-s">${ramChips.join("")}</div>` : ""}`);
   const b = c.board;
-  const boardCard = partCard(PIC.board, "linear-gradient(135deg,#64748b,#334155)", esc([b.maker, b.model].filter(Boolean).join(" ") || [b.systemMaker, b.systemModel].filter(Boolean).join(" ") || "Placa base"), esc(b.laptop ? "Portátil" : "Placa base"),
+  const boardCard = partCard(PIC.board, esc([b.maker, b.model].filter(Boolean).join(" ") || [b.systemMaker, b.systemModel].filter(Boolean).join(" ") || "Placa base"), esc(b.laptop ? "Portátil" : "Placa base"),
     `<dl class="kv">${b.biosVersion ? `<dt>BIOS</dt><dd>${esc(b.biosVersion)}${b.biosDate ? " · " + biosDate(b.biosDate) : ""}</dd>` : ""}
       ${b.biosVendor ? `<dt>Firmware</dt><dd>${esc(b.biosVendor.replace(/,? LLC\.?/, ""))}</dd>` : ""}
       ${b.laptop && b.systemModel ? `<dt>Modelo</dt><dd>${esc(b.systemMaker + " " + b.systemModel)}</dd>` : ""}</dl>`);
@@ -151,24 +151,24 @@ function renderParts() {
       <button class="btn sm ghost" data-act="disktest" data-arg="${d.number}" ${state.diskTest && state.diskTest.running ? "disabled" : ""}>${PIC.speed}${test ? "Repetir" : "Medir velocidad"}</button></div>
       <div class="chips">${chips.join("")}</div>${health}${facts.length ? `<div class="facts">${facts.join(" · ")}</div>` : ""}${speed}</div>`;
   }).join("");
-  const diskCard = partCard(IC.disk, "linear-gradient(135deg,#34d399,#0891b2)", "Discos", `${(c.disks || []).length} disco${(c.disks || []).length === 1 ? "" : "s"}`, `<div class="disks">${disks}</div>
+  const diskCard = partCard(IC.disk, "Discos", `${(c.disks || []).length} disco${(c.disks || []).length === 1 ? "" : "s"}`, `<div class="disks">${disks}</div>
     <div class="note">«Medir velocidad» escribe y lee un archivo de 1 GB en ese disco (unos segundos) y lo borra.${(c.disks || []).some(d => d.health) ? "" : " La salud de los discos necesita el permiso de administrador (el mismo de los FPS)."}</div>`);
   const mons = (c.monitors || []).map(m => `<div class="row-item"><div class="ri-ic">${PIC.screen}</div><div class="ri-t"><b>${esc([m.maker, m.name].filter(x => x && x !== "Pantalla").join(" ") || "Pantalla")}</b><span>${m.inches ? n(m.inches, 0) + "″ · " : ""}${m.width}×${m.height} · ${m.hz} Hz${m.maxHz > m.hz ? ` (puede ${m.maxHz})` : ""}</span></div>
       <div class="chips">${m.primary ? chipInfo("Principal") : ""}${m.hdr ? chipInfo(m.hdrOn ? "HDR activado" : "Admite HDR") : ""}</div></div>`).join("");
-  const monCard = partCard(PIC.screen, "linear-gradient(135deg,#f472b6,#8b5cf6)", "Pantallas", `${(c.monitors || []).length}`, `<div class="rows">${mons}</div>`);
+  const monCard = partCard(PIC.screen, "Pantallas", `${(c.monitors || []).length}`, `<div class="rows">${mons}</div>`);
   const nets = (c.network || []).map(a => `<div class="row-item ${a.up ? "" : "off"}"><div class="ri-ic">${a.kind === "wifi" ? PIC.wifi : PIC.cable}</div><div class="ri-t"><b>${a.kind === "wifi" ? "Wifi" : "Cable"} · ${esc(a.model)}</b>
       <span>${a.up ? [a.linkMbps ? (a.linkMbps >= 1000 ? n(a.linkMbps / 1000, a.linkMbps % 1000 ? 1 : 0) + " Gbps" : a.linkMbps + " Mbps") : "", a.wifiStd, a.wifiBand, a.wifiSignal ? "señal " + a.wifiSignal + " %" : ""].filter(Boolean).join(" · ") : "Sin conectar"}</span></div>
       <div class="chips">${a.default ? chipOk("Internet va por aquí") : ""}</div></div>`).join("");
-  const netCard = partCard(PIC.cable, "linear-gradient(135deg,#38bdf8,#0ea5e9)", "Red", "", `<div class="rows">${nets || '<div class="empty">Sin adaptadores de red</div>'}</div>`);
+  const netCard = partCard(PIC.cable, "Red", "", `<div class="rows">${nets || '<div class="empty">Sin adaptadores de red</div>'}</div>`);
   const kindIc = { raton: PIC.mouse, teclado: PIC.kb, mando: PIC.pad, audio: PIC.head, microfono: PIC.mic };
   const kindName = { raton: "Ratón", teclado: "Teclado", mando: "Mando", audio: "Audio", microfono: "Micrófono" };
   const pers = (c.peripherals || []).map(p => `<div class="row-item"><div class="ri-ic">${kindIc[p.kind] || ""}</div><div class="ri-t"><b>${esc(p.name)}</b><span>${kindName[p.kind] || ""}${p.maker ? " · " + esc(p.maker) : ""}</span></div>
       ${p.kind === "raton" ? `<button class="btn sm ghost" data-act="mousetest">Medir el ratón</button>` : ""}</div>`).join("");
-  const perCard = partCard(PIC.mouse, "linear-gradient(135deg,#fbbf24,#f97316)", "Periféricos", "", `<div class="rows">${pers || '<div class="empty">No se ha encontrado ninguno</div>'}</div>
+  const perCard = partCard(PIC.mouse, "Periféricos", "", `<div class="rows">${pers || '<div class="empty">No se ha encontrado ninguno</div>'}</div>
     ${state.mouseHz ? `<div class="part-note ${state.mouseHz < 450 ? "warn" : ""}">${state.mouseHz < 450 ? IC.warn : yes}<span>Tu ratón manda <b>${state.mouseHz} actualizaciones por segundo</b>${state.mouseHz < 450 ? ". Para jugar, ponlo a 1000 Hz en el programa del ratón (si lo permite): el movimiento es más preciso." : ": perfecto para jugar."}</span></div>` : ""}`);
   const o = c.os;
-  const osCard = partCard(PIC.win, "linear-gradient(135deg,#0ea5e9,#2563eb)", esc(o.name || "Windows"), esc([o.version, o.build ? "compilación " + o.build : ""].filter(Boolean).join(" · ")), "");
-  const bat = c.battery ? partCard(PIC.battery, "linear-gradient(135deg,#34d399,#059669)", `Batería al ${c.battery.health} %`, "de su capacidad de fábrica",
+  const osCard = partCard(PIC.win, esc(o.name || "Windows"), esc([o.version, o.build ? "compilación " + o.build : ""].filter(Boolean).join(" · ")), "");
+  const bat = c.battery ? partCard(PIC.battery, `Batería al ${c.battery.health} %`, "de su capacidad de fábrica",
     `<dl class="kv"><dt>Capacidad</dt><dd>${n(c.battery.fullWh, 0)} de ${n(c.battery.designWh, 0)} Wh</dd>${c.battery.cycles ? `<dt>Ciclos de carga</dt><dd>${c.battery.cycles}</dd>` : ""}</dl>`) : "";
   return `<div class="pc-hero"><div class="pc-sum">${esc(c.summary)}</div></div>
     <div class="grid g2">${cpuCard}${gpuCards}${ramCard}${boardCard}${diskCard}${monCard}${netCard}${perCard}${osCard}${bat}</div>`;

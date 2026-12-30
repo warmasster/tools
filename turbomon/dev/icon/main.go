@@ -1,4 +1,4 @@
-// Genera los iconos de TurboMON (un velocímetro con el degradado de las Turbo):
+// Genera los iconos de TurboMON (un velocímetro en blanco sobre tinta, como las demás Turbo):
 //
 //	go run ./dev/icon
 //
@@ -17,11 +17,10 @@ import (
 )
 
 type style struct {
-	c1, c2, c3 [3]float64 // degradado
-	needle     [3]float64
-	track      float64 // opacidad del arco de fondo
-	progress   float64 // 0-1, cuánto marca la aguja
-	badge      bool    // distintivo de «experimental»
+	fondo, borde, trazo [3]float64
+	track               float64 // opacidad del arco de fondo
+	progress            float64 // 0-1, cuánto marca la aguja
+	badge               bool    // distintivo de «experimental»
 }
 
 // flask es el matraz del distintivo, en la caja de 64.
@@ -44,7 +43,7 @@ func badgeOnly(size int) *image.NRGBA {
 					if bd > 13.6 {
 						continue
 					}
-					c := [3]float64{0x0a, 0x0b, 0x12}
+					c := [3]float64{0x10, 0x12, 0x16}
 					if bd <= 12 {
 						c = [3]float64{0xfb, 0xbf, 0x24}
 						if inPoly(px, py, flask) {
@@ -77,8 +76,8 @@ func inPoly(x, y float64, p [][2]float64) bool {
 }
 
 var (
-	normal = style{c1: rgb(0x8b5cf6), c2: rgb(0x6366f1), c3: rgb(0x06b6d4), needle: rgb(0xa5f3fc), track: .35, progress: .7}
-	off    = style{c1: rgb(0x5b5f73), c2: rgb(0x4a4e60), c3: rgb(0x3b3f4f), needle: rgb(0xd0d3de), track: .3, progress: .25}
+	normal = style{fondo: rgb(0x101216), borde: rgb(0x414856), trazo: rgb(0xeef0f3), track: .3, progress: .7}
+	off    = style{fondo: rgb(0x101216), borde: rgb(0x414856), trazo: rgb(0x8d94a1), track: .3, progress: .25}
 )
 
 func rgb(v int) [3]float64 {
@@ -105,7 +104,7 @@ func render(size int, st style) *image.NRGBA {
 				for sx := 0; sx < ss; sx++ {
 					px := (float64(x) + (float64(sx)+.5)/ss) * k
 					py := (float64(y) + (float64(sy)+.5)/ss) * k
-					if !inRoundRect(px, py, 2, 2, 62, 62, 15) {
+					if !inRoundRect(px, py, 2, 2, 62, 62, 9.75) {
 						continue
 					}
 					// Distintivo de «experimental»: un matraz en un círculo ámbar
@@ -113,7 +112,7 @@ func render(size int, st style) *image.NRGBA {
 					if st.badge && size >= 24 {
 						bd := math.Hypot(px-49, py-15)
 						if bd <= 13.6 {
-							bc := [3]float64{0x0a, 0x0b, 0x12}
+							bc := [3]float64{0x10, 0x12, 0x16}
 							if bd <= 12 {
 								bc = [3]float64{0xfb, 0xbf, 0x24}
 								if inPoly(px, py, flask) {
@@ -127,12 +126,9 @@ func render(size int, st style) *image.NRGBA {
 							continue
 						}
 					}
-					t := (px + py) / 128
-					var c [3]float64
-					if t < .5 {
-						c = mix(st.c1, st.c2, t*2)
-					} else {
-						c = mix(st.c2, st.c3, (t-.5)*2)
+					c := st.fondo
+					if !inRoundRect(px, py, 3.5, 3.5, 60.5, 60.5, 8.25) {
+						c = st.borde
 					}
 					// arco de fondo (semicírculo de arriba)
 					dx, dy := px-cx, py-cy
@@ -142,17 +138,17 @@ func render(size int, st style) *image.NRGBA {
 					capL := math.Hypot(px-(cx-r), py-cy) <= w/2
 					capR := math.Hypot(px-(cx+r), py-cy) <= w/2
 					if onArc || capL || capR {
-						c = mix(c, [3]float64{255, 255, 255}, st.track)
+						c = mix(c, st.trazo, st.track)
 					}
 					// arco hasta la aguja
 					if (math.Abs(d-r) <= w/2 && ang >= endA && ang <= math.Pi) || capL || math.Hypot(px-tip[0], py-tip[1]) <= w/2 {
-						c = [3]float64{255, 255, 255}
+						c = st.trazo
 					}
 					if segDist(px, py, cx, cy, needleEnd[0], needleEnd[1]) <= w*0.42 {
-						c = st.needle
+						c = st.trazo
 					}
 					if d <= w*0.85 {
-						c = [3]float64{255, 255, 255}
+						c = st.trazo
 					}
 					acc[0] += c[0]
 					acc[1] += c[1]

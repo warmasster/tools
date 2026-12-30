@@ -70,15 +70,15 @@ fixPanels.lag = {
       bloat = `<p class="sub" style="margin:0 0 12px">Mide el ping en reposo, descargando a tope y subiendo a tope (unos 25 segundos). Si sube mucho, cualquier descarga de fondo te mete lag. Usa unos cientos de MB de datos.</p>`;
     }
     if (b && b.error) bloat += `<div class="note hot">${esc(b.error)}</div>`;
-    const wifi = def && def.kind === "wifi" ? `<div class="card mt"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#38bdf8,#0ea5e9)">${PIC.wifi}</div><h2>Juegas por wifi</h2><span class="meta">${esc([def.wifiStd, def.wifiBand, def.wifiSignal ? "señal " + def.wifiSignal + " %" : ""].filter(Boolean).join(" · "))}</span></div>
+    const wifi = def && def.kind === "wifi" ? `<div class="card mt"><div class="card-h"><div class="ic">${PIC.wifi}</div><h2>Juegas por wifi</h2><span class="meta">${esc([def.wifiStd, def.wifiBand, def.wifiSignal ? "señal " + def.wifiSignal + " %" : ""].filter(Boolean).join(" · "))}</span></div>
         <div class="opt"><div class="t"><b>Apagar la búsqueda de redes mientras juegas</b><p>Windows busca redes wifi cada minuto, y cada búsqueda mete un salto de ping de 100-300 ms. TurboMON la apaga solo durante la partida y la vuelve a encender al acabar.</p></div>
           <button class="sw sm ${state.settings && state.settings.wifiNoScan ? "on" : ""}" data-act="flag" data-arg="wifiNoScan"></button></div>
         ${nt && nt.wifiOff ? `<div class="chips">${chipOk("Apagada ahora (estás jugando)")}</div>` : ""}</div>` : "";
     return `${tiles}
-      <div class="card mt"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#34d399,#0891b2)">${IC.net}</div><h2>Qué usa internet ahora</h2></div>
+      <div class="card mt"><div class="card-h"><div class="ic">${IC.net}</div><h2>Qué usa internet ahora</h2></div>
         <div class="netps">${procList}</div>
         ${hog ? `<div class="part-note warn">${IC.warn}<span><b>${esc(hog.name)}</b> está moviendo ${rate(hog.down + hog.up)}: si juegas online, eso te sube el ping. Ciérralo o páusalo mientras juegas.</span></div>` : ""}</div>
-      <div class="card mt"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#fbbf24,#f97316);--tile-sh:rgba(245,158,11,.6)">${IC.fps}</div><h2>¿Aguanta tu conexión una descarga?</h2>
+      <div class="card mt"><div class="card-h"><div class="ic">${IC.fps}</div><h2>¿Aguanta tu conexión una descarga?</h2>
         ${b && b.running ? "" : `<button class="btn sm primary" data-act="bloat">${b && b.grade ? "Repetir" : "Hacer la prueba"}</button>`}</div>${bloat}</div>
       ${wifi}`;
   },

@@ -52,7 +52,7 @@ fixPanels.stable = {
       ${running ? pctBar(s.pct) : ""}
       <div class="stab-grid">${grid}</div></div>
       ${result}
-      ${hw !== null ? `<div class="card mt"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#64748b,#334155)">${IC.cpu}</div><h2>Errores de hardware corregidos</h2><span class="meta">últimos 60 días</span></div>
+      ${hw !== null ? `<div class="card mt"><div class="card-h"><div class="ic">${IC.cpu}</div><h2>Errores de hardware corregidos</h2><span class="meta">últimos 60 días</span></div>
         <p class="sub" style="margin:0">${hw ? `Windows ha apuntado <b>${hw}</b> errores que el procesador o la RAM corrigieron solos. En un PC estable no aparece ninguno: son el primer aviso de inestabilidad.` : "Ninguno: el procesador y la RAM no han tenido que corregir nada. Buena señal."}</p></div>` : ""}`;
   },
 };

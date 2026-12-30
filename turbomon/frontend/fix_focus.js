@@ -48,7 +48,7 @@ fixPanels.focus = {
           <button class="btn sm ghost" data-act="kill" data-arg="${esc(g.exe)}" data-name="${esc(g.name)}">Cerrarlo ahora</button></div></div>`;
     }).join("");
     return `${t.length ? `<div class="fix-list">${list}</div>` : `<div class="allgood">${IC.ok}<div><b>Nadie te ha sacado del juego</b> en los últimos 60 días. Si te pasa, aquí saldrá qué programa fue.</div></div>`}
-      <div class="card mt"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#a78bfa,#6366f1)">${IC.info}</div><h2>Para que no te molesten las notificaciones</h2></div>
+      <div class="card mt"><div class="card-h"><div class="ic">${IC.info}</div><h2>Para que no te molesten las notificaciones</h2></div>
         <p class="sub" style="margin:0">En Windows 11: Configuración &gt; Sistema &gt; Notificaciones &gt; <b>Activar «No molestar» automáticamente</b> &gt; marca «Al jugar a un juego».</p></div>
       ${t.length ? `<div class="foot"><button class="link" data-act="clearthefts">Borrar la lista</button></div>` : ""}`;
   },
@@ -91,9 +91,9 @@ fixPanels.window = {
         <span class="optlbl">Sin bordes</span><button class="sw sm ${pr.borderless ? "on" : ""}" data-act="prof" data-arg="${esc(g.exe)}" data-key="borderless" data-name="${esc(g.name)}"></button></div>`;
     }).join("");
     return `<div class="grid g2">
-        <div class="card"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#f472b6,#8b5cf6)">${PIC.mouse}</div><h2>Ratón encerrado</h2></div>
+        <div class="card"><div class="card-h"><div class="ic">${PIC.mouse}</div><h2>Ratón encerrado</h2></div>
           <p class="sub" style="margin:0">Mientras el juego está delante, el ratón no puede salir de su ventana. Si cambias de ventana (Alt+Tab), se suelta solo.${multi ? "" : " (Con una sola pantalla casi no hace falta.)"}</p></div>
-        <div class="card"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#22d3ee,#6366f1)">${PIC.screen}</div><h2>Ventana sin bordes</h2></div>
+        <div class="card"><div class="card-h"><div class="ic">${PIC.screen}</div><h2>Ventana sin bordes</h2></div>
           <p class="sub" style="margin:0">Para juegos que solo tienen «ventana» o «pantalla completa»: pon el juego en ventana y TurboMON le quita el marco y lo estira a toda la pantalla. Así el overlay se ve y el Alt+Tab es instantáneo.</p></div></div>
       <div class="card mt"><div class="card-h"><div class="ic">${IC.game}</div><h2>Tus juegos</h2></div>
         ${games.length ? rows : `<div class="empty">Aquí saldrán los juegos en cuanto juegues a alguno con TurboMON abierto.</div>`}</div>`;

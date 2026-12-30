@@ -4,7 +4,7 @@ function ovPreview(s, l) {
   const o = s.overlay;
   const g = mainGPU(l) || {};
   const f = l && l.fps && l.fps.presenting ? l.fps : { fps: 144, low1: 101, frameMs: 6.9 };
-  const fc = v => v >= 60 ? "#34d399" : v >= 30 ? "#fbbf24" : "#f87171";
+  const fc = v => v >= 60 ? "#62d49c" : v >= 30 ? "#f0b849" : "#ff8f85";
   const rows = [];
   let top = `<span class="f" style="color:${fc(f.fps)}">${n(f.fps)}</span><span class="s">FPS</span>`;
   if (!o.fpsOnly && o.low1) top += `<span class="s">&nbsp; 1 %</span><span class="n" style="color:${fc(f.low1)}">${n(f.low1)}</span>`;
@@ -53,14 +53,14 @@ function renderSettings() {
         <div class="note">El overlay se ve encima de los juegos en <b>ventana</b> o <b>pantalla completa sin bordes</b>. En «pantalla completa exclusiva» Windows no deja poner nada encima: cámbialo en las opciones gráficas del juego (casi todos lo tienen). No se mete en el juego, así que no da problemas con los antitrampas.</div>
       </div>
       <div style="display:flex;flex-direction:column;gap:14px">
-        <div class="card"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#34d399,#059669);--tile-sh:rgba(16,185,129,.5)">${IC.shield}</div><h2>Medida de FPS</h2></div>
+        <div class="card"><div class="card-h"><div class="ic">${IC.shield}</div><h2>Medida de FPS</h2></div>
           ${a && a.elevated ? `<div class="allgood">${IC.ok}<div><b>Activada.</b> TurboMON arranca con Windows con permiso para ver los fotogramas (sin preguntarte cada vez).</div></div>`
             : `<p class="sub" style="margin:0 0 12px">Para medir los FPS, Windows exige permiso de administrador (es lo mismo que necesitan MSI Afterburner o PresentMon). Se pide <b>una vez</b> y TurboMON arranca así con Windows.</p><button class="btn amber" data-act="enablefps">${IC.shield}Activar FPS</button>`}</div>
         <div class="card"><div class="card-h"><div class="ic">${IC.game}</div><h2>Partidas</h2>${sw("flag", "sessions", s.sessions)}</div>
           <p class="sub" style="margin:0 0 10px">Apuntar cada partida (FPS, CPU, gráfica, temperaturas). Ocupa unos 3-15 KB por partida.</p>
           <dl class="kv"><dt>Guardadas</dt><dd>${state.sessions ? state.sessions.length : "—"}</dd><dt>Espacio</dt><dd>${a ? size(a.histBytes) : "—"}</dd></dl>
           <div style="margin-top:12px"><button class="btn sm danger" data-act="cleargames">${IC.trash}Borrar todas las partidas</button></div></div>
-        <div class="card"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#64748b,#334155)">${IC.info}</div><h2>TurboMON</h2></div>
+        <div class="card"><div class="card-h"><div class="ic">${IC.info}</div><h2>TurboMON</h2></div>
           <dl class="kv"><dt>Versión</dt><dd>${a ? esc(a.version) : "—"}</dd><dt>Lo que gasta en segundo plano</dt><dd>${a ? `${n(a.cpu, 2)} % CPU · ${n(a.memMB)} MB` : "—"}</dd>
           <dt>Abierto desde hace</dt><dd>${a ? dur(a.startedAgo) : "—"}</dd></dl>
           <div class="note">Sin nada mirando (ni overlay, ni esta ventana, ni un juego), solo lee procesador y memoria cada 5 s. Al cerrar esta ventana, ella deja de gastar del todo: TurboMON sigue junto a la flechita de la barra de tareas.</div>

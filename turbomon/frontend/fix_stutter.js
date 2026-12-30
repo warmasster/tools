@@ -172,7 +172,7 @@ fixPanels.stutter = {
         <div class="t"><b>${esc(d.desc || d.file)}</b><span>${esc(d.file)} · ${n(d.count)} veces · ${n(d.totalMs, 1)} ms en total</span></div>
         <div class="drv-v"><b>${d.maxUs >= 1000 ? n(d.maxUs / 1000, 1) + "<small>ms</small>" : n(d.maxUs) + "<small>µs</small>"}</b><span>el peor</span></div></div>`).join("")}</div>
         <p class="note">Por debajo de 0,5 ms no se nota. Si un driver pasa de 1-2 ms a menudo, actualízalo (o el de la placa base, si es de audio, red o USB).</p>` : "";
-    const noiseCard = `<div class="card mt"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#a78bfa,#6366f1)">${IC.cpu}</div><h2>Mapa de ruido de tus núcleos</h2>
+    const noiseCard = `<div class="card mt"><div class="card-h"><div class="ic">${IC.cpu}</div><h2>Mapa de ruido de tus núcleos</h2>
         ${running ? `<span class="meta">midiendo el hilo ${ns.current}…</span>` : `<button class="btn sm primary" data-act="noise">${ns ? "Repetir" : "Hacer el mapa"}</button>`}</div>
       ${ns ? "" : `<p class="sub" style="margin:0">Mide, hilo a hilo, cuánto tiempo le quitan al juego los drivers y las interrupciones de Windows (unos ${(state.live && state.live.cpu.threads) || 16} segundos). ${s.elevated ? "Dice también qué driver es." : ""}</p>`}
       ${ns ? (running ? pctBar(ns.pct) : "") + noiseMap(ns) : ""}
@@ -216,9 +216,9 @@ fixPanels.dual = {
       igpu ? "Pon el navegador en la gráfica integrada (Configuración > Sistema > Pantalla > Gráficos > el navegador > Ahorro de energía): el vídeo deja de pelearse con el juego." : "Desactiva la aceleración por hardware del navegador con el que ves el vídeo (Configuración > Sistema).",
       hz.length > 1 ? `Tus pantallas van a ${hz.slice(0, -1).join(", ")} y ${hz[hz.length - 1]} Hz. Con frecuencias distintas, Windows a veces se acompasa a la lenta mientras hay un vídeo: si puedes, ponlas a la misma, o actualiza el driver de la gráfica.` : "Actualiza el driver de la gráfica: estos tirones se han ido arreglando versión a versión.",
     ];
-    return `<div class="card"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#38bdf8,#6366f1)">${FIC.dual}</div><h2>Tus pantallas</h2></div>
+    return `<div class="card"><div class="card-h"><div class="ic">${FIC.dual}</div><h2>Tus pantallas</h2></div>
         <div class="dual-mons">${mons.map(m => `<div class="dual-mon ${m.primary ? "prim" : ""}"><b>${esc(m.name || "Pantalla")}</b><span>${m.width}×${m.height} · ${m.hz} Hz${m.primary ? " · principal" : ""}</span></div>`).join("") || `<div class="empty">Leyendo…</div>`}</div></div>
-      <div class="card mt"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#fbbf24,#f97316);--tile-sh:rgba(245,158,11,.6)">${FIC.stutter}</div><h2>¿Te afecta?</h2></div>${measure}</div>
+      <div class="card mt"><div class="card-h"><div class="ic">${FIC.stutter}</div><h2>¿Te afecta?</h2></div>${measure}</div>
       <div class="card mt"><div class="card-h"><div class="ic">${IC.wrench}</div><h2>Cómo quitarlo</h2></div><ol class="tips">${tips.map(t => `<li>${esc(t)}</li>`).join("")}</ol></div>`;
   },
 };

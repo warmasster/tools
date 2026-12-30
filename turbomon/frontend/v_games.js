@@ -55,7 +55,7 @@ function trendChart(list, chg) {
   const cols = asc.map(s => `<button class="tb ${state.sel === s.id ? "on" : ""} ${chg && s.start === chg.at ? "chg" : ""}" data-act="opengame" data-arg="${esc(s.id)}" title="${esc(when(s.start))}: ${n(s.fpsAvg)} FPS (1 % bajo ${n(s.low1)})${s.gpuDriver ? " · driver " + esc(s.gpuDriver) : ""}">
       <i style="height:${(s.fpsAvg / max * 100).toFixed(1)}%"></i><em style="bottom:${(s.low1 / max * 100).toFixed(1)}%"></em></button>`).join("");
   return `<div class="trend"><div class="trend-bars">${cols}</div>
-    <div class="legend"><span><i style="background:linear-gradient(90deg,#8b5cf6,#22d3ee)"></i>FPS de media por partida</span><span><i style="background:#fbbf24"></i>1 % bajo</span>${chg ? `<span><i style="background:rgba(251,191,36,.7)"></i>cambio de ${esc(chg.label)}</span>` : ""}</div></div>`;
+    <div class="legend"><span><i style="background:var(--txt)"></i>FPS de media por partida</span><span><i style="background:var(--warn)"></i>1 % bajo</span>${chg ? `<span><i style="background:rgba(240,184,73,.7)"></i>cambio de ${esc(chg.label)}</span>` : ""}</div></div>`;
 }
 function gameSettings(g) {
   const pr = (state.profiles || {})[g.exe] || {};
@@ -68,7 +68,7 @@ function gameSettings(g) {
   else pre = `<div class="opt"><div class="t"><b>Precarga aprendida</b><p>Está en un ${pf.disk === "hdd" ? "disco duro" : "SSD SATA"}. TurboMON aprende qué lee el juego al cargar y, al abrirlo, se lo adelanta con la prioridad más baja.
       ${pf.learned ? `Aprendido: ${n(pf.learned / GB, 1)} GB en ${n(pf.files)} archivos (${pf.runs} ${pf.runs === 1 ? "vez" : "veces"}).` : pf.learning ? "Aprendiendo ahora…" : "Aún no ha aprendido nada: juega una vez."}
       ${pf.lastWarm ? ` La última vez adelantó ${n(pf.lastWarm.bytes / GB, 1)} GB en ${n(pf.lastWarm.secs)} s.` : ""}</p></div>${sw("prefetch", pr.prefetch)}</div>`;
-  return `<div class="card mt"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#a78bfa,#6366f1)">${IC.wrench}</div><h2>Ajustes de este juego</h2><span class="meta">se ponen solos al abrirlo</span></div>
+  return `<div class="card mt"><div class="card-h"><div class="ic">${IC.wrench}</div><h2>Ajustes de este juego</h2><span class="meta">se ponen solos al abrirlo</span></div>
     <div class="opt"><div class="t"><b>Ratón encerrado</b><p>El ratón no se escapa a la otra pantalla mientras juegas.</p></div>${sw("lockCursor", pr.lockCursor)}</div>
     <div class="opt"><div class="t"><b>Ventana sin bordes</b><p>Pon el juego en ventana y TurboMON lo estira a toda la pantalla sin marco.</p></div>${sw("borderless", pr.borderless)}</div>
     ${pre}
@@ -99,7 +99,7 @@ function sessionDetail(sel) {
       ${sel.cpuTemp.max ? statBox(n(sel.cpuTemp.max), "°C", "procesador, lo más alto", tempCls(sel.cpuTemp.max)) : ""}
     </div>
     <div class="gchart"><canvas id="gchart"></canvas></div>
-    <div class="legend"><span><i style="background:linear-gradient(90deg,#8b5cf6,#22d3ee)"></i>FPS</span><span><i style="background:#22d3ee;opacity:.6"></i>Gráfica %</span><span><i style="background:#fbbf24;opacity:.7"></i>Procesador %</span></div>
+    <div class="legend"><span><i style="background:var(--txt)"></i>FPS</span><span><i style="background:var(--dim)"></i>Gráfica %</span><span><i style="background:var(--warn);opacity:.7"></i>Procesador %</span></div>
     <div class="verdict">${IC.info}<div>${verdict(sel)}${sel.turbo ? ` Con el modo juego Turbo${sel.purges ? ` (soltó la memoria en espera ${sel.purges} ${sel.purges === 1 ? "vez" : "veces"})` : ""}.` : ""}
       ${st && (st.suspects || st.period) ? ` <button class="link" data-act="gofix" data-arg="stutter">Ver los tirones</button>` : ""}</div></div></div>`;
 }
@@ -152,7 +152,7 @@ function drawGameChart() {
   if (len < 2) return;
   const maxF = Math.max(...fps) * 1.12 || 1;
   const L = 34, B = 18, T = 6, W = w - L - 4, H = h - B - T;
-  c.font = "11px Segoe UI"; c.fillStyle = "#7f86a6"; c.strokeStyle = "rgba(255,255,255,.06)"; c.lineWidth = 1;
+  c.font = "11px Hanken, Segoe UI"; c.fillStyle = "#8d94a1"; c.strokeStyle = "rgba(255,255,255,.06)"; c.lineWidth = 1;
   for (let i = 0; i <= 4; i++) {
     const y = T + H - H * i / 4;
     c.beginPath(); c.moveTo(L, y); c.lineTo(L + W, y); c.stroke();
@@ -170,11 +170,10 @@ function drawGameChart() {
     c.strokeStyle = style; c.lineWidth = width; c.stroke();
     if (fill) { c.lineTo(X(vals.length - 1), T + H); c.lineTo(X(0), T + H); c.closePath(); c.fillStyle = fill; c.fill(); }
   };
-  line(s.series.gpu || [], 100 * maxF / maxF, "rgba(34,211,238,.45)", 1.2);
-  line(s.series.cpu || [], 100, "rgba(251,191,36,.5)", 1.2);
-  const g = c.createLinearGradient(L, 0, L + W, 0); g.addColorStop(0, "#8b5cf6"); g.addColorStop(1, "#22d3ee");
-  const fg = c.createLinearGradient(0, T, 0, T + H); fg.addColorStop(0, "rgba(99,102,241,.32)"); fg.addColorStop(1, "rgba(99,102,241,0)");
-  line(fps, maxF, g, 2, fg);
+  line(s.series.gpu || [], 100 * maxF / maxF, "rgba(141,148,161,.75)", 1.2);
+  line(s.series.cpu || [], 100, "rgba(240,184,73,.55)", 1.2);
+  const fg = c.createLinearGradient(0, T, 0, T + H); fg.addColorStop(0, "rgba(238,240,243,.12)"); fg.addColorStop(1, "rgba(238,240,243,0)");
+  line(fps, maxF, "#eef0f3", 2, fg);
 }
 
 async function openGame(id) {

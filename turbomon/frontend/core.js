@@ -72,13 +72,13 @@ function spark(vals, max, color = "url(#sg)", h = 38) {
   const pts = vals.map((v, i) => [(i / (vals.length - 1)) * 100, h - 2 - ((Math.min(v, hi) - lo) / span) * (h - 4)]);
   const line = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(2) + " " + p[1].toFixed(2)).join(" ");
   const id = "g" + Math.random().toString(36).slice(2, 7);
-  return `<svg viewBox="0 0 100 ${h}" preserveAspectRatio="none"><defs><linearGradient id="${id}" x1="0" x2="1"><stop offset="0" stop-color="#8b5cf6"/><stop offset="1" stop-color="#22d3ee"/></linearGradient><linearGradient id="${id}f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6366f1" stop-opacity=".35"/><stop offset="1" stop-color="#6366f1" stop-opacity="0"/></linearGradient></defs>
-    <path d="${line} L100 ${h} L0 ${h} Z" fill="url(#${id}f)" stroke="none"/><path d="${line}" stroke="${color === "url(#sg)" ? `url(#${id})` : color}" stroke-width="1.8" vector-effect="non-scaling-stroke"/></svg>`;
+  return `<svg viewBox="0 0 100 ${h}" preserveAspectRatio="none"><defs><linearGradient id="${id}f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#eef0f3" stop-opacity=".14"/><stop offset="1" stop-color="#eef0f3" stop-opacity="0"/></linearGradient></defs>
+    <path d="${line} L100 ${h} L0 ${h} Z" fill="url(#${id}f)" stroke="none"/><path d="${line}" stroke="${color === "url(#sg)" ? "#eef0f3" : color}" stroke-width="1.8" vector-effect="non-scaling-stroke"/></svg>`;
 }
 
 function ring(score, size = 118) {
   const r = 52, c = 2 * Math.PI * r;
-  const col = score >= 90 ? "#34d399" : score >= 75 ? "#22d3ee" : score >= 50 ? "#fbbf24" : "#f87171";
+  const col = score >= 90 ? "#62d49c" : score >= 75 ? "#eef0f3" : score >= 50 ? "#f0b849" : "#ff8f85";
   const off = c * (1 - (score || 0) / 100);
   return `<div class="ring" style="width:${size}px;height:${size}px"><svg viewBox="0 0 120 120"><circle class="bgc" cx="60" cy="60" r="${r}"/><circle class="fgc" cx="60" cy="60" r="${r}" stroke="${col}" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" stroke-linecap="round"/></svg>
     <div class="val"><div><b class="num">${score == null ? "…" : score}</b><span>de 100</span></div></div></div>`;

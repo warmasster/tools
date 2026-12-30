@@ -14,21 +14,21 @@ function renderTools() {
   return `<div class="head"><div><h1>Herramientas</h1><p class="sub">Lo que de verdad ayuda a que los juegos vayan mejor (y nada de placebo).</p></div></div>
     ${renderLab()}
     <div class="grid g2 mt">
-      <div class="card"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#fbbf24,#f97316);--tile-sh:rgba(245,158,11,.6)">${IC.bolt}</div><h2>Modo juego Turbo</h2>${sw("turboMode", s.turboMode)}</div>
+      <div class="card"><div class="card-h"><div class="ic">${IC.bolt}</div><h2>Modo juego Turbo</h2>${sw("turboMode", s.turboMode)}</div>
         <p class="sub" style="margin:0 0 6px">Se activa solo cuando empiezas a jugar y lo deja todo como estaba al cerrar el juego.</p>
         <div style="opacity:${s.turboMode ? 1 : .45}">
         <div class="opt"><div class="t"><b>Energía al máximo</b><p>Pone el plan «Alto/Máximo rendimiento» durante la partida.</p></div>${sw("turboPlan", s.turboPlan)}</div>
         <div class="opt"><div class="t"><b>Prioridad para el juego</b><p>Windows le da el procesador antes que a lo que haya de fondo.</p></div>${sw("turboPrio", s.turboPrio)}</div>
         <div class="opt"><div class="t"><b>Soltar memoria en espera si se acaba</b><p>Solo si queda menos de 1 GB libre (evita tirones en equipos justos de RAM).${elev ? "" : " Necesita el permiso de administrador."}</p></div>${sw("turboStandby", s.turboStandby)}</div></div></div>
-      <div class="card"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#22d3ee,#6366f1)">${IC.broom}</div><h2>Memoria en espera</h2><span class="meta">${gb(l.mem.standby)} GB ahora</span></div>
+      <div class="card"><div class="card-h"><div class="ic">${IC.broom}</div><h2>Memoria en espera</h2><span class="meta">${gb(l.mem.standby)} GB ahora</span></div>
         <p class="sub" style="margin:0 0 12px">Es la caché de Windows. Normalmente es buena y se suelta sola; en algunos juegos con poca RAM, soltarla a mano quita tirones.</p>
-        <div class="membar"><i style="width:${(l.mem.used / l.mem.total * 100).toFixed(1)}%;background:linear-gradient(90deg,#8b5cf6,#6366f1)"></i><i style="width:${(l.mem.standby / l.mem.total * 100).toFixed(1)}%;background:rgba(34,211,238,.45)"></i></div>
-        <div class="legend"><span><i style="background:#7c6cf5"></i>En uso ${gb(l.mem.used)} GB</span><span><i style="background:rgba(34,211,238,.6)"></i>En espera ${gb(l.mem.standby)} GB</span><span><i style="background:rgba(255,255,255,.12)"></i>Libre ${gb(l.mem.free)} GB</span></div>
+        <div class="membar"><i style="width:${(l.mem.used / l.mem.total * 100).toFixed(1)}%;background:var(--txt)"></i><i style="width:${(l.mem.standby / l.mem.total * 100).toFixed(1)}%;background:var(--dim)"></i></div>
+        <div class="legend"><span><i style="background:var(--txt)"></i>En uso ${gb(l.mem.used)} GB</span><span><i style="background:var(--dim)"></i>En espera ${gb(l.mem.standby)} GB</span><span><i style="background:var(--brd)"></i>Libre ${gb(l.mem.free)} GB</span></div>
         ${elev ? `<button class="btn primary" data-act="purge" ${state.busy.purge ? "disabled" : ""}>${IC.broom}Liberar ahora</button>` : `<button class="btn amber" data-act="enablefps">${IC.shield}Dar permiso para poder liberarla</button>`}
         <div class="note"><b>¿Y lo de «limpiar la RAM» de otros programas?</b> Vacían la memoria de los programas abiertos: Windows la tiene que volver a cargar enseguida y lo que consigues son tirones. TurboMON no lo hace.</div></div>
     </div>
     ${renderGovernor()}
-    <div class="card mt"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#a78bfa,#6366f1)">${IC.list}</div><h2>Lo que más gasta ahora</h2>
+    <div class="card mt"><div class="card-h"><div class="ic">${IC.list}</div><h2>Lo que más gasta ahora</h2>
         <button class="chip ${state.procSort === "mem" ? "on" : ""}" data-act="psort" data-arg="mem">Por memoria</button><button class="chip ${state.procSort === "cpu" ? "on" : ""}" data-act="psort" data-arg="cpu">Por procesador</button></div>
       ${state.procs ? `<table class="procs"><thead><tr><th>Programa</th><th class="r">Procesador</th><th class="r">Memoria</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">Mirando…</div>`}
       <div class="note">Cierra lo que no uses antes de jugar (sobre todo el navegador con muchas pestañas). Lo que es parte de Windows no se puede cerrar desde aquí.</div></div>`;
@@ -83,7 +83,7 @@ function labResult(r) {
 
 function renderLab() {
   const L = state.lab;
-  if (!L) return `<div class="card lab"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#34d399,#0ea5e9)">${LIC}</div><h2>Laboratorio</h2></div><div class="empty">Cargando…</div></div>`;
+  if (!L) return `<div class="card lab"><div class="card-h"><div class="ic">${LIC}</div><h2>Laboratorio</h2></div><div class="empty">Cargando…</div></div>`;
   const game = state.live && state.live.session && state.live.session.game;
   let body;
   if (L.run) {
@@ -102,7 +102,7 @@ function renderLab() {
         <b>${esc(k.title)}</b><span>${esc(k.desc)}</span>${k.id === "nocore0" && core0Bad ? `<em class="chip warnc">Tu mapa de ruido lo recomienda</em>` : ""}</button>`).join("")}</div>`;
   }
   const hist = (L.history || []).slice(0, 6);
-  return `<div class="card lab"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#34d399,#0ea5e9)">${LIC}</div><h2>Laboratorio</h2><span class="chip ok">a ciegas</span></div>
+  return `<div class="card lab"><div class="card-h"><div class="ic">${LIC}</div><h2>Laboratorio</h2><span class="chip ok">a ciegas</span></div>
       <p class="sub" style="margin:0 0 14px">¿Ese ajuste de los foros te da FPS de verdad? TurboMON lo enciende y lo apaga al azar cada 20 segundos mientras juegas, sin decirte cuándo, y compara.
       En unos 11 minutos de juego sabes si mejora, empeora o da igual.${game && !L.run && !L.pending ? ` Ahora mismo empezaría en <b>${esc(game)}</b>.` : ""}</p>
       ${body}
@@ -128,7 +128,7 @@ function renderGovernor() {
         <span>${w > 1 ? `Unos ${n(w)} W menos de consumo` : "Menos consumo y calor"}${tt > 1 ? ` y ${n(tt)} °C menos` : ""}${!g.wattsOn ? " (abre HWiNFO para ver los vatios y grados exactos)" : ""}.</span></div></div>`;
     }
   }
-  return `<div class="card mt"><div class="card-h"><div class="ic" style="--tile:linear-gradient(135deg,#34d399,#10b981);--tile-sh:rgba(16,185,129,.6)">${IC.bolt}</div><h2>Ahorro inteligente</h2><span class="chip">experimental</span>
+  return `<div class="card mt"><div class="card-h"><div class="ic">${IC.bolt}</div><h2>Ahorro inteligente</h2><span class="chip">experimental</span>
       ${elev ? `<button class="sw sm ${s.governor ? "on" : ""}" data-act="flag" data-arg="governor"></button>` : ""}</div>
     <p class="sub" style="margin:0">Si tus FPS van limitados (sincronización vertical, un tope del juego) o la gráfica va al 100 %, el procesador está corriendo para nada. TurboMON le baja la frecuencia poco a poco mientras los fotogramas sigan saliendo a tiempo, y la sube al instante si hace falta. Menos calor, menos ruido y, en portátiles, más batería, con los mismos FPS.
     Usa una copia de tu plan de energía que se borra al acabar la partida.</p>

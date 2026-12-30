@@ -29,15 +29,15 @@ const (
 
 // Colores (0xRRGGBB).
 const (
-	colBg     = 0x0e0f18
-	colBorder = 0x2c2f44
-	colLabel  = 0x8b90a8
-	colValue  = 0xeceef8
-	colDim    = 0x8b91b0
-	colGood   = 0x34d399
-	colMid    = 0xfbbf24
-	colBad    = 0xf87171
-	colAccent = 0x22d3ee
+	colBg     = 0x101216
+	colBorder = 0x2c313b
+	colLabel  = 0x8d94a1
+	colValue  = 0xeef0f3
+	colDim    = 0x8d94a1
+	colGood   = 0x62d49c
+	colMid    = 0xf0b849
+	colBad    = 0xff8f85
+	colAccent = 0xeef0f3
 )
 
 type seg struct {
