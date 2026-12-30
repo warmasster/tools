@@ -33,26 +33,29 @@ con una foto de cada fallo. Acaba con error si algo falla, así que vale para no
 | Pruebas de Go | `go vet` y `go test -short` de cada carpeta. |
 
 Los fallos son **graves** (algo no funciona, está tapado o no se puede alcanzar), **medios**
-(se corta, no se lee, falla callado) o **leves**. Solo los graves dan el QA por malo.
+(se corta, no se lee, falla callado, no se ha podido mirar) o **leves**. Solo los graves dan el QA por malo.
 
 ## Cómo está hecho
 
-- `lib/navegador.mjs` abre Chrome sin ventana, mudo, sin red y con un perfil temporal.
+- `lib/navegador.mjs` abre Chrome sin ventana, mudo, sin red, sin tarjeta gráfica (`$env:QA_GPU = "1"`
+  la usa) y con un perfil temporal.
 - `lib/pagina.js` va dentro de cada página: mide, busca tapados y cortados y apunta errores.
 - `lib/explorar.mjs` recorre las pantallas como lo haría alguien que lo pulsa todo.
 - `lib/puente.mjs` y `puente/` ponen detrás de la ventana el Go de verdad (TurboSEND y
   TurboCUT) con una carpeta de datos temporal y sin las órdenes que tocarían Windows. Las
   demás usan los datos de muestra que ya lleva su interfaz.
 - `herramientas.mjs` dice de cada una sus tamaños, qué estados abrir, qué no pulsar y qué
-  excepciones tiene, con el porqué al lado.
+  excepciones tiene, con el porqué al lado. Las vistas que el programa recuerda (lista, cuadrícula…)
+  se abren con `guardado`: si no, solo se mira la primera.
 
 Para ver paso a paso qué pulsa: `$env:QA_VER = "1"` antes de `node qa\interfaz.mjs turbocut`.
 Con `--nulos` cambia además cada lista por `null`, para buscar ventanas que no lo aguanten.
 
 ## Herramienta nueva
 
-Añadirla en `herramientas.mjs` (y en `GO` dentro de `qa.mjs`), copiar en ella `guardado.go`
-y `frontend/comun.js` de cualquiera de las otras, y si guarda algo que no se pueda perder,
+Añadirla en `herramientas.mjs` (y en `GO` dentro de `qa.mjs`), copiar en ella `guardado.go`,
+`frontend/comun.js`, `frontend/tinta.css` (los colores y la letra de todas) y
+`frontend/hanken.woff2` de cualquiera de las otras, y si guarda algo que no se pueda perder,
 dejar una muestra en `datos/` con cada versión que cambie el formato.
 
 ## Lo que no hace

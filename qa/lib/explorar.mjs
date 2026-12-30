@@ -19,7 +19,7 @@ class Obrero {
 
   async nueva() {
     const [w, a] = this.h.normal;
-    this.p = await this.nav.pagina({ inicio: `window.__qaModo=${JSON.stringify(this.modo)};window.__qaCSS=${JSON.stringify(this.h.css || '')};${this.h.antes || ''};${GUION}`, ancho: w, alto: a });
+    this.p = await this.nav.pagina({ inicio: `window.__qaModo=${JSON.stringify(this.modo)};window.__qaCSS=${JSON.stringify(this.h.css || '')};${this.h.antes || ''};${GUION}`, ancho: w, alto: a, aislada: !!this.h.aislada });
   }
   async otra() { await this.p.cerrar(); await this.nueva(); }
 
@@ -30,9 +30,15 @@ class Obrero {
     // El chat web limita las entradas por persona: aquí cada carga es una persona distinta.
     if (this.h.subdominios) { const b = () => Math.floor(Math.random() * 254) + 1; await this.p.pide('Network.setExtraHTTPHeaders', { headers: { 'Cf-Connecting-Ip': `10.${b()}.${b()}.${b()}` } }); }
     if (ini.url?.includes('#')) await this.p.ir('about:blank'); // solo cambiaría la almohadilla y no recargaría
+    // Siempre se empieza sin nada guardado (o con lo que diga guardado): si no, qué vistas se
+    // miran dependería de lo que pulsó antes otra ventana.
+    let pone;
+    if (this.h.aislada) pone = (await this.p.pide('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.clear(); for (const [k, v] of ${JSON.stringify(Object.entries(ini.guardado || {}))}) localStorage.setItem(k, v); } catch { }` })).identifier;
     await this.p.ir(this.url + (ini.url || ''));
+    if (pone) await this.p.pide('Page.removeScriptToEvaluateOnNewDocument', { identifier: pone });
     await this.p.js('__qa.quieto(2500)');
-    if (ini.preparar) { await ini.preparar(this.p); await this.p.js('__qa.quieto()'); }
+    this.enQue = `abrir «${ini.nombre || 'Al abrir'}»`;
+    if (ini.preparar) { await ini.preparar(this.p, this.modo); await this.p.js('__qa.quieto()'); }
     await this.p.js('__qa.fijarBase()');
   }
 
@@ -48,6 +54,7 @@ class Obrero {
   async revisar(donde, { foto = true, tams = ['normal', 'min', 'grande'] } = {}) {
     for (const t of tams) {
       if (!this.tam[t]) continue;
+      this.enQue = `revisar «${donde}» (${t})`;
       await this.p.tam(...this.tam[t]);
       await espera(120);
       await this.p.js('__qa.quieto(900)');
@@ -76,7 +83,7 @@ class Obrero {
 
   /** Pulsa un elemento con el ratón de verdad. Devuelve qué ha pasado. */
   async pulsar(x) {
-    this.enQue = x.nombre;
+    this.enQue = `pulsar ${x.nombre}`;
     const pos = await this.p.js(`(() => {
       let e = document.querySelector(${JSON.stringify(x.ruta)});
       if (!e || __qa.familia(e) !== ${JSON.stringify(x.familia)}) e = [...document.querySelectorAll('*')].find((o) => __qa.familia(o) === ${JSON.stringify(x.familia)} && __qa.nombre(o) === ${JSON.stringify(x.nombre)} && __qa.visible(o));
@@ -156,7 +163,7 @@ class Obrero {
       if (iguales >= 14) continue;
       this.ex.probF.add(k);
       await this.p.js('__qa.fallar = true');
-      const r = await this.pulsar(x).catch(() => null);
+      const r = await this.pulsar(x).catch((e) => { if (/no contesta/.test(e.message)) { this.ex.probF.delete(k); throw e; } return null; }); // si se ha colgado, se repite desde cero
       this.errores(`${titulo} › ${q.nombre} › ${x.nombre}`);
       if (r && r.llamadas && r.efecto === r.llamadas.length && r.llamadas.some((l) => l.startsWith('go.') && !(this.h.calladas || []).includes(l.slice(3)))) {
         this.inf.fallo({ herramienta: this.h.id, pantalla: `${titulo} › ${q.nombre}`, tipo: 'fallo-callado', nivel: 'medio', nombre: x.nombre, familia: x.familia, detalle: `Falla ${r.llamadas.filter((l) => l.startsWith('go.')).join(', ')} y no se dice nada` });
@@ -181,8 +188,9 @@ export class Explorador {
 
   descubrir(q, x, firma) {
     const { profundidad = 3, maxPantallas = 45 } = this.h;
-    if (q.pasos.length >= profundidad || this.pantallas.length >= maxPantallas) return;
+    if (q.pasos.length >= (q.ini.profundidad ?? profundidad)) return;
     if (this.pantallas.some((o) => parecido(o.firma, firma) > UMBRAL)) return;
+    if (this.pantallas.length >= maxPantallas) { if (!this.tope) this.inf.nota(this.h.id, `Hay más de ${maxPantallas} pantallas: las demás no se han mirado`); this.tope = true; return; }
     const n = { ini: q.ini, pasos: [...q.pasos, x], nombre: (q.pasos.length || q.ini.nombre ? q.nombre + ' › ' : '') + (x.nombre.match(/«(.+)»/)?.[1] || x.nombre), firma };
     this.pantallas.push(n);
     this.cola.unshift((o) => this.pantalla(o, n));
@@ -207,7 +215,9 @@ export class Explorador {
         if (!t) { if (!ocupados) break; await espera(50); continue; }
         ocupados++;
         try { await t(o); } catch (e) {
-          if (t.otra) this.inf.nota(this.h.id, `${e.message} (al pulsar ${o.enQue || 'nada'})`);
+          // Lo que no se ha podido mirar se cuenta: no es lo mismo que estar bien.
+          const cuelga = /no contesta/.test(e.message), que = o.enQue || 'al empezar';
+          if (t.otra) this.inf.fallo({ herramienta: this.h.id, pantalla: o.donde || que, nombre: que, familia: que, ...(cuelga ? { tipo: 'cuelgue', nivel: 'grave', detalle: `La página deja de responder, dos veces seguidas: ${e.message}` } : { tipo: 'sin-mirar', nivel: 'medio', detalle: e.message.split('\n')[0] }) });
           else { t.otra = true; this.cola.push(t); } // un atasco del PC no deja esa parte sin mirar
           await o.otra().catch(() => {}); }
         ocupados--;
@@ -238,6 +248,7 @@ export class Explorador {
         this.probM.add(x.familia);
         if (!limpio && !await o.ir(q)) return;
         limpio = true;
+        o.enQue = `botón derecho en ${x.nombre} de «${q.nombre}»`;
         const r = await o.p.js(`(() => { const e = document.querySelector(${JSON.stringify(x.ruta)}); if (!e || !__qa.visible(e)) return null; __qa.acercar(e); const a = __qa.alcance(e, __qa.base); __qa.menu = false; return a.x ? a : null; })()`);
         if (!r) continue;
         await o.p.clic(r.x, r.y, { boton: 'right' });
@@ -260,8 +271,11 @@ export class Explorador {
       const donde = `${titulo} › ${q.nombre}`;
       await o.cargar(q.ini);
       o.errores(`${titulo} › Al abrir`);
+      o.donde = donde;
       if (modo === 'fallos') await o.p.js('__qa.fallar = true');
       for (const x of q.pasos) { if (!await o.pulsar(x)) return; o.errores(donde); }
+      const veces = await o.p.js('(async () => { const a = __qa.n; await new Promise((r) => setTimeout(r, 600)); return __qa.n - a; })()');
+      if (veces > 20) this.inf.fallo({ herramienta: this.h.id, pantalla: donde, tipo: 'bucle', nivel: 'grave', nombre: await o.p.js('__qa.llamadas.at(-1)'), familia: q.nombre, detalle: `Llama ${veces} veces en 0,6 s sin que nadie toque nada` });
       await o.revisar(donde, { tams: modo === 'largo' ? ['min'] : ['normal'] });
       if (modo === 'fallos') await o.pulsarConFallos(q, titulo);
     });
@@ -294,6 +308,24 @@ export class Explorador {
       o.errores(`${donde} › al llegar los datos`);
     });
     await this.repartir('lento');
+  }
+
+  /** Si algo falla dos veces porque se ha pulsado dos veces, se dice las dos; si falla solo, una. */
+  async avisosRepetidos() {
+    this.cola.push(async (o) => {
+      await o.cargar(this.h.inicios?.[0]);
+      const n = await o.p.js(`(async () => {
+        if (!window.avisar) return null;
+        const suyo = window.avisar; let n = 0; window.avisar = (t) => { if (/repetido/.test(t)) n++; };
+        const falla = async (toca) => { await new Promise((r) => setTimeout(r, 30)); if (toca) document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); await new Promise((r) => setTimeout(r, 30)); Promise.reject('Aviso repetido de prueba'); await new Promise((r) => setTimeout(r, 60)); };
+        await falla(true); await falla(true); const dos = n; await falla(false); window.avisar = suyo; return [dos, n];
+      })()`);
+      o.p.sacaErrores();
+      const pon = (detalle) => this.inf.fallo({ herramienta: this.h.id, pantalla: 'Todo falla', tipo: 'fallo-callado', nivel: 'grave', nombre: 'window.avisar', familia: 'comun.js', detalle });
+      if (n && n[0] !== 2) pon('Si se pulsa otra vez un botón que falla, la segunda vez no se dice nada');
+      if (n && n[1] !== n[0]) pon('Algo que falla solo repite el mismo aviso sin parar');
+    });
+    await this.repartir();
   }
 
   /** De cada familia de elementos iguales (filas de una lista) se prueban unos pocos. */

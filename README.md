@@ -31,4 +31,6 @@ Cada carpeta tiene su `build.ps1`. Hace falta [Go](https://go.dev) y, para las a
 
 Para comprobar que todo funciona sin que nada salga en la pantalla: `.\qa\qa.ps1` ([cómo va](qa/README.md) y [qué se exige](qa/ESTANDARES.md)).
 
+La letra es [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk), con licencia [OFL](licencias/hanken-grotesk-OFL.txt).
+
 Las versiones se publican solas: al subir el número de versión de un programa y hacer push, GitHub Actions lo compila y lo sube a la Release. Más detalles en [TurboSETUP](installer/README.md#cómo-se-publica-una-versión).

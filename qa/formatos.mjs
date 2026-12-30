@@ -12,6 +12,7 @@ const CARPETAS = ['turbosend', 'turbocut', 'turbogames', 'turbomenu', 'turbovaul
 /** Cosas que cambiaron y no se guardan en ningún archivo. */
 const VALE = [
   /turbomenu qrUpload$/, // subidas en marcha: solo en memoria
+  /turbomenu PlanOpt\.color$/, // color de una opción en la ventana: el plan se calcula cada vez
   /turbomon\/internal\/checks (Monitor|DIMM)$/, // piezas del PC: se miran cada vez (ahora en internal/parts)
 ];
 

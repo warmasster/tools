@@ -78,8 +78,8 @@ export function estatico() {
   for (const f of todos.filter((x) => x.endsWith('.json'))) try { JSON.parse(lee(f).replace(/^\uFEFF/, '')); } catch (e) { nota(`${f}: JSON roto (${e.message})`); }
 
   // copias que tienen que ser iguales
-  for (const n of ['guardado.go', 'comun.js']) {
-    const l = todos.filter((f) => basename(f) === n), s = l.map((f) => lee(f).replace(/\r/g, ''));
+  for (const n of ['guardado.go', 'comun.js', 'tinta.css', 'hanken.woff2']) {
+    const l = todos.filter((f) => basename(f) === n), s = l.map((f) => n.endsWith('.woff2') ? readFileSync(join(RAIZ, f), 'latin1') : lee(f).replace(/\r/g, ''));
     for (let i = 1; i < l.length; i++) if (s[i] !== s[0]) nota(`${l[i]} no es igual que ${l[0]}: es el mismo archivo copiado, cámbialo en todas`);
   }
 

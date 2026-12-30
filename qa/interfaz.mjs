@@ -24,11 +24,12 @@ export async function interfaces(informe, ids = [], { rapido = false, nulos = fa
       let srv;
       try {
         srv = h.puente ? await arrancar(h.id, h.carpeta) : await servir(join(RAIZ, h.carpeta));
-        const e = new Explorador(nav, { ...h, url: srv.url }, informe, obreros);
+        const e = new Explorador(nav, { aislada: true, ...h, url: srv.url }, informe, obreros);
         await e.explorar();
         await e.menus();
         if (!rapido) for (const [m, t] of [['largo', 'Textos largos'], ['vacio', 'Sin datos'], ['fallos', 'Todo falla'], ...(nulos ? [['nulos', 'Listas nulas']] : [])]) if (!(h.sinVariantes || []).includes(m)) await e.variante(m, t);
         await e.antesDeCargar();
+        await e.avisosRepetidos();
         const c = informe.cuenta(h.id);
         informe.paso(`Interfaz de ${h.id}`, !c.grave, `${e.pantallas.length} pantallas, ${e.menusVistos} menús, ${e.clics} clics, ${c.grave} graves, ${c.medio} medios, ${c.leve} leves`, Date.now() - t0);
         console.log(`  ${h.id}: ${e.pantallas.length} pantallas, ${e.menusVistos} menús, ${e.clics} clics · ${c.grave} graves, ${c.medio} medios, ${c.leve} leves · ${Math.round((Date.now() - t0) / 1000)} s`);

@@ -27,7 +27,7 @@ El orden de prioridades es: no perder datos, no romper Windows y, después, todo
 | F1 | Todo botón hace algo que se nota: cambia la pantalla, avisa o abre algo. | [auto] |
 | F2 | Ningún error de JavaScript ni promesa sin atender, tampoco cuando lo que hay detrás falla. | [auto] |
 | F2b | Pulsar algo nada más abrir, antes de que lleguen los datos, no da error: espera a que lleguen. | [auto] |
-| F3 | Si una acción falla, se dice en español qué ha pasado. La ventana no se queda cargando para siempre. | [auto] |
+| F3 | Si una acción falla, se dice en español qué ha pasado. La ventana no se queda cargando para siempre. Si se vuelve a pulsar y vuelve a fallar, se vuelve a decir. | [auto] |
 | F4 | Cada función que llama la interfaz existe en Go y recibe los datos que espera. | [auto] |
 | F5 | Sin datos (recién instalado) y con muchísimos datos se ve bien. | [auto] |
 | F6 | Las listas que Go manda a la ventana van vacías (`[]`), nunca `null`: con `null` la pantalla se queda en blanco. | [auto donde se usa el Go de verdad] |
@@ -50,7 +50,7 @@ Se mira en el tamaño mínimo de la ventana, en el normal y en grande.
 |---|---|---|
 | U1 | Lo que se pulsa mide al menos 24 × 24 píxeles (o tiene ese hueco alrededor). | [auto] |
 | U2 | Los botones que son solo un icono tienen nombre (`title` o `aria-label`). | [auto] |
-| U3 | El texto se lee: contraste mínimo de 4,5 (3 en letra grande, y en la letra blanca en negrita sobre el degradado de la marca). | [auto] |
+| U3 | El texto se lee: contraste mínimo de 4,5 (3 en letra grande). | [auto] |
 | U4 | Escape cierra lo que se haya abierto encima. | [auto] |
 | U5 | Todo en español. | [mano] |
 
@@ -70,4 +70,5 @@ Se mira en el tamaño mínimo de la ventana, en el normal y en grande.
 | Q1 | No abre ventanas en la pantalla, ni mueve el ratón, ni pulsa teclas, ni suena, ni toca el portapapeles. |
 | Q2 | No lee ni escribe los datos reales: todo va a una carpeta temporal que se borra al acabar. |
 | Q3 | No sale a Internet ni cambia Windows (registro, tareas, Steam, energía). Los servidores de prueba escuchan solo en 127.0.0.1: si no, sale el aviso del cortafuegos. |
-| Q4 | Usa un tercio de los hilos, para no quitarle rendimiento a lo que se esté haciendo. No va con prioridad baja: Windows la arrincona en los núcleos pequeños y las pruebas se quedan paradas. |
+| Q4 | Usa un tercio de los hilos, para no quitarle rendimiento a lo que se esté haciendo. No va con prioridad baja: Windows la arrincona en los núcleos pequeños y las pruebas se quedan paradas. Tampoco usa la tarjeta gráfica: ni se la quita a un juego o a un render, ni se queda esperándola. |
+| Q5 | Lo que no ha podido mirar lo dice (`sin-mirar`): no lo da por bueno. Cada ventana empieza sin nada guardado, para que dos pasadas miren lo mismo. |

@@ -11,11 +11,12 @@ export const INTERFACES = [
   { id: 'turbocut', carpeta: 'turbocut', puente: true, ...v([1020, 660], [1320, 840]) },
   { id: 'turbosetup', carpeta: 'installer/frontend', ...v([700, 540], [860, 640], [1400, 900]) },
   {
-    id: 'turbogames', carpeta: 'turbogames/frontend', ...v([1000, 660], [1280, 820]), maxPantallas: 70,
+    id: 'turbogames', carpeta: 'turbogames/frontend', ...v([1000, 660], [1280, 820]), maxPantallas: 90,
     sinEscape: [/#switch/], // mientras Steam cambia de cuenta no se puede dejar a medias: tiene su botón
     ignorarErrores: [/\/img\/app\//], // las portadas las da Go: en la muestra no hay
     ignorar: [/texto-cortado #md-desc/], // la descripción larga se corta adrede y tiene «Ver más»
-    inicios: [{}, { nombre: 'Juego abierto', url: '?abierto' }, { nombre: 'Bóveda abierta', preparar: abreGames }, { nombre: 'Bóveda dañada', url: '?danada' }],
+    inicios: [{}, { nombre: 'Juego abierto', url: '?abierto' }, { nombre: 'Bóveda abierta', preparar: abreGames }, { nombre: 'Bóveda dañada', url: '?danada' },
+      { nombre: 'Workshop en detalles', guardado: { 'tg:modView': '"details"' }, preparar: aWorkshop, profundidad: 1 }, { nombre: 'Workshop en cuadrícula', guardado: { 'tg:modView': '"grid"' }, preparar: aWorkshop, profundidad: 1 }],
   },
   {
     id: 'turbomenu', carpeta: 'turbomenu/frontend', min: [460, 420], normal: [460, 560], maxPantallas: 70,
@@ -50,5 +51,15 @@ async function abreGames(p) {
     if (!i) return; i.focus(); i.value = 'maestra123'; i.dispatchEvent(new Event('input', { bubbles: true }));
     i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); i.form?.requestSubmit();
     await new Promise((r) => setTimeout(r, 900));
+  })()`);
+}
+/** Mods › un juego › Buscar en el Workshop. */
+async function aWorkshop(p, modo) {
+  await p.js(`(async () => {
+    const pulsa = async (f) => { for (let i = 0; i < 60; i++) { const e = f(); if (e) { e.click(); await new Promise((r) => setTimeout(r, 350)); return; } await new Promise((r) => setTimeout(r, 50)); } throw new Error('No se llega al Workshop de muestra'); };
+    const boton = (re) => () => [...document.querySelectorAll('button')].find((b) => b.offsetParent && re.test(b.innerText.trim()));
+    await pulsa(boton(/^Mods$/));
+    if (${modo === 'vacio'}) return; // sin juegos no hay Workshop que abrir
+    await pulsa(() => document.querySelector('[data-mgame]')); await pulsa(boton(/^Buscar en el Workshop/));
   })()`);
 }

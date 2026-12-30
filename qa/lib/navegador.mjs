@@ -3,7 +3,7 @@
 // portapapeles y usa un perfil temporal que se borra al cerrar.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -17,8 +17,19 @@ export const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Límite para Promise.race: no deja el programa vivo cuando ya ha ganado lo otro. */
 export const plazo = (ms) => new Promise((r) => setTimeout(r, ms).unref());
 
+/** Perfiles que dejó otra pasada porque Chrome tardó en soltarlos (de hace más de dos horas: ninguna dura tanto). */
+let barrido = false;
+function barre() {
+  if (barrido) return;
+  barrido = true;
+  for (const d of readdirSync(tmpdir())) if (/^turboqa-chrome-\w{6}$/.test(d)) try {
+    const f = join(tmpdir(), d);
+    if (Date.now() - statSync(f).mtimeMs > 2 * 3600_000) rmSync(f, { recursive: true, force: true });
+  } catch { }
+}
+
 export class Navegador {
-  constructor({ extensiones = false, camara = false } = {}) { this.extensiones = extensiones; this.camara = camara; }
+  constructor({ extensiones = false, camara = false, limite = 30_000 } = {}) { this.limite = limite; this.extensiones = extensiones; this.camara = camara; }
 
   /** Si Chrome no arranca a la primera (el PC está muy cargado), se intenta otra vez. */
   async abrir() {
@@ -29,6 +40,7 @@ export class Navegador {
 
   async arrancar() {
     if (!CHROME) throw new Error('No encuentro Chrome. Pon su ruta en la variable CHROME.');
+    barre();
     this.perfil = mkdtempSync(join(tmpdir(), 'turboqa-chrome-'));
     const args = [
       `--user-data-dir=${this.perfil}`, '--remote-debugging-pipe', '--headless=new',
@@ -40,6 +52,9 @@ export class Navegador {
       '--force-device-scale-factor=1', '--lang=es-ES', '--window-size=1280,800',
       '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
     ];
+    // Se dibuja con el procesador: si un juego o un render tienen la gráfica ocupada, ni Chrome se
+    // queda esperándola ni el QA se la quita. QA_GPU=1 la usa.
+    if (!process.env.QA_GPU) args.push('--disable-gpu');
     if (this.extensiones) args.push('--enable-unsafe-extension-debugging');
     if (this.camara) args.push('--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'); // una de mentira: la de verdad no se toca
     this.proc = spawn(CHROME, args, { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true });
@@ -65,7 +80,7 @@ export class Navegador {
     return this;
   }
 
-  pide(metodo, params = {}, sessionId, ms = 30_000) {
+  pide(metodo, params = {}, sessionId, ms = this.limite) {
     const id = ++this.n;
     return new Promise((si, no) => {
       const t = setTimeout(() => { if (this.pend.delete(id)) no(new Error(`${metodo}: Chrome no contesta`)); }, ms);
@@ -81,6 +96,8 @@ export class Navegador {
     await Promise.race([this.fin, plazo(6000)]);
     // Solo el Chrome que ha abierto esta prueba (y sus hijos), por su número de proceso.
     if (this.proc.exitCode === null) spawnSync('taskkill', ['/PID', String(this.proc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    this.proc.unref(); // con el PC cargado Windows tarda en soltarlo: no hay que esperarlo
+    for (const s of this.proc.stdio) s?.destroy();
     for (let i = 0; i < 10; i++) {
       try { rmSync(this.perfil, { recursive: true, force: true }); return; } catch { await espera(300); }
     }
@@ -89,13 +106,14 @@ export class Navegador {
 
 export class Pagina {
   /** inicio: guion que se ejecuta antes que los de la página. */
-  constructor(nav, { inicio = '', ancho = 1280, alto = 800 } = {}) {
-    this.nav = nav; this.inicio = inicio; this.ancho = ancho; this.alto = alto;
+  constructor(nav, { inicio = '', ancho = 1280, alto = 800, aislada = false } = {}) {
+    this.nav = nav; this.inicio = inicio; this.aislada = aislada; this.ancho = ancho; this.alto = alto;
     this.errores = []; this.dialogos = [];
   }
 
   async abrir() {
-    const { targetId } = await this.nav.pide('Target.createTarget', { url: 'about:blank', newWindow: true }); // en ventana aparte: una pestaña de fondo no se dibuja
+    if (this.aislada) this.ctx = (await this.nav.pide('Target.createBrowserContext', { disposeOnDetach: true })).browserContextId; // lo que guarda no lo ven las demás
+    const { targetId } = await this.nav.pide('Target.createTarget', { url: 'about:blank', newWindow: true, ...(this.ctx ? { browserContextId: this.ctx } : {}) }); // en ventana aparte: una pestaña de fondo no se dibuja
     this.targetId = targetId;
     this.s = (await this.nav.pide('Target.attachToTarget', { targetId, flatten: true })).sessionId;
     this.oye = (m) => { if (m.sessionId === this.s) this.evento(m); };
@@ -168,5 +186,6 @@ export class Pagina {
   async cerrar() {
     this.nav.oyentes.delete(this.oye);
     await this.nav.pide('Target.closeTarget', { targetId: this.targetId }).catch(() => {});
+    if (this.ctx) await this.nav.pide('Target.disposeBrowserContext', { browserContextId: this.ctx }).catch(() => {});
   }
 }

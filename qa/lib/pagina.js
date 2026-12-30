@@ -52,7 +52,7 @@
       if (typeof f !== 'function') return f;
       return (...a) => {
         anota('go.' + String(k));
-        if (Q.fallar && !NOFALLA.test(String(k))) return Promise.reject('Error de prueba: el disco está lleno');
+        if (Q.fallar && !NOFALLA.test(String(k))) return Promise.reject(`Error de prueba en ${String(k)}: el disco está lleno`); // cada uno el suyo: dos iguales seguidos se avisan una vez
         if (Q.modo === 'lento' && performance.now() < LENTO) return tarde(() => f.apply(t, a));
         const r = f.apply(t, a);
         if (!/^(largo|vacio|nulos)$/.test(Q.modo)) return r;
@@ -80,7 +80,7 @@
       const que = m?.cmd || m?.type || '';
       anota('go.' + que);
       const falla = Q.fallar && !/^(popup:info|tabInfo|overview|detectNative|state)$/.test(que);
-      const p = falla ? Promise.resolve({ ok: false, error: 'Error de prueba: el disco está lleno' }) : (Q.modo === 'lento' ? tarde(() => envia(m)) : envia(m)).then((r) => (/^(largo|vacio)$/.test(Q.modo) ? transforma(r) : r));
+      const p = falla ? Promise.resolve({ ok: false, error: `Error de prueba en ${que}: el disco está lleno` }) : (Q.modo === 'lento' ? tarde(() => envia(m)) : envia(m)).then((r) => (/^(largo|vacio)$/.test(Q.modo) ? transforma(r) : r));
       if (typeof f !== 'function') return p;
       p.then(f);
     };
@@ -127,7 +127,7 @@
     return opacidad(e) > 0.05;
   }
   function apagado(e) {
-    if (e.closest('[disabled],[aria-disabled=true],[inert]')) return true;
+    if (e.closest('[disabled],[aria-disabled=true],[inert]') || e.closest('label')?.control?.disabled) return true;
     for (let p = e; p && p.nodeType === 1; p = p.parentElement) { const v = cs(p).pointerEvents; if (v === 'none') return true; if (p === e && v !== 'auto') return v === 'none'; }
     return false;
   }
@@ -229,6 +229,17 @@
   }
   const cubreTodo = (c) => { const r = c.getBoundingClientRect(); return r.width >= innerWidth * 0.8 && r.height >= innerHeight * 0.75; };
 
+  // Chrome no pinta lo que queda lejos en una lista (content-visibility) y, hasta el fotograma
+  // siguiente a acercarlo, dice que está vacío y que un clic no le llega: hay que esperarlo.
+  const sinPintar = (e) => !!e.checkVisibility && [e, e.firstElementChild].some((x) => x && !x.checkVisibility({ contentVisibilityAuto: true }) && x.checkVisibility());
+  const fotograma = () => Promise.race([new Promise((r) => requestAnimationFrame(() => setTimeout(r))), new Promise((r) => setTimeout(r, 400))]);
+  async function pintado(e) {
+    for (const fin = performance.now() + 8000; sinPintar(e);) {
+      if (performance.now() > fin) throw new Error('Chrome lleva 8 s sin pintar la ventana');
+      await fotograma();
+    }
+  }
+
   /** Cómo le llega un clic a e: 'bien', 'velado' (hay algo abierto encima a propósito) o tapado. */
   function alcance(e, base) {
     const { z, parte } = zonaVisible(e);
@@ -298,7 +309,7 @@
   }
 
   /** Revisa la pantalla tal como está. base: capas que ya estaban (no son menús recién abiertos). */
-  Q.revisar = (opt = {}) => {
+  Q.revisar = async (opt = {}) => {
     const fallos = [], pon = (tipo, nivel, e, detalle) => fallos.push({ tipo, nivel, familia: familia(e), nombre: nombre(e), ruta: ruta(e), detalle });
     const guarda = [...document.querySelectorAll('*')].filter((e) => e.scrollTop || e.scrollLeft).map((e) => [e, e.scrollLeft, e.scrollTop]);
     const activos = [];
@@ -306,6 +317,7 @@
       if (!visible(e)) continue;
       const off = apagado(e);
       acercar(e);
+      if (sinPintar(e) && zonaVisible(e).parte > .02) { await pintado(e); acercar(e); }
       const a = alcance(e, Q.base);
       if (a.estado === 'velado') continue;
       if (off) { continue; }
@@ -316,7 +328,8 @@
       if (a.estado === 'tapado') pon('tapado', 'grave', e, `Lo tapa ${a.por}`);
       else if (a.estado === 'rozado') pon('tapado', 'leve', e, `Lo tapa en parte ${a.por}`);
       activos.push(e);
-      const nom = (e.getAttribute('aria-label') || e.title || e.innerText || e.placeholder || (e.labels && e.labels[0] && e.labels[0].innerText) || e.querySelector('img[alt]:not([alt=""])')?.alt || e.closest('[title]')?.title || '').trim();
+      const ctl = e.tagName === 'LABEL' ? e.control || e.querySelector('input,select,textarea') : null; // el nombre puede llevarlo la casilla de dentro
+      const nom = (e.getAttribute('aria-label') || e.title || ctl?.getAttribute('aria-label') || ctl?.title || e.innerText || e.placeholder || (e.labels && e.labels[0] && e.labels[0].innerText) || e.querySelector('img[alt]:not([alt=""])')?.alt || e.closest('[title]')?.title || '').trim();
       // Un campo o un interruptor pueden llevar su texto al lado, en la misma fila.
       let aLado = '';
       if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName) || e.matches('label,[role=switch],.toggle,.sw')) for (let p = e.parentElement, i = 0; p && i < 3 && !aLado; p = p.parentElement, i++) if (p.getBoundingClientRect().height < 160) aLado = (p.innerText || '').trim();
@@ -336,12 +349,14 @@
     for (const e of document.querySelectorAll('*')) if ((e.scrollTop || e.scrollLeft) && !guarda.some((g) => g[0] === e)) { e.scrollTop = 0; e.scrollLeft = 0; }
 
     // ----- textos -----
+    await fotograma(); // al volver a su sitio la lista, lo de arriba se pinta otra vez
     const hojas = [];
     for (const h of hojasTexto()) {
       let z = recorta(h.r, { left: 0, top: 0, right: innerWidth, bottom: innerHeight });
       for (const p of recortadores(h.e)) z = recorta(z, p.getBoundingClientRect());
       if (/hidden|clip/.test(cs(h.e).overflowX)) z = recorta(z, h.e.getBoundingClientRect());
       if (area(z) < 8) continue;
+      if (sinPintar(h.e)) await pintado(h.e);
       const t = document.elementFromPoint((z.left + z.right) / 2, (z.top + z.bottom) / 2);
       // Lo que queda debajo de algo opaco (un menú, una ventana) no se ve: no cuenta.
       if (t && t !== h.e && !h.e.contains(t) && !t.contains(h.e) && tapaTexto(t, h.e)) continue;
