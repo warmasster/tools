@@ -15,7 +15,7 @@
     LS.set("env:mid:" + roomId, mid);
   }
 
-  const COLORS = ["#f472b6", "#fb923c", "#facc15", "#4ade80", "#2dd4bf", "#38bdf8", "#818cf8", "#c084fc", "#f87171", "#a3e635"];
+  const COLORS = ["#2a303a", "#343b47", "#3f4754", "#4a5362", "#565f70"];
   const I = {
     file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
     folder: '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2z"/>',
@@ -36,18 +36,18 @@
   };
   const svg = (n) => `<svg viewBox="0 0 24 24">${I[n] || I.file}</svg>`;
   const TYPES = [
-    ["image", "jpg jpeg png gif webp heic bmp tif tiff svg raw cr2 nef arw psd avif", "linear-gradient(135deg,#f472b6,#a855f7)"],
-    ["video", "mp4 mkv mov avi webm wmv flv m4v ts m2ts", "linear-gradient(135deg,#f43f5e,#f97316)"],
-    ["music", "mp3 wav flac aac ogg m4a opus wma", "linear-gradient(135deg,#22c55e,#14b8a6)"],
-    ["archive", "zip rar 7z tar gz bz2 xz zst iso", "linear-gradient(135deg,#f59e0b,#ef4444)"],
-    ["doc", "pdf doc docx txt md odt rtf xls xlsx csv ppt pptx epub", "linear-gradient(135deg,#3b82f6,#06b6d4)"],
-    ["app", "exe msi apk dmg appx msix jar", "linear-gradient(135deg,#6366f1,#8b5cf6)"],
+    ["image", "jpg jpeg png gif webp heic bmp tif tiff svg raw cr2 nef arw psd avif"],
+    ["video", "mp4 mkv mov avi webm wmv flv m4v ts m2ts"],
+    ["music", "mp3 wav flac aac ogg m4a opus wma"],
+    ["archive", "zip rar 7z tar gz bz2 xz zst iso"],
+    ["doc", "pdf doc docx txt md odt rtf xls xlsx csv ppt pptx epub"],
+    ["app", "exe msi apk dmg appx msix jar"],
   ];
   function typeOf(name, kind) {
-    if (kind === "multi") return { icon: "folder", bg: "linear-gradient(135deg,#f59e0b,#f97316)" };
+    if (kind === "multi") return "folder";
     const ext = (name.split(".").pop() || "").toLowerCase();
-    for (const [icon, exts, bg] of TYPES) if (exts.split(" ").includes(ext)) return { icon, bg };
-    return { icon: "file", bg: "linear-gradient(135deg,#64748b,#475569)" };
+    for (const [icon, exts] of TYPES) if (exts.split(" ").includes(ext)) return icon;
+    return "file";
   }
 
   // ---------- estado ----------
@@ -197,7 +197,7 @@
     if (pid === "host") return { name: hostName(), color: -1 };
     return (S.room.members || []).find((m) => m.pid === pid) || { name: "Alguien", color: 0 };
   }
-  const colorOf = (m) => (m.color < 0 ? "#a78bfa" : COLORS[m.color % COLORS.length]);
+  const colorOf = (m) => (m.color < 0 ? "#3f4754" : COLORS[m.color % COLORS.length]);
   const initial = (n) => (n || "?").trim().charAt(0).toUpperCase();
 
   // ---------- cabecera ----------
@@ -260,7 +260,7 @@
     const sameAsNext = next && next.from === m.from && next.kind !== "system" && next.time - m.time < 5 * 60e3;
     const cls = ["row", mine ? "me" : "", sameAsPrev ? "" : "first", sameAsNext ? "" : "last"].join(" ");
     const av = `<div class="av ${m.from === "host" ? "host" : ""}" style="--avc:${colorOf(who)}">${esc(initial(who.name))}</div>`;
-    const nm = !mine && !sameAsPrev ? `<span class="nm" style="--nmc:${colorOf(who)}">${esc(who.name)}</span>` : "";
+    const nm = !mine && !sameAsPrev ? `<span class="nm">${esc(who.name)}</span>` : "";
     const tm = `<span class="tm">${timeFmt.format(new Date(m.time))}</span>`;
     let body = "";
     if (m.kind === "text") {
@@ -276,7 +276,7 @@
 
   function fileHead(name, kind, meta) {
     const t = typeOf(name, kind);
-    return `<div class="fc"><div class="tile" style="--tile:${t.bg}">${svg(t.icon)}</div><div class="fc-i"><div class="fc-n" title="${esc(name)}">${esc(name)}</div><div class="fc-m">${meta}</div></div></div>`;
+    return `<div class="fc"><div class="tile">${svg(t)}</div><div class="fc-i"><div class="fc-n" title="${esc(name)}">${esc(name)}</div><div class="fc-m">${meta}</div></div></div>`;
   }
   const metaOf = (v) => fmtBytes(v.total) + (v.kind === "multi" ? ` · ${nf0.format(v.count)} archivo${v.count === 1 ? "" : "s"}` : "");
   const progBlock = (lanes) => `<div class="pbar"><i data-bar></i></div><div class="pinfo"><span data-l></span><span data-r></span></div>${lanes ? `<div class="lanes" data-lanes>${"<i><b></b></i>".repeat(lanes)}</div>` : ""}`;

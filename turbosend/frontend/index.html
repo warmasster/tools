@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TurboSEND</title>
+<link rel="stylesheet" href="tinta.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -71,6 +72,7 @@
             <div class="popmenu up" id="att-menu" hidden>
               <button data-pick="files"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>Archivos</button>
               <button data-pick="folder"><svg viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2z"/></svg>Carpeta</button>
+              <button data-pick="path"><svg viewBox="0 0 24 24"><path d="m4 17 6-5-6-5"/><path d="M12 19h8"/></svg>Por su ruta</button>
             </div>
           </div>
           <textarea id="text" rows="1" maxlength="4000" placeholder="Escribe un mensaje…"></textarea>
@@ -165,6 +167,18 @@
         </div>
       </div>
       <div class="modal-foot"><span class="ver" id="s-ver">TurboSEND</span><button class="btn primary sm" id="s-save">Guardar</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="pathm" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><h2>Enviar por su ruta</h2><button class="wb" data-close title="Cerrar"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+      <div class="modal-body">
+        <p class="hint">Se envía desde donde está, sin copiarlo. Una ruta por línea.</p>
+        <textarea class="txt wide" id="p-text" rows="3" placeholder="D:\Vídeos\boda.mp4" spellcheck="false" aria-label="Ruta del archivo o la carpeta"></textarea>
+        <p class="hint bad" id="p-err" role="alert" hidden></p>
+      </div>
+      <div class="modal-foot"><span></span><button class="btn primary sm" id="p-send">Enviar</button></div>
     </div>
   </div>
 

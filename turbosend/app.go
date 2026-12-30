@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -92,7 +93,13 @@ func (a *App) startup(ctx context.Context) {
 		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.WarningDialog, Title: "TurboSEND", Message: t})
 	})
 
+	// Windows da la ruta de lo que se suelta en la ventana: se comparte desde donde
+	// está, sin copiarlo. (La página tiene que pedir las rutas: ver app.js.)
 	runtime.OnFileDrop(ctx, func(x, y int, paths []string) {
+		if paths = realPaths(paths); len(paths) == 0 {
+			a.emit("toast", map[string]string{"kind": "error", "text": "Eso no está guardado en una carpeta del PC. Guárdalo primero, o usa el clip."})
+			return
+		}
 		a.mu.RLock()
 		room := a.activeRoom
 		a.mu.RUnlock()
@@ -186,6 +193,18 @@ func pathArgs(in []string) []string {
 	for _, a := range in {
 		if !strings.HasPrefix(a, "--") {
 			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// realPaths deja solo las rutas de verdad: al soltar algo de una página o de un
+// correo, Windows puede no dar ninguna.
+func realPaths(in []string) []string {
+	var out []string
+	for _, p := range in {
+		if p = strings.TrimSpace(p); p != "" && filepath.IsAbs(p) {
+			out = append(out, p)
 		}
 	}
 	return out
@@ -492,6 +511,12 @@ func (a *App) GetRoom(id string) (RoomView, error) {
 	if lan != "" {
 		v.Links.Lan = lan + "/r/" + id
 	}
+	// La ruta en este PC solo la ve quien envía: a los invitados les llega la
+	// vista sin ella (roomView).
+	for bid, o := range v.Out {
+		o.Path = a.sourcePath(bid)
+		v.Out[bid] = o
+	}
 	v.Typing = a.typingNames(id, false, "")
 	return v, nil
 }
@@ -581,6 +606,50 @@ func (a *App) PickFolder(room string) error {
 	}
 	go a.sendPaths(room, []string{p})
 	return nil
+}
+
+// SendByPath envía lo que haya en las rutas escritas o pegadas, una por línea
+// (con o sin comillas, como las deja «Copiar como ruta de acceso»).
+func (a *App) SendByPath(room, text string) error {
+	paths, err := parsePaths(text)
+	if err != nil {
+		return err
+	}
+	go a.sendPaths(room, paths)
+	return nil
+}
+
+func parsePaths(text string) ([]string, error) {
+	var out []string
+	for _, l := range strings.Split(text, "\n") {
+		p := strings.TrimSpace(strings.Trim(strings.TrimSpace(l), `"`))
+		if p == "" {
+			continue
+		}
+		if !filepath.IsAbs(p) {
+			return nil, fmt.Errorf("escribe la ruta entera, con la letra del disco: %s", p)
+		}
+		if _, err := os.Stat(p); err != nil {
+			return nil, fmt.Errorf("no encuentro esto en tu PC: %s", p)
+		}
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("escribe o pega la ruta de un archivo o una carpeta")
+	}
+	return out, nil
+}
+
+// sourcePath: de dónde sale un envío. Si son varios, la carpeta donde están.
+func (a *App) sourcePath(bundleID string) string {
+	sh := a.shares.Get(bundleID)
+	if sh == nil || len(sh.Sources) == 0 {
+		return ""
+	}
+	if len(sh.Sources) == 1 {
+		return sh.Sources[0]
+	}
+	return filepath.Dir(sh.Sources[0])
 }
 
 func (a *App) DeleteBundle(room, bundleID string) {

@@ -74,23 +74,22 @@
     wifi: '<path d="M5 13a10 10 0 0 1 14 0"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M12 20h.01"/>',
   };
   const svg = (n) => `<svg viewBox="0 0 24 24">${I[n] || I.file}</svg>`;
-  const COLORS = ["#f472b6", "#fb923c", "#facc15", "#4ade80", "#2dd4bf", "#38bdf8", "#818cf8", "#c084fc", "#f87171", "#a3e635"];
-  const ROOMGRADS = ["linear-gradient(135deg,#8b5cf6,#6366f1)", "linear-gradient(135deg,#f472b6,#a855f7)", "linear-gradient(135deg,#f97316,#ef4444)", "linear-gradient(135deg,#10b981,#06b6d4)", "linear-gradient(135deg,#3b82f6,#06b6d4)", "linear-gradient(135deg,#eab308,#f97316)", "linear-gradient(135deg,#14b8a6,#22c55e)", "linear-gradient(135deg,#6366f1,#ec4899)"];
+  const COLORS = ["#2a303a", "#343b47", "#3f4754", "#4a5362", "#565f70"];
   const hash = (s) => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0; return Math.abs(h); };
   const initial = (n) => (n || "?").trim().charAt(0).toUpperCase();
   const TYPES = [
-    ["image", "jpg jpeg png gif webp heic bmp tif tiff svg raw cr2 nef arw psd avif", "linear-gradient(135deg,#f472b6,#a855f7)"],
-    ["video", "mp4 mkv mov avi webm wmv flv m4v ts m2ts", "linear-gradient(135deg,#f43f5e,#f97316)"],
-    ["music", "mp3 wav flac aac ogg m4a opus wma", "linear-gradient(135deg,#22c55e,#14b8a6)"],
-    ["archive", "zip rar 7z tar gz bz2 xz zst iso", "linear-gradient(135deg,#f59e0b,#ef4444)"],
-    ["doc", "pdf doc docx txt md odt rtf xls xlsx csv ppt pptx epub", "linear-gradient(135deg,#3b82f6,#06b6d4)"],
-    ["app", "exe msi apk dmg appx msix jar", "linear-gradient(135deg,#6366f1,#8b5cf6)"],
+    ["image", "jpg jpeg png gif webp heic bmp tif tiff svg raw cr2 nef arw psd avif"],
+    ["video", "mp4 mkv mov avi webm wmv flv m4v ts m2ts"],
+    ["music", "mp3 wav flac aac ogg m4a opus wma"],
+    ["archive", "zip rar 7z tar gz bz2 xz zst iso"],
+    ["doc", "pdf doc docx txt md odt rtf xls xlsx csv ppt pptx epub"],
+    ["app", "exe msi apk dmg appx msix jar"],
   ];
   function typeOf(name, kind) {
-    if (kind === "multi") return { icon: "folder", bg: "linear-gradient(135deg,#f59e0b,#f97316)" };
+    if (kind === "multi") return "folder";
     const ext = (name.split(".").pop() || "").toLowerCase();
-    for (const [icon, exts, bg] of TYPES) if (exts.split(" ").includes(ext)) return { icon, bg };
-    return { icon: "file", bg: "linear-gradient(135deg,#64748b,#475569)" };
+    for (const [icon, exts] of TYPES) if (exts.split(" ").includes(ext)) return icon;
+    return "file";
   }
 
   // ---------- estado ----------
@@ -147,7 +146,7 @@
     const q = $("#q").value.trim().toLowerCase();
     const list = S.rooms.filter((r) => !q || r.name.toLowerCase().includes(q) || (r.preview || "").toLowerCase().includes(q));
     let html = list.map((r) => {
-      const av = `<div class="av big rav" style="--avg:${ROOMGRADS[hash(r.id) % ROOMGRADS.length]}">${esc(initial(r.name))}${r.online ? '<i class="st"></i>' : ""}</div>`;
+      const av = `<div class="av big rav" style="--avg:${COLORS[hash(r.id) % COLORS.length]}">${esc(initial(r.name))}${r.online ? '<i class="st"></i>' : ""}</div>`;
       const badges = (r.pending ? `<span class="badge pend" title="Archivos esperando a que los aceptes">📥 ${r.pending}</span>` : "") + (r.unread && r.id !== active ? `<span class="badge">${r.unread}</span>` : "");
       return `<div class="ritem${r.id === active ? " on" : ""}${r.unread && r.id !== active ? " unread" : ""}" data-room="${esc(r.id)}">${av}<div class="ri-main"><div class="ri-top"><span class="ri-name">${esc(r.name)}</span><span class="ri-time">${shortWhen(r.updated)}</span></div><div class="ri-bot"><span class="ri-prev">${esc(r.preview || (r.members ? r.members + " persona(s)" : "Sin mensajes todavía"))}</span>${badges}</div></div></div>`;
     }).join("");
@@ -193,12 +192,12 @@
   }
 
   const member = (pid) => pid === "host" ? { name: (S && S.settings.hostName) || "Tú", color: -1 } : (R.members.find((m) => m.pid === pid) || { name: "Alguien", color: 0 });
-  const colorOf = (m) => (m.color < 0 ? "#a78bfa" : COLORS[m.color % COLORS.length]);
+  const colorOf = (m) => (m.color < 0 ? "#3f4754" : COLORS[m.color % COLORS.length]);
 
   function renderRoomHead() {
     const on = R.members.filter((m) => m.online);
     $("#r-av").className = "av big rav";
-    $("#r-av").style.setProperty("--avg", ROOMGRADS[hash(R.id) % ROOMGRADS.length]);
+    $("#r-av").style.setProperty("--avg", COLORS[hash(R.id) % COLORS.length]);
     $("#r-av").innerHTML = esc(initial(R.name)) + (on.length ? '<i class="st"></i>' : "");
     const nm = $("#r-name");
     if (nm.contentEditable !== "true") nm.textContent = R.name;
@@ -216,7 +215,7 @@
 
   function fileHead(name, kind, meta) {
     const t = typeOf(name, kind);
-    return `<div class="fc"><div class="tile" style="--tile:${t.bg}">${svg(t.icon)}</div><div class="fc-i"><div class="fc-n" title="${esc(name)}">${esc(name)}</div><div class="fc-m">${meta}</div></div></div>`;
+    return `<div class="fc"><div class="tile">${svg(t)}</div><div class="fc-i"><div class="fc-n" title="${esc(name)}">${esc(name)}</div><div class="fc-m">${meta}</div></div></div>`;
   }
   const metaOf = (v) => fmtBytes(v.total) + (v.kind === "multi" ? ` · ${nf0.format(v.count)} archivo${v.count === 1 ? "" : "s"}` : "");
 
@@ -225,6 +224,7 @@
     if (!v || v.gone) return fileHead("Envío retirado", "file", "Ya no se puede descargar");
     let h = fileHead(v.name, v.kind, metaOf(v) + (v.downloads ? ` · ${v.downloads} descarga${v.downloads === 1 ? "" : "s"}` : ""));
     if (v.preview && v.preview.length) h += `<div class="preview">${v.preview.map((p) => `<span>${esc(p)}</span>`).join("")}${v.count > v.preview.length ? `<span>+${nf0.format(v.count - v.preview.length)}</span>` : ""}</div>`;
+    if (v.path) h += `<div class="fc-path" title="${esc(v.path)}">${esc(v.path)}</div>`;
     h += `<div class="livetx" data-live="${esc(id)}"></div>`;
     h += `<div class="fc-acts"><button class="fbtn" data-act="reveal-out" data-id="${esc(id)}">${svg("reveal")} Mostrar</button><button class="fbtn ghost danger" data-act="retire" data-id="${esc(id)}" title="Retirar (dejará de poder descargarse)">${svg("trash")}</button></div>`;
     return h;
@@ -268,7 +268,7 @@
     const sameN = next && next.from === m.from && next.kind !== "system" && next.time - m.time < 5 * 60e3;
     const cls = ["row", mine ? "me" : "", sameP ? "" : "first", sameN ? "" : "last"].join(" ");
     const av = `<div class="av" style="--avc:${colorOf(who)}">${esc(initial(who.name))}</div>`;
-    const nm = !mine && !sameP ? `<span class="nm" style="--nmc:${colorOf(who)}">${esc(who.name)}</span>` : "";
+    const nm = !mine && !sameP ? `<span class="nm">${esc(who.name)}</span>` : "";
     const tm = `<span class="tm">${timeFmt.format(new Date(m.time))}</span>`;
     let body = "";
     if (m.kind === "text") {
@@ -398,8 +398,24 @@
     const b = e.target.closest("[data-pick]");
     if (!b) return;
     attMenu.hidden = true;
+    if (b.dataset.pick === "path") { openPath(); return; }
     call(b.dataset.pick === "folder" ? api.PickFolder(active) : api.PickFiles(active));
   });
+
+  // ---------- enviar por su ruta ----------
+  const pathm = $("#pathm"), ptext = $("#p-text");
+  function openPath() {
+    $("#p-err").hidden = true;
+    ptext.value = "";
+    pathm.hidden = false;
+    ptext.focus();
+  }
+  async function sendPath() {
+    try { await api.SendByPath(active || "", ptext.value); pathm.hidden = true; }
+    catch (e) { const t = String(e.message || e); $("#p-err").textContent = t[0].toUpperCase() + t.slice(1); $("#p-err").hidden = false; ptext.focus(); }
+  }
+  $("#p-send").addEventListener("click", sendPath);
+  ptext.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendPath(); } });
 
   // ---------- cabecera del chat ----------
   $("#r-name").addEventListener("dblclick", startRename);
@@ -573,18 +589,17 @@
     const x = (i) => (i / (N - 1)) * w, y = (v) => ht - 2 - (v / max) * (ht - 6);
     ctx.strokeStyle = "rgba(255,255,255,.05)"; ctx.lineWidth = 1;
     for (let k = 1; k < 3; k++) { ctx.beginPath(); ctx.moveTo(0, (ht / 3) * k); ctx.lineTo(w, (ht / 3) * k); ctx.stroke(); }
-    const line = (data, c1, c2, fillA) => {
+    const line = (data, color, fillA) => {
       ctx.beginPath();
       data.forEach((v, i) => { if (!i) ctx.moveTo(x(i), y(v)); else ctx.quadraticCurveTo(x(i - 1), y(data[i - 1]), (x(i - 1) + x(i)) / 2, (y(data[i - 1]) + y(v)) / 2); });
       ctx.lineTo(w, y(data[N - 1]));
-      const g = ctx.createLinearGradient(0, 0, w, 0); g.addColorStop(0, c1); g.addColorStop(1, c2);
-      ctx.strokeStyle = g; ctx.lineWidth = 2; ctx.stroke();
+      ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke();
       ctx.lineTo(w, ht); ctx.lineTo(0, ht); ctx.closePath();
       const f = ctx.createLinearGradient(0, 0, 0, ht); f.addColorStop(0, fillA); f.addColorStop(1, "rgba(0,0,0,0)");
       ctx.fillStyle = f; ctx.fill();
     };
-    line(D, "#06b6d4", "#67e8f9", "rgba(34,211,238,.22)");
-    line(U, "#8b5cf6", "#6366f1", "rgba(99,102,241,.28)");
+    line(D, "#8d94a1", "rgba(141,148,161,.14)");
+    line(U, "#eef0f3", "rgba(238,240,243,.12)");
   }
 
   // ---------- ajustes ----------
@@ -652,19 +667,30 @@
   $(".titlebar").addEventListener("dblclick", (e) => { if (!e.target.closest("button,.pill")) rt.WindowToggleMaximise(); });
 
   // ---------- arrastrar ----------
-  let depth = 0;
+  // Sin esta llamada, Wails no le pide a Windows la ruta de lo que se suelta y no
+  // se envía nada. Las rutas las recibe Go (OnFileDrop en app.go).
+  if (rt.OnFileDrop) rt.OnFileDrop(() => {}, false);
   const veil = $("#veil");
   const isFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
-  window.addEventListener("dragenter", (e) => {
+  // El velo se quita al salir de la ventana, al soltar o si deja de llegar «dragover»:
+  // contar entradas y salidas falla cuando el chat se redibuja debajo del ratón. Por
+  // lo mismo se acepta también en «dragenter»: si no, soltar justo entonces no hace nada.
+  let overT = 0;
+  const unveil = () => { clearTimeout(overT); veil.classList.remove("on"); };
+  const dragging = (e) => {
     if (!isFiles(e)) return;
-    depth++;
+    e.preventDefault();
+    clearTimeout(overT);
+    overT = setTimeout(unveil, 1500);
+    if (veil.classList.contains("on")) return;
     $("#veil-t").textContent = R && active ? `Suelta para enviar a «${R.name}»` : "Suelta para crear un chat";
     $("#veil-p").textContent = R && active ? "Aparecerá en el chat listo para descargar" : "Se crea un chat con un enlace para compartir";
     veil.classList.add("on");
-  });
-  window.addEventListener("dragleave", (e) => { if (isFiles(e) && --depth <= 0) { depth = 0; veil.classList.remove("on"); } });
-  window.addEventListener("dragover", (e) => { if (isFiles(e)) e.preventDefault(); });
-  window.addEventListener("drop", (e) => { depth = 0; veil.classList.remove("on"); if (isFiles(e)) e.preventDefault(); });
+  };
+  window.addEventListener("dragenter", dragging);
+  window.addEventListener("dragover", dragging);
+  window.addEventListener("dragleave", (e) => { if (isFiles(e) && !e.relatedTarget) unveil(); });
+  window.addEventListener("drop", (e) => { unveil(); if (isFiles(e)) e.preventDefault(); });
 
   // ---------- avisos ----------
   let actx = null;

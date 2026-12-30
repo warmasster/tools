@@ -9,6 +9,7 @@ Envía y recibe archivos y carpetas de cualquier tamaño desde tu PC, en chats. 
   - **🏠 Red local**: para quien esté en tu misma red. Se puede quitar en Ajustes: sin red local, sin UPnP y sin directo forzado, TurboSEND solo escucha en tu PC y todo pasa por Cloudflare.
 - **Tu IP no se enseña por defecto**: quien entra por Cloudflare ya no ve el botón para pasarse al enlace directo (que lleva tu IP pública) salvo que lo actives en Ajustes. Si actualizas desde una versión anterior, este ajuste vuelve a estar apagado una vez.
 - **Lo que tú envías**:
+  - Arrastra archivos o carpetas a la ventana, elígelos con el clip o pega su ruta (clip → «Por su ruta»). Se mandan desde donde están, sin copiarlos, pesen lo que pesen. En el mensaje ves la ruta; los demás no.
   - En Chrome/Edge va en **modo turbo**: varias conexiones a la vez y cada bloque verificado con CRC32. Si se corta, reintenta; si falla del todo, se puede reanudar.
   - Las carpetas se guardan con su estructura (en turbo) o se descargan como un ZIP generado al vuelo.
 - **Lo que te envían**:

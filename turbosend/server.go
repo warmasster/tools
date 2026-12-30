@@ -178,6 +178,8 @@ func (p *PublicServer) serveWeb(w http.ResponseWriter, name string, status int) 
 		ct = "image/svg+xml"
 	case strings.HasSuffix(name, ".png"):
 		ct = "image/png"
+	case strings.HasSuffix(name, ".woff2"):
+		ct = "font/woff2"
 	}
 	w.Header().Set("Content-Type", ct)
 	if strings.HasSuffix(name, ".html") {

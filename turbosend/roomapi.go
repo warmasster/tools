@@ -30,6 +30,7 @@ type OutView struct {
 	Downloads int      `json:"downloads"`
 	Preview   []string `json:"preview,omitempty"`
 	Gone      bool     `json:"gone,omitempty"`
+	Path      string   `json:"path,omitempty"` // solo para la ventana del anfitrión
 }
 
 type InView struct {
