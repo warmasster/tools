@@ -1,9 +1,15 @@
 "use strict";
-// TurboCAM en el móvil: coge la cámara, dibuja cada fotograma con los retoques
-// (encuadre, zoom, brillo, espejo…) al tamaño que pide el PC y lo manda como JPEG.
-// El trabajo caro se hace aquí para que el PC casi solo tenga que copiar.
+// TurboCAM en el móvil: abre la cámara y se la da tal cual a WebRTC, como hace una
+// videollamada. El navegador la comprime con el chip de vídeo y la manda directa al
+// PC sin que esta página toque ni un fotograma; el encuadre, el giro, el zoom y el
+// color los pone el PC. Solo si no hay conexión directa se mandan desde aquí, uno a
+// uno, por la conexión de siempre (H.264 y, si no se puede, JPEG).
 (() => {
-  const $ = (s) => document.querySelector(s);
+  const found = new Map();
+  const $ = (s) => { let e = found.get(s); if (!e) { e = document.querySelector(s); if (e) found.set(s, e); } return e; };
+  // Escribir en la página obliga al navegador a repasarla aunque ponga lo mismo: solo si cambia.
+  const put = (e, k, v) => { if (e[k] !== v) e[k] = v; };
+  const css = (e, k, v) => { if (e.style[k] !== v) e.style[k] = v; };
   const app = $("#app"), video = $("#video");
 
   // ---------- identidad del móvil ----------
@@ -36,16 +42,21 @@
     }).catch(() => {});
   }
 
+  const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
   // ---------- estado ----------
   const DEFAULT_ADJUST = { facing: "user", lens: "", zoom: 1, panX: 0, panY: 0, brightness: 1, contrast: 1, saturation: 1, mirror: false, rotate: 0, fit: "cover", torch: false, res: 0, fps: 0 };
   const S = {
-    cfg: { role: "spare", w: 320, h: 180, fps: 2, adjust: { ...DEFAULT_ADJUST }, pc: "", name: "", frozen: false, covered: false, watched: false },
+    cfg: { role: "main", w: 1280, h: 720, fps: 30, adjust: { ...DEFAULT_ADJUST }, pc: "", name: "", frozen: false, covered: false, watched: false },
     stream: null, track: null, caps: {}, cameras: [],
-    connected: false, transport: null, started: false, starting: false,
+    // up: la conexión de siempre está abierta; connected: se habla con el PC por algún
+    // sitio (también vale el canal de datos de WebRTC).
+    connected: false, up: false, transport: null, started: false, starting: false, again: false, opened: "",
+    session: newID(), configured: false, cfgN: 0,
     seq: 0, inflight: 0, nextAt: 0, q: 0.65, sent: new Map(), rtt: 0, rttN: 0,
     frames: 0, fpsNow: 0, bytes: 0, kbps: 0, sentCount: 0, netBusy: 0, cpuBusy: 0,
-    encMs: 0, avgSize: 0, scaleStep: 0, up: 0, down: 0, sentW: 0, sentH: 0,
-    camFrames: 0, camFps: 0, capKey: "", connAt: 0, startAt: 0, lastAck: 0, lastPong: 0, rttMin: 0, rttMinAt: 0,
+    encMs: 0, avgSize: 0, scaleStep: 0, better: 0, worse: 0, sentW: 0, sentH: 0,
+    camFrames: 0, camFps: 0, capKey: "", connAt: 0, startAt: 0, shownAt: 0, camSeen: null, camDead: 0, lastAck: 0, lastPong: 0, netFps: 0, rttMin: 0, rttMinAt: 0,
     black: false, wake: null, stopped: false, bye: "", filterOK: false,
     hidden: document.visibilityState === "hidden",
   };
@@ -63,12 +74,13 @@
   if (new URLSearchParams(location.search).has("http")) wsBlocked = true; // ?http: empezar por HTTP (pruebas)
   let retryDelay = 1000, retryTimer = 0;
 
+  // Si el vídeo va por WebRTC, rehacer la conexión de siempre no lo corta: el PC
+  // reconoce la sesión (session) y todo sigue como estaba.
   function connect() {
     clearTimeout(retryTimer);
     if (S.bye) return;
-    // WebRTC se negocia por la conexión: con una conexión nueva, el PC no lo conoce.
-    if (typeof R !== "undefined") rtcStop(false);
     if (S.transport) S.transport.close();
+    S.up = false;
     S.transport = (wsBlocked || wsFails >= 2 || !("WebSocket" in window)) ? httpTransport() : wsTransport();
   }
 
@@ -78,7 +90,7 @@
   }
 
   setInterval(() => {
-    if (!S.connected || !S.transport || S.transport.kind !== "http" || !("WebSocket" in window) || S.bye) return;
+    if (!S.up || !S.transport || S.transport.kind !== "http" || !("WebSocket" in window) || S.bye) return;
     let probe;
     try { probe = new WebSocket(wsURL); } catch { return; }
     const kill = setTimeout(() => { try { probe.close(); } catch { } }, 8000);
@@ -98,7 +110,7 @@
   }
 
   function onOpen() {
-    S.connected = true;
+    S.up = S.connected = true;
     everConnected = true;
     clearTimeout(lostTimer);
     lostTimer = 0;
@@ -108,44 +120,53 @@
     S.sent.clear();
     S.lastAck = S.lastPong = S.connAt = performance.now();
     H.forceKey = true; // el PC empieza a decodificar de cero
+    if (R.pc && R.pc.connectionState !== "connected") { rtcStop(false); R.failAt = 0; } // era la de la red de antes
     sendState(true);
     render();
   }
 
   function onClosed() {
-    rtcStop(false);
     const was = S.connected;
-    S.connected = false;
+    S.up = false;
     S.inflight = 0;
-    if (was) render();
+    S.connected = rtcTalks(); // por WebRTC todo sigue: se reconecta sin que se note
+    if (!S.connected) rtcStop(false);
+    if (was !== S.connected) render();
     scheduleReconnect();
-    if (was || !everConnected) watchLost();
+    if (!S.connected && (was || !everConnected)) watchLost();
   }
 
   function wsTransport() {
     const ws = new WebSocket(wsURL);
     ws.binaryType = "arraybuffer";
-    let opened = false;
+    let opened = false, late = false;
+    // Hay redes y navegadores en los que el WebSocket ni abre ni falla: no se espera más.
+    const limit = setTimeout(() => { late = true; ws.onclose(); try { ws.close(); } catch { } }, 6000);
     const t = {
       kind: "ws",
       send(obj) { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); },
       sendBlob(b) { if (ws.readyState === 1) ws.send(b); },
       backlog() { return ws.bufferedAmount; },
-      close() { ws.onclose = null; try { ws.close(); } catch { } },
+      close() { clearTimeout(limit); ws.onclose = null; try { ws.close(); } catch { } },
     };
     ws.onopen = () => {
+      clearTimeout(limit);
+      if (late) return;
       opened = true;
       wsWorks();
-      ws.send(JSON.stringify({ t: "hello", id: deviceID, name: S.cfg.name || model, model }));
+      ws.send(JSON.stringify({ t: "hello", id: deviceID, name: S.cfg.name || model, model, session: S.session }));
       onOpen();
     };
     ws.onmessage = (ev) => { if (typeof ev.data === "string") onMessage(ev.data); };
     ws.onclose = () => {
+      clearTimeout(limit);
+      ws.onclose = null;
       // No ha abierto: ¿es el WebSocket o es que el PC no contesta?
       if (!opened && location.protocol === "https:") {
         fetch(base + "alive?t=" + Date.now(), { cache: "no-store" }).then((r) => {
           if (!r.ok) return;
-          if (++wsFails >= 2) { wsBlocked = true; store.set("wsBlocked", String(Date.now())); }
+          wsFails += late ? 2 : 1;
+          if (wsFails >= 2) { wsBlocked = true; store.set("wsBlocked", String(Date.now())); }
         }).catch(() => {});
       }
       if (S.transport === t) onClosed();
@@ -154,9 +175,10 @@
   }
 
   function httpTransport() {
-    const q = new URLSearchParams({ id: deviceID, name: S.cfg.name || model, model });
+    const q = new URLSearchParams({ id: deviceID, name: S.cfg.name || model, model, session: S.session });
     const es = new EventSource(base + "ev?" + q);
     let conn = "", busy = 0;
+    const limit = setTimeout(() => { if (!conn) t.close(true); }, 12000);
     const post = (body, type) => {
       if (!conn) return;
       busy += body.size || body.length || 0;
@@ -171,6 +193,7 @@
       sendBlob(b) { post(b, "application/octet-stream"); },
       backlog() { return busy; },
       close(reconnect) {
+        clearTimeout(limit);
         es.close();
         if (reconnect && S.transport === t) onClosed();
       },
@@ -185,13 +208,19 @@
     return t;
   }
 
-  function send(obj) { if (S.connected && S.transport) S.transport.send(obj); }
+  // Los avisos van por el canal de datos de WebRTC si está abierto (no pasa por el
+  // túnel) y, si no, por la conexión de siempre.
+  function send(obj) {
+    if (rtcTalks() && !R.shaky) { try { R.dc.send(JSON.stringify(obj)); return; } catch { /* por la de siempre */ } }
+    if (S.up && S.transport) S.transport.send(obj);
+  }
 
   function onMessage(text) {
     let m;
     try { m = JSON.parse(text); } catch { return; }
     switch (m.t) {
       case "config": applyConfig(m); break;
+      case "hi": if (!m.resumed) { S.cfgN = R.k = 0; rtcStop(false); } break; // el PC se ha vuelto a abrir o ha olvidado la sesión
       case "ack": onAck(m); break;
       case "pong": S.lastPong = performance.now(); if (m.ts) addRTT(performance.now() - m.ts); break;
       case "key": H.forceKey = true; break;
@@ -200,16 +229,27 @@
         R.remote++;
         R.pc.addIceCandidate(m.c).catch((e) => { R.remoteBad++; R.badWhy = String(e && e.message || e).slice(0, 60); });
       } break;
-      case "rtcok": R.live = true; sendState(true); render(); break;
+      case "rtcok": // ya se ve en el PC lo que va por WebRTC
+        if (!R.pc || (m.k && m.k <= R.k)) break; // de una conexión que ya no está, o uno de antes que llega tarde
+        R.k = m.k || 0;
+        R.live = true; R.shaky = R.cut = false; R.badAt = 0; R.liveAt = performance.now(); R.why = "";
+        feed();
+        sendState(true); render();
+        break;
+      case "rtcshaky": // al PC no le llega nada: por la conexión de siempre mientras vuelve
+        if (!R.pc || (m.k && m.k <= R.k)) break;
+        R.k = m.k || 0;
+        R.shaky = true; R.live = false; R.badAt = R.badAt || performance.now(); H.forceKey = true;
+        feed(); render();
+        break;
       case "rtcoff": rtcStop(true); break;
       case "rtcworse": // por la conexión de siempre iba mejor: no se insiste en un rato
-        R.worse = performance.now();
-        R.why = "por la conexión de siempre va mejor";
+        R.why = "por aquí llegaba a tirones";
         rtcStop(true);
         R.failAt = performance.now() + 10 * 60000;
-        sendState(true);
         break;
-      case "codec": if (m.h264 === false) h264Fail("el PC no decodifica H.264"); break;
+      case "rtcretry": R.failAt = 0; R.fails = 0; break; // al final no iba mejor
+      case "codec": if (m.h264 === false) { S.cfg.h264 = false; h264Fail("el PC no decodifica H.264"); } break;
       case "photo": takePhoto(); break;
       case "bye": onBye(m.reason); break;
     }
@@ -218,13 +258,15 @@
   function onBye(reason) {
     if (S.bye === "forgotten") return; // ya lo dice el aviso de «olvidado»
     if (reason === "closed") {
+      rtcStop(false);
       notice("💤", "TurboCAM se ha cerrado en el PC", "Si vuelve a abrirse con el mismo enlace, la imagen seguirá sola. Si el enlace cambia, escanea el código nuevo.",
         null, null, "Escanear el código nuevo", openScan);
       return; // se reintenta solo
     }
     S.bye = reason || "bye";
     if (S.transport) S.transport.close();
-    S.connected = false;
+    rtcStop(false);
+    S.connected = S.up = false;
     stopCamera();
     const txt = {
       replaced: ["📱", "Abierto en otra pestaña", "Este móvil se ha conectado desde otra pestaña o ventana."],
@@ -236,25 +278,38 @@
 
   // ---------- configuración que manda el PC ----------
   function applyConfig(c) {
+    if (c.n && c.n <= S.cfgN) return; // la misma, o una de antes que ha llegado tarde por el otro camino
+    S.cfgN = c.n || 0;
     const prev = S.cfg;
     S.cfg = { ...prev, ...c, adjust: { ...DEFAULT_ADJUST, ...(c.adjust || {}) } };
+    // Lo que se está moviendo con el dedo manda: esto es el eco de hace un momento.
+    if (dragKey && performance.now() - dragSeen < 1000) S.cfg.adjust[dragKey] = prev.adjust[dragKey];
+    S.configured = true;
     const a = S.cfg.adjust, pa = prev.adjust;
     if (S.started && (a.facing !== pa.facing || a.lens !== pa.lens)) startCamera();
-    else if (S.track) { applyTrackControls(); checkCapture(); }
+    else if (S.track) { applyTrackControls(); checkCapture(); rtcParams(); }
     syncSheet();
     render();
+    // Después de pintar: en algunos Android, preguntar por los códecs para la página un momento.
+    setTimeout(() => { if (rtcWanted()) rtcStart(); }, 0);
   }
 
   // ---------- cámara ----------
+  const wantedCamera = () => S.cfg.adjust.facing + "|" + S.cfg.adjust.lens;
+
   async function startCamera() {
-    if (S.starting) return;
+    if (S.starting) { S.again = true; return; }
     S.starting = true;
+    S.again = false;
+    // El PC dice qué cámara y a qué tamaño: se le espera un momento, para no abrirla dos veces.
+    for (let i = 0; i < 24 && !S.configured; i++) await new Promise((r) => setTimeout(r, 50));
     const a = S.cfg.adjust;
     stopCamera(true);
     clearTimeout(reopenTimer);
     reopenTimer = 0;
     const [cw, ch] = captureSize();
     S.capKey = cw + "x" + ch;
+    S.opened = wantedCamera();
     const video0 = { width: { ideal: cw }, height: { ideal: ch }, frameRate: { ideal: 30, max: 30 } };
     const tries = [];
     if (a.lens) tries.push({ ...video0, deviceId: { exact: a.lens } });
@@ -273,26 +328,34 @@
       }
     }
     S.starting = false;
+    if (S.bye || S.stopped) { stopCamera(); return; } // mientras se abría se ha pulsado «Dejar de emitir»
     if (err || !S.stream) { cameraError(err); return; }
-    S.track = S.stream.getVideoTracks()[0];
-    S.track.addEventListener("ended", () => { if (!S.stopped && !S.hidden) startCamera(); });
-    S.track.addEventListener("mute", () => sendState(true));
-    S.track.addEventListener("unmute", () => sendState(true));
-    video.srcObject = S.stream;
-    try { await video.play(); } catch { }
+    const track = S.track = S.stream.getVideoTracks()[0];
+    try { track.contentHint = "motion"; } catch { /* no lo admite */ }
+    track.addEventListener("ended", () => { if (S.track === track && !S.stopped && !S.hidden) startCamera(); });
+    track.addEventListener("mute", () => sendState(true));
+    track.addEventListener("unmute", () => sendState(true));
     S.started = true;
     S.startAt = performance.now();
-    S.stopped = false;
+    rtcTrack(); // al PC cuanto antes; lo demás puede esperar
+    stageW = 0;
+    video.srcObject = S.stream;
+    video.play().catch(() => {});
     $("#start-err").hidden = true;
     app.dataset.screen = "live";
     readCaps();
-    await listCameras();
     applyTrackControls();
     keepAwake();
-    startFrames();
+    feed();
     sendState(true);
     render();
+    listCameras().then(() => sendState(true));
+    // Mientras se abría se ha pedido otra cosa (otra cámara, por ejemplo).
+    if (S.again && S.opened !== wantedCamera()) startCamera();
   }
+
+  // Hasta que no llega la primera imagen (o al girar el móvil) no se sabe su tamaño.
+  video.addEventListener("resize", () => { rtcParams(); render(); });
 
   // La cámara se abre a la resolución justa para lo que se manda (más si hay zoom
   // digital): abrirla a 1080p para mandar 360p obliga al móvil a mover el triple de
@@ -300,7 +363,9 @@
   const CAPTURES = [[640, 480], [1280, 720], [1920, 1080]];
   function captureSize() {
     const z = nativeZoom() ? 1 : Math.max(1, S.cfg.adjust.zoom || 1);
-    const [w, h] = sendSize(true);
+    // cw, ch: el tamaño a pleno rendimiento. Aunque ahora nadie mire y se mande poco, la
+    // cámara no se reabre por eso: al volver a mirar habría un corte de un segundo.
+    const w = S.cfg.cw || S.cfg.w, h = S.cfg.ch || S.cfg.h;
     const long = Math.max(w, h) * z, short = Math.min(w, h) * z;
     for (const c of CAPTURES) if (c[0] >= long * 0.95 && c[1] >= short * 0.95) return c;
     return CAPTURES[CAPTURES.length - 1];
@@ -325,6 +390,7 @@
     S.track = null;
     video.srcObject = null;
     S.started = false;
+    feed();
     if (!keepScreen) app.dataset.screen = "start";
   }
 
@@ -406,7 +472,7 @@
     if (cw < 2 || ch < 2) return null;
     const custom = a.brightness !== 1 || a.contrast !== 1 || a.saturation !== 1;
     return {
-      w, h, tx, ty, rot, mirror: !!a.mirror, cx: x0, cy: y0, cw, ch,
+      w, h, s, tx, ty, rot, mirror: !!a.mirror, cx: x0, cy: y0, cw, ch,
       bw: Math.max(1, Math.round(cw * s)), bh: Math.max(1, Math.round(ch * s)),
       ox: ((x0 + x1) / 2 - vw / 2) * s, oy: ((y0 + y1) / 2 - vh / 2) * s,
       filter: S.filterOK && custom ? `brightness(${a.brightness}) contrast(${a.contrast}) saturate(${a.saturation})` : "",
@@ -496,50 +562,51 @@
     return [Math.max(w, 64), Math.max(h, 36)];
   }
 
-  // Fotogramas de la cámara. Con MediaStreamTrackProcessor llegan todos tal cual
-  // salen de la cámara, aunque la pantalla esté en negro o el vídeo no se pinte; si
-  // no existe, se sigue al vídeo de la página (requestVideoFrameCallback) o, en
-  // último caso, un temporizador.
+  // Fotogramas de la cámara, solo para la conexión de siempre: por WebRTC los coge el
+  // navegador y aquí no se lee ninguno. Con MediaStreamTrackProcessor llegan todos tal
+  // cual salen de la cámara, aunque la pantalla esté en negro; si no existe, se sigue
+  // al vídeo de la página (requestVideoFrameCallback) o, en último caso, un temporizador.
   const hasProcessor = typeof MediaStreamTrackProcessor === "function";
-  function startFrames() {
-    if (hasProcessor && S.track) readFrames(S.track);
-    else pump();
+  let feeding = null;
+  function feed() {
+    if (!S.started || !S.track || (R.live && !R.cut) || rtcSoon()) { feeding = null; return; }
+    if (feeding && feeding.track === S.track) return;
+    feeding = { track: S.track, presented: 0 };
+    if (hasProcessor) readFrames(feeding);
+    else pump(feeding);
   }
 
-  async function readFrames(track) {
+  async function readFrames(me) {
     let reader;
     try {
-      reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader();
-    } catch { pump(); return; }
+      reader = new MediaStreamTrackProcessor({ track: me.track, maxBufferSize: 1 }).readable.getReader();
+    } catch { pump(me); return; }
     for (;;) {
       let r;
       try { r = await reader.read(); } catch { break; }
       if (r.done) break;
       const f = r.value;
-      if (S.track !== track) { f.close(); break; }
+      if (feeding !== me) { f.close(); break; }
       S.camFrames++;
       if (!tick(f)) f.close();
     }
-    try { reader.cancel(); } catch { /* ya cerrado */ }
+    try { reader.cancel().catch(() => {}); } catch { /* ya cerrado */ }
   }
 
-  let pumpQueued = false, lastPresented = 0;
-  function pump() {
-    if (pumpQueued || !S.started) return;
-    pumpQueued = true;
-    if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(onVideoFrame);
-    else setTimeout(onVideoFrame, 1000 / 30);
+  function pump(me) {
+    if (feeding !== me) return;
+    if (video.requestVideoFrameCallback) video.requestVideoFrameCallback((_, meta) => onVideoFrame(me, meta));
+    else setTimeout(() => onVideoFrame(me), 1000 / 30);
   }
 
-  function onVideoFrame(_, meta) {
-    pumpQueued = false;
-    if (!S.started) return;
+  function onVideoFrame(me, meta) {
+    if (feeding !== me) return;
     if (meta && meta.presentedFrames) {
-      S.camFrames += Math.max(1, Math.min(4, meta.presentedFrames - lastPresented));
-      lastPresented = meta.presentedFrames;
+      S.camFrames += Math.max(1, Math.min(4, meta.presentedFrames - me.presented));
+      me.presented = meta.presentedFrames;
     } else S.camFrames++;
     tick(null);
-    pump();
+    pump(me);
   }
 
   // En camino a la vez: los que caben en el tiempo de ida y vuelta (más uno), para
@@ -559,9 +626,7 @@
     // Los fotogramas de la cámara no llegan clavados (25 ms, luego 40…): se admite
     // uno hasta medio intervalo antes de su hora, y la hora siguiente cuenta desde la
     // que tocaba, no desde la de llegada. Así no se pierden por el baile.
-    if (now < S.nextAt - interval * 0.5 || !S.connected || S.hidden) return false;
-    if (R.pc) rtcFeed(now, frame);
-    if (R.live) { takeSlot(now); return false; } // ya va todo por WebRTC
+    if (now < S.nextAt - interval * 0.5 || !S.up || S.hidden) return false;
     const backlog = S.transport ? S.transport.backlog() : 0;
     const h264 = useH264();
     if (h264 ? !h264Idle() : !enc.idle()) { S.cpuBusy++; return false; }
@@ -737,7 +802,7 @@
 
   function onChunk(chunk) {
     H.lastOut = performance.now();
-    if (!S.connected || !S.transport) { H.forceKey = true; return; }
+    if (!S.up || !S.transport) { H.forceKey = true; return; }
     const n = (S.seq = (S.seq + 1) >>> 0);
     const b = new Uint8Array(6 + chunk.byteLength);
     b[0] = 3;
@@ -745,6 +810,7 @@
     b[5] = chunk.type === "key" ? 1 : 0;
     chunk.copyTo(b.subarray(6));
     S.avgSize = S.avgSize ? S.avgSize * 0.9 + chunk.byteLength * 0.1 : chunk.byteLength;
+    if (!S.inflight) S.lastAck = performance.now(); // la espera empieza ahora
     S.inflight++;
     S.sentCount++;
     S.sent.set(n, performance.now());
@@ -764,9 +830,10 @@
     S.sentW = w; S.sentH = h;
     const n = (S.seq = (S.seq + 1) >>> 0);
     enc.encode(g, S.q, frame).then((r) => {
-      if (!r || !S.connected || !S.transport) return;
+      if (!r || !S.up || !S.transport) return;
       S.encMs = S.encMs ? S.encMs * 0.85 + r.ms * 0.15 : r.ms;
       S.avgSize = S.avgSize ? S.avgSize * 0.9 + r.blob.size * 0.1 : r.blob.size;
+      if (!S.inflight) S.lastAck = performance.now();
       S.inflight++;
       S.sentCount++;
       S.sent.set(n, performance.now());
@@ -778,71 +845,85 @@
 
   // ---------- WebRTC ----------
   //
-  // Si se puede, el vídeo va directo al PC por UDP, como en una videollamada: sin
-  // pasar por Cloudflare, con menos retraso, y el navegador ajusta solo la tasa de
-  // bits y reenvía lo que se pierda. La negociación va por la conexión de siempre, y
-  // mientras tanto (o si no sale) el vídeo sigue por ella.
+  // Lo normal: la pista de la cámara va tal cual a WebRTC, directa al PC por UDP. El
+  // navegador la comprime con el chip de vídeo, ajusta la tasa a lo que da la red y
+  // reenvía lo que se pierde, todo fuera de esta página: aquí no se toca ni un
+  // fotograma, así que aunque la página vaya cargada el vídeo no se entera. Se negocia
+  // nada más entrar, antes de abrir la cámara, y así la imagen sale al momento. Los
+  // avisos del PC van por un canal de datos de la misma conexión: si se cae el túnel o
+  // el WebSocket, el vídeo sigue.
   const R = {
-    ok: typeof RTCPeerConnection === "function" && typeof VideoFrame === "function" &&
-      (typeof MediaStreamTrackGenerator === "function" || "captureStream" in HTMLCanvasElement.prototype),
-    pc: null, gen: null, writer: null, cv: null, cvTrack: null, sender: null,
-    why: "", // por qué no va (para la hoja y el PC)
-    live: false, startAt: 0, failAt: 0, fails: 0, key: "", kbps: 0, hw: false, fps: 0, rtt: 0, impl: "", bytes: 0, bytesAt: 0,
+    ok: typeof RTCPeerConnection === "function",
+    pc: null, sender: null, dc: null, key: "",
+    why: "",      // por qué no va (para la hoja y el PC)
+    live: false,  // el PC ya enseña lo que llega por aquí
+    cut: false,   // se ha cortado y el navegador está intentando recuperarla
+    shaky: false, // el PC dice que no le llega nada
+    badAt: 0,     // desde cuándo va mal (0: va bien)
+    startAt: 0, upAt: 0, liveAt: 0, failAt: 0, fails: 0, noCodec: 0,
+    kbps: 0, hw: false, fps: 0, camFps: 0, rtt: 0, impl: "", codec: "", limit: "", pair: "", bytes: 0, bytesAt: 0,
+    local: {}, remote: 0, remoteBad: 0, badWhy: "", k: 0,
   };
+  const RETRY = [1000, 3000, 8000, 20000, 60000];
 
-  // ?nortc en el enlace: sin WebRTC (para comparar).
+  // ?nortc en el enlace: sin WebRTC (para comparar). ?vp8: sin H.264 por WebRTC.
   if (new URLSearchParams(location.search).has("nortc")) R.ok = false;
+  const onlyVP8 = new URLSearchParams(location.search).has("vp8");
 
   function rtcWanted() {
-    const now = performance.now();
-    return R.ok && S.cfg.rtc === true && S.cfg.h264 === true && S.connected && S.started && !S.hidden &&
-      !R.pc && now >= R.failAt && now - S.connAt > 8000 && now - S.startAt > 8000;
+    return R.ok && !R.pc && S.up && !S.bye && !S.hidden && S.cfg.rtc === true && performance.now() >= R.failAt;
+  }
+
+  // rtcTalks: el canal de datos está abierto y la conexión, viva.
+  function rtcTalks() { return !!(R.pc && R.dc && R.dc.readyState === "open" && R.pc.connectionState === "connected"); }
+
+  // Al empezar se espera un momento a WebRTC antes de mandar nada por la conexión de
+  // siempre: suele tardar menos de un segundo y así no se empieza dos veces.
+  function rtcSoon() {
+    if (!S.configured) return true;
+    if (!R.ok || S.cfg.rtc !== true || R.fails || R.shaky || R.cut) return false;
+    const wait = performance.now() - Math.max(S.startAt, S.connAt);
+    return wait < (R.pc && R.pc.connectionState === "connected" ? 3000 : 2500);
   }
 
   // Si algo falla al preparar WebRTC, se dice por qué (en la hoja y en el PC) y se
   // vuelve a probar más tarde; el vídeo sigue por la conexión de siempre.
   async function rtcStart() {
-    try { await rtcStart2(); } catch (e) {
+    let pc = null;
+    try { await rtcStart2((x) => { pc = x; }); } catch (e) {
+      if (pc && R.pc !== pc) return; // se ha cerrado a medias: no es culpa de la de ahora
       R.why = "no arranca: " + String(e && e.message || e).slice(0, 80);
-      rtcStop(true);
-      R.fails++;
-      R.failAt = performance.now() + Math.min(120000, 5000 * 2 ** Math.min(R.fails, 5));
-      sendState(true);
+      if (R.pc) rtcStop(true);
+      else R.failAt = performance.now() + RETRY[RETRY.length - 1];
     }
   }
 
-  async function rtcStart2() {
+  async function rtcStart2(opened) {
     const caps = RTCRtpSender.getCapabilities ? RTCRtpSender.getCapabilities("video") : null;
-    const h264 = caps ? caps.codecs.filter((c) => /h264/i.test(c.mimeType)) : [];
-    if (caps && !h264.length) { R.ok = false; R.why = "este navegador no manda H.264 por WebRTC"; sendState(true); return; }
-    let track = null;
-    if (typeof MediaStreamTrackGenerator === "function" && !R.noGen) {
-      try {
-        R.gen = new MediaStreamTrackGenerator({ kind: "video" });
-        R.writer = R.gen.writable.getWriter();
-        track = R.gen;
-      } catch { R.noGen = true; R.gen = R.writer = null; } // este Chrome no lo deja: con un lienzo
+    const some = (re) => caps ? caps.codecs.filter((c) => re.test(c.mimeType)) : [];
+    const h264 = S.cfg.h264 === true && !onlyVP8 ? some(/h264/i) : [], vp8 = S.cfg.vp8 === true ? some(/vp8/i) : [];
+    // En Android, el navegador tarda un poco en saber si hay chip de H.264: se vuelve a mirar.
+    if (caps && !h264.length && S.cfg.h264 === true && !onlyVP8 && R.noCodec < 3) {
+      R.noCodec++;
+      R.failAt = performance.now() + 300;
+      setTimeout(() => { if (rtcWanted()) rtcStart(); }, 320);
+      return;
     }
-    if (!track) {
-      R.cv = document.createElement("canvas");
-      R.cv.width = 1280; R.cv.height = 720;
-      R.cvTrack = R.cv.captureStream(0).getVideoTracks()[0];
-      track = R.cvTrack;
-    }
-    try { track.contentHint = "motion"; } catch { }
+    if (caps && !h264.length && !vp8.length) { R.why = "este navegador no manda H.264 por WebRTC"; R.failAt = performance.now() + 60000; sendState(true); return; }
+
     const pc = R.pc = new RTCPeerConnection({ iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }], bundlePolicy: "max-bundle" });
-    R.live = false;
-    R.startAt = performance.now();
-    R.key = "";
-    const tr = pc.addTransceiver(track, { direction: "sendonly" });
+    opened(pc);
+    Object.assign(R, { live: false, cut: false, shaky: false, badAt: 0, startAt: performance.now(), upAt: 0, key: "", local: {}, remote: 0, remoteBad: 0, badWhy: "", pair: "", bytes: 0, bytesAt: 0 });
+    const dc = R.dc = pc.createDataChannel("avisos");
+    dc.onopen = () => { if (R.dc === dc) { S.connected = true; sendState(true); render(); } };
+    dc.onmessage = (e) => { if (typeof e.data === "string") onMessage(e.data); };
+    const tr = pc.addTransceiver(S.track || "video", { direction: "sendonly" });
+    R.sender = tr.sender;
     if (tr.setCodecPreferences && caps) {
       // Primero el perfil que mejor llevan los codificadores por hardware.
       const rank = (c) => (/42e01f/.test(c.sdpFmtpLine || "") ? 0 : /42001f/.test(c.sdpFmtpLine || "") ? 1 : 2) + (/packetization-mode=1/.test(c.sdpFmtpLine || "") ? 0 : 5);
-      const rtx = caps.codecs.filter((c) => /rtx/i.test(c.mimeType));
-      try { tr.setCodecPreferences(h264.sort((a, b) => rank(a) - rank(b)).concat(rtx)); } catch { }
+      try { tr.setCodecPreferences(h264.sort((a, b) => rank(a) - rank(b)).concat(vp8, some(/rtx/i))); } catch { /* las suyas */ }
     }
-    R.sender = tr.sender;
-    R.remote = R.remoteBad = 0; R.badWhy = ""; R.local = {};
     pc.onicecandidate = (e) => {
       if (!e.candidate || R.pc !== pc) return;
       const ty = e.candidate.type || (/ typ (\w+)/.exec(e.candidate.candidate) || [])[1] || "?";
@@ -850,125 +931,143 @@
       send({ t: "ice", c: e.candidate.toJSON() });
     };
     pc.onconnectionstatechange = () => {
+      if (R.pc !== pc) return;
       const st = pc.connectionState;
-      if (st === "failed" || st === "closed") { if (R.pc === pc) rtcStop(true); }
-      else if (st === "disconnected") setTimeout(() => { if (R.pc === pc && pc.connectionState === "disconnected") rtcStop(true); }, 3000);
+      if (st === "failed" || st === "closed") { R.why = R.why || (R.upAt ? "se ha cortado" : "la red no deja conexión directa"); rtcStop(true); return; }
+      if (st === "connected" && !R.upAt) R.upAt = performance.now();
+      // Un corte corto se arregla solo. Mientras, el vídeo va por la conexión de siempre.
+      const cut = st === "disconnected";
+      if (cut && !R.cut) { R.badAt = R.badAt || performance.now(); H.forceKey = true; }
+      if (!cut && R.cut && !R.shaky) R.badAt = 0;
+      R.cut = cut;
+      feed();
+      render();
     };
-    try {
-      await pc.setLocalDescription(await pc.createOffer());
-      if (R.pc === pc) send({ t: "rtc", sdp: pc.localDescription.sdp });
-    } catch (e) { R.why = "no se pudo preparar: " + (e && e.message || e); rtcStop(true); }
+    await pc.setLocalDescription(await pc.createOffer());
+    if (R.pc === pc) send({ t: "rtc", sdp: pc.localDescription.sdp });
   }
 
   async function rtcAnswer(sdp) {
     const pc = R.pc;
     if (!pc || !sdp) return;
-    try { await pc.setRemoteDescription({ type: "answer", sdp }); rtcParams(); } catch { rtcStop(true); }
+    try {
+      await pc.setRemoteDescription({ type: "answer", sdp });
+      if (R.pc === pc) rtcTrack();
+    } catch (e) { if (R.pc !== pc) return; R.why = "respuesta no válida: " + String(e && e.message || e).slice(0, 60); rtcStop(true); }
   }
 
-  // Tope de tasa de bits y de fotogramas, y que ante poca red baje la resolución antes
-  // que los fotogramas por segundo (para una cámara se nota más el tirón).
+  // rtcTrack pone la cámara de ahora en la conexión (sin volver a negociar nada).
+  function rtcTrack() {
+    if (!R.sender) return;
+    R.key = "";
+    const pc = R.pc;
+    if (R.sender.track !== S.track) R.sender.replaceTrack(S.track).catch((e) => { if (R.pc !== pc) return; R.why = "no coge la cámara: " + String(e && e.message || e).slice(0, 60); rtcStop(true); });
+    rtcParams();
+  }
+
+  // Tamaño, fotogramas y tope de tasa de bits. Se manda la imagen entera de la cámara,
+  // reducida solo hasta donde la parte que se ve siga teniendo el tamaño que pide el PC.
+  // En reposo (un fotograma por segundo) la tasa es tan baja que el navegador encoge la
+  // imagen por su cuenta, y al volver tarda unos 20 segundos en devolverla a su tamaño. Al
+  // cambiar el tipo de contenido de la pista se rehace el codificador y empieza limpio; va
+  // un poco después de subir la tasa, que si no vuelve a encogerla.
+  function rtcHint(rest) {
+    clearTimeout(R.hintT);
+    const set = (h) => { const t = S.track; try { if (t && t.contentHint !== h) t.contentHint = h; } catch { /* no lo admite */ } };
+    if (rest) set("detail"); else R.hintT = setTimeout(() => set("motion"), 120);
+  }
+
   function rtcParams() {
-    if (!R.sender || !R.pc) return;
-    const [w, h] = sendSize(), fps = Math.max(1, S.cfg.fps || 1);
-    const key = w + "x" + h + "@" + fps;
+    if (!R.sender || !R.pc || !R.pc.remoteDescription) return;
+    const { w, h } = S.cfg, fps = Math.max(1, S.cfg.fps || 1), vw = video.videoWidth, vh = video.videoHeight;
+    const g = vw ? geometry(w, h, vw, vh, true) : null;
+    let down = g ? Math.min(1 / g.s, Math.min(vw, vh) / 180) : 1;
+    if (down < 1.2) down = 1; // por tan poco no compensa escalar
+    const sw = (vw || w) / down, sh = (vh || h) / down, max = Math.min(8e6, Math.max(150e3, brFor(sw, sh, fps, 0.15)));
+    const key = down.toFixed(3) + "@" + fps + "/" + max;
     if (key === R.key) return;
     R.key = key;
     try {
       const prm = R.sender.getParameters();
-      if (!prm.encodings || !prm.encodings.length) prm.encodings = [{}];
-      prm.encodings[0].maxBitrate = brFor(w, h, fps, 0.15);
-      prm.encodings[0].maxFramerate = fps;
+      if (!prm.encodings || !prm.encodings.length) return;
+      Object.assign(prm.encodings[0], { maxBitrate: max, maxFramerate: fps, scaleResolutionDownBy: down });
+      // Ante poca red, antes menos resolución que tirones.
       prm.degradationPreference = "maintain-framerate";
-      R.sender.setParameters(prm).catch(() => {});
-    } catch { }
+      R.sender.setParameters(prm).then(() => rtcHint(fps < 5), () => { R.key = ""; }); // si no, se vuelve a probar en un segundo
+    } catch { R.key = ""; }
   }
 
-  function rtcFeed(now, frame) {
-    const [w, h] = sendSize();
-    if (R.writer) {
-      if (R.writer.desiredSize !== null && R.writer.desiredSize < 0) return; // aún con el anterior
-      let vf;
-      try { vf = makeFrame(now, frame, w, h); } catch { return; }
-      if (vf) R.writer.write(vf).catch(() => {}); // el generador se queda con él y lo cierra
-    } else if (R.cv) {
-      const vw = video.videoWidth, vh = video.videoHeight;
-      const g = geometry(w, h, vw, vh, true);
-      if (!g) return;
-      if (R.cv.width !== w || R.cv.height !== h) { R.cv.width = w; R.cv.height = h; }
-      paintFrame(R.cv.getContext("2d", { alpha: false }), video, g, false);
-      if (R.cvTrack.requestFrame) R.cvTrack.requestFrame();
-    }
-    if (!R.live) return;
-    S.sentW = w; S.sentH = h;
-  }
-
-  // fail: no ha salido o se ha caído; se vuelve a probar más tarde (cada vez más tarde).
-  // rtcState: cómo va WebRTC, en pocas palabras.
-  // rtcDetail: para el diagnóstico (lo apunta el PC con TURBOCAM_DUMP).
+  // rtcDetail: para el diagnóstico (lo apunta el PC).
   function rtcDetail() {
     if (!R.pc) return "";
-    const loc = Object.entries(R.local || {}).map(([k, v]) => k + ":" + v).join(",");
-    return `ice ${R.pc.iceConnectionState} reunir ${R.pc.iceGatheringState} míos ${loc || "0"} suyos ${R.remote}` +
-      (R.remoteBad ? ` rechazados ${R.remoteBad} (${R.badWhy})` : "");
+    const loc = Object.entries(R.local).map(([k, v]) => k + ":" + v).join(",");
+    return `${R.pc.connectionState} ice ${R.pc.iceConnectionState} reunir ${R.pc.iceGatheringState} míos ${loc || "0"} suyos ${R.remote}` +
+      (R.remoteBad ? ` rechazados ${R.remoteBad} (${R.badWhy})` : "") + (R.pair ? ` · ${R.pair}` : "") +
+      (R.codec ? ` · ${R.codec} ${R.impl} ${R.hw ? "hw" : "sw"} límite ${R.limit}` : "");
   }
 
+  // rtcState: cómo va WebRTC, en pocas palabras.
   function rtcState() {
-    if (R.live) return "directa";
+    if (R.live && !R.cut) return "directa";
     if (!R.ok) return R.why || "este navegador no tiene WebRTC";
     if (S.cfg.rtc !== true) return "el PC no lo ofrece";
-    if (S.cfg.h264 !== true) return "el PC no decodifica H.264";
-    if (R.pc) return "conectando…";
+    if (R.cut || R.shaky) return "recuperando la conexión…";
+    if (R.pc) return R.upAt ? "conectado, sin vídeo todavía" : "conectando…";
     const left = Math.round((R.failAt - performance.now()) / 1000);
-    if (R.why) return R.why + (left > 0 && left < 1e6 ? ` · otra vez en ${left} s` : "");
+    if (R.why) return R.why + (left > 0 ? ` · otra vez en ${left} s` : "");
     return "esperando";
   }
 
+  // fail: no ha salido o se ha caído; se vuelve a probar más tarde (cada vez más tarde).
   function rtcStop(fail) {
-    const pc = R.pc;
-    if (!pc && !R.gen && !R.cvTrack) return;
+    const pc = R.pc, dc = R.dc;
+    if (!pc) return;
     const wasLive = R.live;
-    R.pc = null;
-    R.live = false;
-    try { pc && pc.close(); } catch { }
-    try { R.writer && R.writer.close().catch(() => {}); } catch { }
-    try { R.gen && R.gen.stop(); } catch { }
-    try { R.cvTrack && R.cvTrack.stop(); } catch { }
-    R.gen = R.writer = R.cv = R.cvTrack = R.sender = null;
-    R.bytes = R.bytesAt = 0;
     if (fail) {
+      R.failAt = performance.now() + RETRY[Math.min(R.fails, RETRY.length - 1)];
       R.fails++;
-      R.failAt = performance.now() + Math.min(120000, 5000 * 2 ** Math.min(R.fails, 5));
-      if (S.connected) send({ t: "rtcstop" });
     }
+    R.pc = R.dc = R.sender = null;
+    R.live = R.cut = R.shaky = false;
+    R.badAt = 0;
+    try { if (dc) { dc.onopen = dc.onmessage = null; dc.close(); } } catch { /* ya cerrado */ }
+    try { pc.close(); } catch { /* ya cerrada */ }
+    const was = S.connected;
+    S.connected = S.up;
+    if (fail) send({ t: "rtcstop" });
+    if (was && !S.connected && !S.bye) watchLost();
     H.forceKey = true; // el vídeo vuelve por la conexión de siempre: el PC necesita un clave
-    if (wasLive) { sendState(true); render(); }
+    feed();
+    if (wasLive || fail || was !== S.connected) { sendState(true); render(); }
   }
 
-  // Números del codificador de WebRTC (para la hoja y el PC).
+  // Números de WebRTC (para la hoja y el PC).
   async function rtcStats() {
-    if (!R.sender || !R.live) return;
-    try {
-      (await R.sender.getStats()).forEach((r) => {
-        if (r.type === "outbound-rtp" && r.kind === "video") {
-          if (R.bytesAt && r.timestamp > R.bytesAt) S.kbps = Math.round((r.bytesSent - R.bytes) * 8 / (r.timestamp - R.bytesAt));
-          R.bytes = r.bytesSent; R.bytesAt = r.timestamp;
-          R.fps = Math.round(r.framesPerSecond || 0);
-          R.kbps = Math.round((r.targetBitrate || 0) / 1000);
-          R.impl = r.encoderImplementation || "";
-          R.hw = r.powerEfficientEncoder === true || /mediacodec|hardware|external/i.test(R.impl) && !/openh264|libvpx|software/i.test(R.impl);
-          // En el móvil, comprimir por software calienta y acaba bajando el ritmo: si
-          // WebRTC no tiene el codificador por hardware y WebCodecs sí, mejor sin WebRTC.
-          if (r.powerEfficientEncoder === false && H.hw && /Android|iPhone|iPad/.test(navigator.userAgent)) {
-            R.why = "WebRTC comprime por software en este móvil";
-            rtcStop(true);
-            R.failAt = Infinity;
-          }
-          if (r.frameWidth) { S.sentW = r.frameWidth; S.sentH = r.frameHeight; }
-        }
-        if (r.type === "remote-inbound-rtp" && r.kind === "video" && r.roundTripTime) R.rtt = Math.round(r.roundTripTime * 1000);
-      });
-    } catch { }
+    const pc = R.pc, sender = R.sender;
+    if (!sender || pc.connectionState !== "connected") return;
+    let st;
+    try { st = await pc.getStats(); } catch { return; }
+    if (R.pc !== pc) return;
+    st.forEach((r) => {
+      if (r.type === "outbound-rtp" && r.kind === "video") {
+        if (R.bytesAt && r.timestamp > R.bytesAt) S.rtcKbps = Math.round((r.bytesSent - R.bytes) * 8 / (r.timestamp - R.bytesAt));
+        R.bytes = r.bytesSent; R.bytesAt = r.timestamp;
+        R.fps = Math.round(r.framesPerSecond || 0);
+        R.kbps = Math.round((r.targetBitrate || 0) / 1000);
+        R.impl = r.encoderImplementation || "";
+        R.limit = r.qualityLimitationReason || "none";
+        R.hw = r.powerEfficientEncoder === true || /mediacodec|hardware|external|videotoolbox/i.test(R.impl);
+        const c = r.codecId && st.get(r.codecId);
+        if (c) R.codec = c.mimeType.replace(/^video\//i, "");
+        if (R.live && r.frameWidth) { S.sentW = r.frameWidth; S.sentH = r.frameHeight; }
+      }
+      if (r.type === "media-source" && r.kind === "video") R.camFps = Math.round(r.framesPerSecond || 0);
+      if (r.type === "remote-inbound-rtp" && r.kind === "video" && r.roundTripTime) R.rtt = Math.round(r.roundTripTime * 1000);
+      if (r.type === "transport" && r.selectedCandidatePairId) {
+        const p = st.get(r.selectedCandidatePairId), l = p && st.get(p.localCandidateId), m = p && st.get(p.remoteCandidateId);
+        if (l && m) R.pair = `${l.candidateType}→${m.candidateType} ${l.protocol || ""}${l.networkType ? " " + l.networkType : ""}`;
+      }
+    });
   }
 
   function onAck(m) {
@@ -995,25 +1094,38 @@
   //    menos resolución (bajar la calidad apenas ahorra trabajo al móvil);
   //  - sobra de todo → poco a poco, más calidad y más resolución.
   setInterval(() => {
-    S.fpsNow = S.frames; S.frames = 0;
-    S.camFps = S.started ? S.camFrames : 0; S.camFrames = 0;
+    const now = performance.now();
+    S.fpsNow = R.live ? R.fps : S.frames; S.frames = 0;
+    S.camFps = !S.started ? 0 : R.live ? R.camFps : S.camFrames; S.camFrames = 0;
+    S.kbps = R.live ? S.rtcKbps || 0 : Math.round(S.bytes * 8 / 1000); S.bytes = 0;
+    // La cámara daba imagen y ha dejado de darla sin avisar: se abre de nuevo.
+    if (S.camFps > 0) { S.camSeen = S.track; S.camDead = 0; }
+    else if (S.started && !S.starting && !S.hidden && S.cfg.fps > 4 && (R.live || feeding) && S.camSeen === S.track && now - S.shownAt > 4000) {
+      if (++S.camDead >= 5) { S.camDead = 0; S.camSeen = null; startCamera(); } // solo una vez por cámara abierta
+    }
     checkCapture(); // por si el cambio de tamaño llegó mientras se abría la cámara
     if (rtcWanted()) rtcStart();
-    else if (R.pc && !R.live && performance.now() - R.startAt > 12000) { // no conecta
+    else if (R.pc && S.cfg.rtc !== true) rtcStop(false);
+    else if (R.pc && !R.upAt && now - R.startAt > 12000) { // no conecta
       send({ t: "state", rtcDbg: "al rendirse: " + rtcDetail() });
-      const st = R.pc.iceConnectionState;
-      R.why = st === "checking" || st === "new" ? "la red no deja conexión directa" : "no conecta (" + st + ")";
+      R.why = "la red no deja conexión directa";
+      rtcStop(true);
+    } else if (R.badAt && !S.hidden && now - R.badAt > 5000) { // se ha cortado y no vuelve: otra nueva
+      R.why = "se ha cortado";
+      rtcStop(true);
+    } else if (R.pc && R.upAt && !R.live && !R.badAt && S.started && !S.hidden && S.cfg.fps > 4 && now - Math.max(R.upAt, S.startAt, S.shownAt) > 8000) {
+      send({ t: "state", rtcDbg: "sin vídeo: " + rtcDetail() });
+      R.why = "conecta, pero no llega el vídeo";
       rtcStop(true);
     }
-    else if (R.pc && (!S.started || S.cfg.rtc !== true)) rtcStop(false);
+    if (R.live && now - R.liveAt > 30000) R.fails = 0; // va bien: si se cae, se reintenta enseguida
     if (R.pc) { rtcParams(); rtcStats(); }
-    if (R.live) { S.fpsNow = R.fps; }
-    S.kbps = Math.round(S.bytes * 8 / 1000); S.bytes = 0;
+    if (R.live && now - R.liveAt < 5000) sendState(false); // los primeros números, sin esperar
+    feed();
     const target = Math.max(1, S.cfg.fps), interval = 1000 / target;
     const sent = S.sentCount, net = S.netBusy, cpu = S.cpuBusy;
     S.sentCount = 0; S.netBusy = 0; S.cpuBusy = 0;
-    if (!S.connected || !S.started || target <= 4 || S.hidden) { render(); return; }
-    if (R.live) { render(); return; } // por WebRTC lo ajusta el propio navegador
+    if (!feeding || !S.up || target <= 4 || S.hidden) { render(); return; } // por WebRTC lo ajusta el propio navegador
     const short = sent < target * 0.85;
     if (useH264() && H.cfg) {
       // Tasa de bits: baja deprisa si la red no da abasto o si crece la cola por el
@@ -1027,31 +1139,50 @@
     else if (!short && net === 0 && S.rtt < interval * 3) S.q = Math.min(0.82, S.q + 0.02);
     if (!S.cfg.adjust.res) {
       if (short && cpu > target * 0.2) {
-        S.up = 0;
-        if (++S.down >= 2 && S.scaleStep < SCALES.length - 1) { S.scaleStep++; S.down = 0; }
+        S.better = 0;
+        if (++S.worse >= 2 && S.scaleStep < SCALES.length - 1) { S.scaleStep++; S.worse = 0; }
       } else if (cpu === 0 && (useH264() || S.encMs < interval * enc.count * 0.35)) {
-        S.down = 0;
-        if (++S.up >= 5 && S.scaleStep > 0) { S.scaleStep--; S.up = 0; }
-      } else { S.down = 0; S.up = 0; }
+        S.worse = 0;
+        if (++S.better >= 5 && S.scaleStep > 0) { S.scaleStep--; S.better = 0; }
+      } else { S.worse = 0; S.better = 0; }
     }
     render();
   }, 1000);
 
-  // Señal de vida y estado cada 4 s (también mide la latencia).
+  // Señal de vida y estado cada 4 s (también mide la latencia). La señal va siempre por la
+  // conexión de siempre, para saber si sigue viva aunque el vídeo vaya por WebRTC.
   setInterval(() => {
-    if (!S.connected) return;
-    send({ t: "ping", ts: performance.now() });
-    sendState(false);
+    if (S.up && S.transport) S.transport.send({ t: "ping", ts: performance.now() });
+    if (S.connected) sendState(false);
   }, 4000);
 
   // Una conexión puede quedarse muerta sin cerrarse (el túnel se atasca, el móvil
   // cambia de wifi a datos…): si no llega nada del PC en un rato, se rehace.
   setInterval(() => {
-    if (!S.connected || S.bye) return;
+    if (!S.up || S.bye) return;
     const now = performance.now();
-    const stuck = (S.inflight > 0 && now - S.lastAck > 5000) || now - S.lastPong > 11000;
-    if (stuck) { S.connected = false; S.inflight = 0; connect(); render(); }
+    if ((S.inflight > 0 && now - S.lastAck > 5000) || now - S.lastPong > 11000) {
+      S.inflight = 0;
+      connect();
+      S.connected = rtcTalks();
+      render();
+    }
   }, 1000);
+
+  // Al cambiar de red (de wifi a datos) no se espera a que caduque nada: si el PC no
+  // contesta en 3 s, se vuelve a conectar, y WebRTC se prueba de nuevo.
+  function netChanged() {
+    if (S.bye) return;
+    R.failAt = 0;
+    if (!S.up) { retryDelay = 1000; connect(); return; }
+    S.lastPong = Math.min(S.lastPong, performance.now() - 8000);
+    S.transport.send({ t: "ping", ts: performance.now() });
+  }
+  window.addEventListener("online", netChanged);
+  if (navigator.connection && navigator.connection.addEventListener) {
+    let kind = navigator.connection.type;
+    navigator.connection.addEventListener("change", () => { if (navigator.connection.type !== kind) { kind = navigator.connection.type; netChanged(); } });
+  }
 
   let battery = null;
   if (navigator.getBattery) navigator.getBattery().then((b) => {
@@ -1071,8 +1202,9 @@
       rtt: Math.round(S.rtt),
       caps: { ...S.caps, cameras: S.cameras, filters: S.filterOK, model },
       camW: video.videoWidth, camH: video.videoHeight,
-      rtc: rtcState(), rtcDbg: rtcDetail(), codec: R.live || useH264() ? "h264" : "jpeg",
-      enc: H.cfg ? `${H.cfg.codec} ${H.cfg.width}x${H.cfg.height} ${H.hw ? "hw" : "sw"} ${H.path} · ${H.info}` : H.info, hw: R.live ? R.hw : useH264() && H.hw,
+      dz: !nativeZoom(), // el zoom es digital: lo pone el PC
+      rtc: rtcState(), rtcDbg: rtcDetail(), codec: R.live ? R.codec.toLowerCase() || "h264" : useH264() ? "h264" : "jpeg",
+      enc: R.live ? `${R.codec} ${R.impl} ${R.hw ? "hw" : "sw"}` : H.cfg ? `${H.cfg.codec} ${H.cfg.width}x${H.cfg.height} ${H.hw ? "hw" : "sw"} ${H.path} · ${H.info}` : H.info, hw: R.live ? R.hw : useH264() && H.hw,
       kbps: R.live ? R.kbps : useH264() ? Math.round(H.cfgBr / 1000) : 0,
     };
     if (R.live && R.rtt) st.rtt = R.rtt;
@@ -1100,7 +1232,8 @@
     cx.imageSmoothingQuality = "high";
     paintFrame(cx, video, g, false);
     c.toBlob((blob) => {
-      if (blob && S.transport) S.transport.sendBlob(new Blob([header(2, 0), blob]));
+      if (!blob || !S.up) { toast("No se ha podido mandar la foto"); return; }
+      S.transport.sendBlob(new Blob([header(2, 0), blob]));
       flash();
     }, "image/jpeg", 0.93);
   }
@@ -1131,14 +1264,28 @@
     }
     // Al volver: la cámara puede haberse parado (Android la corta en segundo plano).
     if (S.started && (!S.track || S.track.readyState !== "live")) startCamera();
-    else if (S.started) { video.play().catch(() => {}); if (!hasProcessor) pump(); }
+    else if (S.started) {
+      if (IOS) { // el iPhone deja la vista previa en negro aunque la cámara siga
+        video.srcObject = null;
+        setTimeout(() => { if (S.stream) { video.srcObject = S.stream; video.play().catch(() => {}); } }, 100);
+      } else video.play().catch(() => {});
+      feeding = null;
+      feed();
+      // Y a veces la cámara no vuelve sola: se abre otra vez.
+      const track = S.track;
+      setTimeout(() => { if (S.track === track && track && track.muted && !S.hidden && !S.bye) startCamera(); }, 1500);
+    }
     keepAwake();
-    if (!S.connected && !S.bye) connect();
+    S.shownAt = performance.now();
+    if (R.pc && R.upAt && R.pc.connectionState !== "connected") rtcStop(false); // se cayó mientras no se veía
+    R.failAt = 0;
+    if (!S.up && !S.bye) connect();
+    else if (rtcWanted()) rtcStart();
     sendState(true);
     render();
   });
 
-  window.addEventListener("pageshow", (e) => { if (e.persisted && !S.connected) connect(); });
+  window.addEventListener("pageshow", (e) => { if (e.persisted && !S.up) connect(); });
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener)
     navigator.mediaDevices.addEventListener("devicechange", () => listCameras().then(() => sendState(true)));
 
@@ -1179,6 +1326,8 @@
 
   // ---------- controles ----------
   function adjust(patch) {
+    clearTimeout(dragTimer);
+    dragTimer = 0;
     S.cfg.adjust = { ...S.cfg.adjust, ...patch };
     send({ t: "adjust", adjust: S.cfg.adjust });
     if ("facing" in patch || "lens" in patch) startCamera();
@@ -1187,8 +1336,16 @@
     render();
   }
 
+  // Mientras se arrastra un control: el PC lo va viendo (unas 10 veces por segundo).
+  let dragAt = 0, dragTimer = 0, dragKey = "", dragSeen = 0;
+  function adjustSoon() {
+    if (dragTimer) return;
+    dragTimer = setTimeout(() => { dragTimer = 0; dragAt = performance.now(); send({ t: "adjust", adjust: S.cfg.adjust, drag: true }); },
+      Math.max(0, 100 - (performance.now() - dragAt)));
+  }
+
   $("#go").addEventListener("click", () => {
-    S.bye = "";
+    S.bye = ""; S.stopped = false;
     fullscreen(true);
     startCamera();
   });
@@ -1226,15 +1383,16 @@
   const zr = $("#zoom-range");
   zr.addEventListener("input", () => {
     wake();
-    S.cfg.adjust.zoom = Number(zr.value);
+    S.cfg.adjust.zoom = Number(zr.value); dragKey = "zoom"; dragSeen = performance.now();
     applyTrackControls();
+    if (!nativeZoom()) adjustSoon();
     render();
   });
   zr.addEventListener("change", () => adjust({ zoom: Number(zr.value) }));
 
   for (const k of ["brightness", "contrast", "saturation"]) {
     const el = $("#a-" + k);
-    el.addEventListener("input", () => { S.cfg.adjust[k] = Number(el.value); syncSheet(); render(); });
+    el.addEventListener("input", () => { S.cfg.adjust[k] = Number(el.value); dragKey = k; dragSeen = performance.now(); adjustSoon(); render(); });
     el.addEventListener("change", () => adjust({ [k]: Number(el.value) }));
   }
   $("#a-mirror").addEventListener("click", () => adjust({ mirror: !S.cfg.adjust.mirror }));
@@ -1264,39 +1422,42 @@
   const pct = (v) => Math.round(v * 100) + "%";
 
   function syncSheet() {
+    if ($("#sheet").hidden) return;
     const a = S.cfg.adjust;
     for (const k of ["brightness", "contrast", "saturation"]) {
       const el = $("#a-" + k);
-      if (document.activeElement !== el) el.value = a[k];
-      $("#v-" + k).textContent = pct(a[k]);
+      if (document.activeElement !== el) put(el, "value", String(a[k]));
+      put($("#v-" + k), "textContent", pct(a[k]));
     }
-    $("#filter-note").hidden = S.filterOK;
+    put($("#filter-note"), "hidden", S.filterOK);
     $("#a-mirror").classList.toggle("on", !!a.mirror);
     $("#a-mirror").setAttribute("aria-checked", String(!!a.mirror));
     for (const b of $("#a-rotate").children) b.classList.toggle("on", Number(b.dataset.v) === a.rotate);
     for (const b of $("#a-fit").children) b.classList.toggle("on", b.dataset.v === a.fit);
     const sel = $("#a-lens");
-    $("#lens-row").hidden = S.cameras.length < 2;
+    put($("#lens-row"), "hidden", S.cameras.length < 2);
     const opts = [`<option value="">Automática (${a.facing === "user" ? "delantera" : "trasera"})</option>`]
       .concat(S.cameras.map((c) => `<option value="${esc(c.id)}">${esc(c.label)}</option>`)).join("");
     if (sel.dataset.k !== opts) { sel.innerHTML = opts; sel.dataset.k = opts; }
-    sel.value = a.lens || "";
-    $("#a-res").value = String(a.res || 0);
-    $("#a-fps").value = String(a.fps || 0);
+    put(sel, "value", a.lens || "");
+    put($("#a-res"), "value", String(a.res || 0));
+    put($("#a-fps"), "value", String(a.fps || 0));
     const vw = video.videoWidth, vh = video.videoHeight;
-    $("#info").innerHTML = [
+    const rows = [
       ["Conectado a", S.cfg.pc || "—"],
       ["Conexión", !S.connected ? "sin conexión" : R.live ? "WebRTC · directa al PC"
-        : (S.transport.kind === "ws" ? "WebSocket" : "HTTP") + (location.hostname.endsWith("trycloudflare.com") ? " · Cloudflare" : " · directa") + (R.pc ? " (probando WebRTC…)" : "")],
+        : !S.up ? "WebRTC" : (S.transport.kind === "ws" ? "WebSocket" : "HTTP") + (location.hostname.endsWith("trycloudflare.com") ? " · Cloudflare" : " · directa") + (R.pc ? " (probando WebRTC…)" : "")],
       ["Cámara", vw ? `${vw}×${vh} · ${S.camFps} fps` + (camSlow() ? " (¿poca luz?)" : "") : "—"],
       ["Se envía", `${S.sentW || S.cfg.w}×${S.sentH || S.cfg.h} · ${S.fpsNow} fps · ${S.kbps} kb/s`],
       ["WebRTC", rtcState()],
       ["Calidad", R.live ? (R.rtt ? `${R.rtt} ms` : "—") : pct(S.q) + (S.rttN ? ` · ${Math.round(S.rtt)} ms` : "")],
-      ["Compresión", R.live ? `H.264${R.hw ? " por hardware" : ""} · WebRTC` + (R.kbps ? ` · ${fmt1(R.kbps / 1000)} Mb/s` : "")
+      ["Compresión", R.live ? `${R.codec || "H.264"}${R.hw ? " por hardware" : ""}` + (R.kbps ? ` · hasta ${fmt1(R.kbps / 1000)} Mb/s` : "") + (R.limit === "bandwidth" ? " (la red da para esto)" : R.limit === "cpu" ? " (el móvil da para esto)" : "")
         : useH264() ? `H.264${H.hw ? " por hardware" : ""}` + (H.cfgBr ? ` · ${fmt1(H.cfgBr / 1e6)} Mb/s` : "")
         : `JPEG · ${enc.count} ${enc.count === 1 ? "hilo" : "hilos"}` + (S.encMs ? ` · ${Math.round(S.encMs)} ms por imagen` : "") + (H.failed ? ` (sin H.264: ${H.failed})` : "")],
     ].map(([k, v]) => `<span>${k}</span><b>${esc(v)}</b>`).join("");
+    if (infoRows !== rows) { infoRows = rows; $("#info").innerHTML = rows; }
   }
+  let infoRows = "";
 
   // La cámara da menos fotogramas de los que se piden: casi siempre es poca luz (el
   // móvil alarga la exposición), y eso no se arregla desde aquí.
@@ -1308,76 +1469,95 @@
 
   function render() {
     const c = S.cfg, a = c.adjust;
-    // Vista previa: el vídeo con los mismos retoques que lo que se envía.
-    const z = nativeZoom() ? 1 : a.zoom;
-    video.style.transform = `rotate(${a.rotate}deg) scale(${a.mirror ? -z : z}, ${z})`;
-    video.style.filter = S.filterOK ? `brightness(${a.brightness}) contrast(${a.contrast}) saturate(${a.saturation})` : "";
-    video.style.objectFit = "contain";
+    // Vista previa: el vídeo con los mismos retoques que lo que se envía. Los colores,
+    // solo si se han tocado: un filtro obliga a la gráfica a repintar cada fotograma.
+    // Primero se gira y después se espeja (al revés sale otra cosa), y al girarla se
+    // ajusta para que quepa.
+    const z = (nativeZoom() ? 1 : a.zoom) * turnFit();
+    const plain = !a.rotate && !a.mirror && z === 1;
+    css(video, "transform", plain ? "" : `scale(${a.mirror ? -z : z}, ${z}) rotate(${a.rotate}deg)`);
+    const tinted = S.filterOK && (a.brightness !== 1 || a.contrast !== 1 || a.saturation !== 1);
+    css(video, "filter", tinted ? `brightness(${a.brightness}) contrast(${a.contrast}) saturate(${a.saturation})` : "");
+    // En negro no hace falta pintar la vista previa, salvo que los fotogramas salgan de ella.
+    css($("#stage"), "visibility", S.black && ((R.live && !R.cut) || hasProcessor) ? "hidden" : "");
     placeFrame();
 
     // Estado
-    const st = $("#status"), tx = $("#status-text");
-    st.className = "status";
-    let text;
-    if (!S.connected) { st.classList.add("bad"); text = S.bye ? "Desconectado" : "Buscando el PC…"; }
-    else if (S.stopped || !S.started) { text = "Conectado · sin emitir"; }
-    else if (c.covered) { st.classList.add("idle"); text = "Tapada desde el PC"; }
-    else if (c.frozen) { st.classList.add("idle"); text = "Imagen congelada en el PC"; }
-    else if (c.role === "spare") { st.classList.add("idle"); text = "En espera en " + (c.pc || "el PC"); }
-    else if (c.watched) { st.classList.add("live"); text = "En directo en " + (c.pc || "el PC"); }
-    else if (c.fps <= 2) { st.classList.add("idle"); text = "En reposo: nadie está mirando"; }
-    else { st.classList.add("ok"); text = "Conectado a " + (c.pc || "el PC"); }
-    tx.textContent = text;
+    let kind = "", text;
+    if (!S.connected) { kind = " bad"; text = S.bye ? "Desconectado" : "Buscando el PC…"; }
+    else if (S.stopped || !S.started) text = "Conectado · sin emitir";
+    else if (c.covered) { kind = " idle"; text = "Tapada desde el PC"; }
+    else if (c.frozen) { kind = " idle"; text = "Imagen congelada en el PC"; }
+    else if (c.role === "spare") { kind = " idle"; text = "En espera en " + (c.pc || "el PC"); }
+    else if (c.watched) { kind = " live"; text = "En directo en " + (c.pc || "el PC"); }
+    else if (c.fps <= 2) { kind = " idle"; text = "En reposo: nadie está mirando"; }
+    else { kind = " ok"; text = "Conectado a " + (c.pc || "el PC"); }
+    put($("#status"), "className", "status" + kind);
+    put($("#status-text"), "textContent", text);
     const sc = $("#start-conn");
-    sc.className = "conn " + (S.connected ? "ok" : "");
-    sc.lastElementChild.textContent = S.connected ? "Conectado a " + (c.pc || "el PC") : "Conectando con el PC…";
+    put(sc, "className", "conn " + (S.connected ? "ok" : ""));
+    put(sc.lastElementChild, "textContent", S.connected ? "Conectado a " + (c.pc || "el PC") : "Conectando con el PC…");
 
     const res = $("#chip-res");
-    res.hidden = !S.connected || !S.started || c.role === "spare";
-    res.textContent = `${S.sentH || c.h}p · ${S.fpsNow} fps`;
+    put(res, "hidden", !S.connected || !S.started || c.role === "spare");
+    // El lado corto, como se suele decir (720p), vaya el móvil de pie o tumbado.
+    put(res, "textContent", `${S.sentH ? Math.min(S.sentW, S.sentH) : c.h}p · ${S.fpsNow} fps`);
     const mode = $("#chip-mode");
-    const slowCam = camSlow(), slowNet = !R.live && S.q < (useH264() ? 0.3 : 0.45), slowPhone = !c.adjust.res && S.scaleStep > 0;
-    mode.hidden = !(S.connected && S.started && c.fps > 4 && (slowCam || slowNet || slowPhone));
-    mode.textContent = slowCam ? `Cámara a ${S.camFps} fps: ¿poca luz?` : slowNet ? "Red lenta" : "Resolución reducida";
+    const slowCam = camSlow(), slowNet = !R.live && S.q < (useH264() ? 0.3 : 0.45), slowPhone = !R.live && !c.adjust.res && S.scaleStep > 0;
+    put(mode, "hidden", !(S.connected && S.started && c.fps > 4 && (slowCam || slowNet || slowPhone)));
+    put(mode, "textContent", slowCam ? `Cámara a ${S.camFps} fps: ¿poca luz?` : slowNet ? "Red lenta" : "Resolución reducida");
 
     // Botones
-    $("#b-torch").hidden = !S.caps.torch;
+    put($("#b-torch"), "hidden", !S.caps.torch);
     $("#b-torch").classList.toggle("on", !!a.torch);
-    $("#b-full").hidden = !document.documentElement.requestFullscreen;
+    put($("#b-full"), "hidden", !document.documentElement.requestFullscreen);
     const zoomMax = nativeZoom() ? S.caps.zoom.max : 5, zoomMin = nativeZoom() ? S.caps.zoom.min : 1;
-    zr.min = zoomMin; zr.max = Math.min(zoomMax, 10); zr.step = nativeZoom() ? S.caps.zoom.step : 0.05;
-    if (document.activeElement !== zr) zr.value = a.zoom;
-    $("#zoom-val").textContent = fmt1(a.zoom) + "×";
-    $("#zoom").hidden = !S.started;
+    put(zr, "min", String(zoomMin)); put(zr, "max", String(Math.min(zoomMax, 10))); put(zr, "step", String(nativeZoom() ? S.caps.zoom.step : 0.05));
+    if (document.activeElement !== zr) put(zr, "value", String(a.zoom));
+    put($("#zoom-val"), "textContent", fmt1(a.zoom) + "×");
+    put($("#zoom"), "hidden", !S.started);
 
-    const dot = $("#black-dot");
-    dot.className = "dot" + (!S.connected ? " bad" : c.fps <= 2 ? " idle" : "");
-    $("#black-hint").textContent = !S.connected ? "Sin conexión con el PC: se reconecta solo. Toca dos veces para volver."
+    put($("#black-dot"), "className", "dot" + (!S.connected ? " bad" : c.fps <= 2 ? " idle" : ""));
+    put($("#black-hint"), "textContent", !S.connected ? "Sin conexión con el PC: se reconecta solo. Toca dos veces para volver."
       : !S.started ? "No está emitiendo. Toca dos veces para volver."
-      : "Sigue emitiendo. Toca dos veces para volver.";
-    if (!$("#sheet").hidden) syncSheet();
+      : "Sigue emitiendo. Toca dos veces para volver.");
+    syncSheet();
   }
 
-  // El recuadro marca lo que se ve en el PC (con el encuadre «rellenar»).
-  function placeFrame() {
-    const f = $("#frame"), st = $("#stage");
+  // El recuadro marca lo que se ve en el PC (con el encuadre «rellenar»). Si se ve todo
+  // no hay nada que marcar. El tamaño de la pantalla se guarda: preguntarlo cada vez
+  // obliga al navegador a recolocar la página.
+  let stageW = 0, stageH = 0;
+  function stageSize() {
+    if (!stageW) { const st = $("#stage"); stageW = st.clientWidth; stageH = st.clientHeight; }
+  }
+
+  // Lo que hay que encoger (o agrandar) el vídeo girado 90° para que entre en la pantalla.
+  function turnFit() {
     const vw = video.videoWidth, vh = video.videoHeight;
-    if (!vw || S.cfg.adjust.fit === "contain") { f.style.display = "none"; return; }
+    if (!vw || !((S.cfg.adjust.rotate || 0) % 180)) return 1;
+    stageSize();
+    return Math.min(stageW / vh, stageH / vw) / Math.min(stageW / vw, stageH / vh) || 1;
+  }
+
+  function placeFrame() {
+    const f = $("#frame");
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || S.cfg.adjust.fit === "contain") { css(f, "display", "none"); return; }
+    stageSize();
     const rot = (S.cfg.adjust.rotate || 0) % 180;
     const rw = rot ? vh : vw, rh = rot ? vw : vh;
-    const W = st.clientWidth, H = st.clientHeight;
-    const shown = Math.min(W / rw, H / rh); // escala del vídeo en pantalla (contain)
-    const z = nativeZoom() ? 1 : S.cfg.adjust.zoom;
+    const shown = Math.min(stageW / rw, stageH / rh); // escala del vídeo en pantalla (contain)
     const target = S.cfg.w / S.cfg.h;
+    // Con zoom digital el vídeo ya se ve agrandado: el recuadro se queda igual.
     let fw = rw * shown, fh = fw / target;
     if (fh > rh * shown) { fh = rh * shown; fw = fh * target; }
-    if (z > 1) { /* el zoom digital ya agranda el vídeo: el recuadro se queda igual */ }
-    f.style.display = "block";
-    f.style.width = fw + "px";
-    f.style.height = fh + "px";
+    if (S.cfg.adjust.zoom === 1 && rw * shown - fw < 2 && rh * shown - fh < 2) { css(f, "display", "none"); return; }
+    css(f, "display", "block");
+    css(f, "borderWidth", `${Math.max(0, Math.round((stageH - fh) / 2))}px ${Math.max(0, Math.round((stageW - fw) / 2))}px`);
   }
 
-  window.addEventListener("resize", () => render());
+  window.addEventListener("resize", () => { stageW = 0; render(); });
 
   // ---------- avisos ----------
   let noticeAction = null, noticeAction2 = null;
@@ -1475,8 +1655,8 @@
     S.bye = "forgotten";
     stopCamera();
     const t = S.transport;
-    S.connected = false;
-    setTimeout(() => { if (t) t.close(); }, 400); // que salga el «olvídame» antes de cerrar
+    S.connected = S.up = false;
+    setTimeout(() => { rtcStop(false); if (t) t.close(); }, 400); // que salga el «olvídame» antes de cerrar
     try { Object.keys(localStorage).filter((k) => k.startsWith("turbocam.")).forEach((k) => localStorage.removeItem(k)); } catch { /* modo privado */ }
     try {
       if (navigator.serviceWorker) for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();

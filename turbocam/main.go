@@ -60,7 +60,7 @@ func main() {
 		MinWidth:         minW,
 		MinHeight:        minH,
 		Frameless:        true,
-		BackgroundColour: &options.RGBA{R: 10, G: 11, B: 18, A: 255},
+		BackgroundColour: &options.RGBA{R: 16, G: 18, B: 22, A: 255},
 		AssetServer:      &assetserver.Options{Assets: assets},
 		OnStartup:        app.startup,
 		OnDomReady:       app.domReady,

@@ -378,6 +378,9 @@ func photoDir() string {
 	if d := getSettings().PhotoDir; d != "" {
 		return d
 	}
+	if testRoot != "" {
+		return filepath.Join(testRoot, "Fotos")
+	}
 	if home, err := os.UserHomeDir(); err == nil {
 		return filepath.Join(home, "Pictures", "TurboCAM")
 	}

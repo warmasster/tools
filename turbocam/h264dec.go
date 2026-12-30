@@ -1,13 +1,14 @@
 package main
 
-// Decodificador H.264 del PC: el de Media Foundation, que viene con Windows (lo usa
-// también la app Películas y TV). Recibe el vídeo tal cual sale del codificador por
-// hardware del móvil (Annex B: con los SPS/PPS delante de cada fotograma clave) y
-// devuelve NV12, que es lo que lee la cámara virtual.
+// Decodificador de vídeo del PC: los de Media Foundation. El de H.264 viene con Windows
+// (lo usa también la app Películas y TV); recibe el vídeo tal cual sale del codificador
+// por hardware del móvil (Annex B: con los SPS/PPS delante de cada fotograma clave) y
+// devuelve NV12, que es lo que lee la cámara virtual. El de VP8 (vp8dec.go) es la reserva
+// para los móviles cuyo navegador no da H.264 por WebRTC, y se usa igual.
 //
-// Se habla con él por COM a mano, sin librerías. Cada decodificador vive en un
-// hilo fijo (runtime.LockOSThread) con COM iniciado: newH264Decoder, decode y close
-// se llaman siempre desde ese mismo hilo.
+// Se habla con ellos por COM a mano, sin librerías. Cada decodificador vive en un
+// hilo fijo (runtime.LockOSThread) con COM iniciado: crearlo, decode y close se hacen
+// siempre desde ese mismo hilo.
 
 import (
 	"errors"
@@ -90,6 +91,11 @@ const (
 // comObj es un objeto COM: su primer campo apunta a la tabla de métodos.
 type comObj struct{ vtbl *[64]uintptr }
 
+// call llama al método i. Los argumentos suelen ser direcciones de variables de aquí que
+// Windows rellena: con uintptrescapes van al montón y no se mueven durante la llamada (si
+// la pila creciera en ese momento, Windows escribiría en la vieja).
+//
+//go:uintptrescapes
 func (o *comObj) call(i int, args ...uintptr) uint32 {
 	r, _, _ := syscall.SyscallN(o.vtbl[i], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...)
 	return uint32(r)
@@ -116,8 +122,8 @@ func comInitThread() {
 	procCoInitializeEx.Call(0, coinitMultithread) // S_FALSE o RPC_E_CHANGED_MODE: ya estaba
 }
 
-// h264Decoder decodifica un flujo H.264. No es seguro entre hilos.
-type h264Decoder struct {
+// mfDecoder decodifica un flujo de vídeo (H.264 o VP8). No es seguro entre hilos.
+type mfDecoder struct {
 	tr      *comObj
 	outSize uint32
 	own     bool // el decodificador pone sus propias muestras
@@ -128,7 +134,8 @@ type h264Decoder struct {
 	ts      int64
 }
 
-func newH264Decoder() (*h264Decoder, error) {
+// mfStart arranca Media Foundation (una vez para todo el programa).
+func mfStart() error {
 	mfOnce.Do(func() {
 		if err := procMFStartup.Find(); err != nil {
 			mfErr = errors.New("este Windows no tiene Media Foundation (en las ediciones N hay que instalar el Media Feature Pack)")
@@ -137,15 +144,27 @@ func newH264Decoder() (*h264Decoder, error) {
 		r, _, _ := procMFStartup.Call(mfVersion, 0)
 		mfErr = hrErr("MFStartup", uint32(r))
 	})
-	if mfErr != nil {
-		return nil, mfErr
+	return mfErr
+}
+
+func newH264Decoder() (*mfDecoder, error) {
+	if err := mfStart(); err != nil {
+		return nil, err
 	}
-	d := &h264Decoder{}
+	var tr *comObj
 	r, _, _ := procCoCreateInstance.Call(uintptr(unsafe.Pointer(&clsidH264Decoder)), 0, clsctxInprocServer,
-		uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&d.tr)))
+		uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&tr)))
 	if err := hrErr("decodificador H.264 de Windows", uint32(r)); err != nil {
 		return nil, err
 	}
+	return startDecoder(tr, &mfVideoFormatH264, 0)
+}
+
+// startDecoder deja listo el decodificador tr para vídeo de ese formato. size (ancho en
+// los 32 bits altos y alto en los bajos) solo hace falta si el formato lo exige de
+// antemano; el tamaño de verdad lo pone luego el propio vídeo.
+func startDecoder(tr *comObj, format *windows.GUID, size uint64) (*mfDecoder, error) {
+	d := &mfDecoder{tr: tr}
 	// Baja latencia: cada fotograma sale en cuanto entra, sin esperar a los siguientes.
 	var attrs *comObj
 	if d.tr.call(vtblMFTGetAttributes, uintptr(unsafe.Pointer(&attrs))) == 0 && attrs != nil {
@@ -153,17 +172,20 @@ func newH264Decoder() (*h264Decoder, error) {
 		attrs.release()
 	}
 	var in *comObj
-	r, _, _ = procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&in)))
+	r, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&in)))
 	if err := hrErr("MFCreateMediaType", uint32(r)); err != nil {
 		d.close()
 		return nil, err
 	}
 	in.call(vtblAttrSetGUID, uintptr(unsafe.Pointer(&mfMTMajorType)), uintptr(unsafe.Pointer(&mfMediaTypeVideo)))
-	in.call(vtblAttrSetGUID, uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&mfVideoFormatH264)))
+	in.call(vtblAttrSetGUID, uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(format)))
 	in.call(vtblAttrSetUINT32, uintptr(unsafe.Pointer(&mfMTInterlace)), interlaceProgressive)
+	if size != 0 {
+		in.call(vtblAttrSetUINT64, uintptr(unsafe.Pointer(&mfMTFrameSize)), uintptr(size))
+	}
 	hr := d.tr.call(vtblMFTSetInputType, 0, uintptr(unsafe.Pointer(in)), 0)
 	in.release()
-	if err := hrErr("tipo de entrada H.264", hr); err != nil {
+	if err := hrErr("tipo de entrada", hr); err != nil {
 		d.close()
 		return nil, err
 	}
@@ -177,12 +199,12 @@ func newH264Decoder() (*h264Decoder, error) {
 }
 
 // pickOutput elige NV12 como salida y apunta el tamaño de los fotogramas.
-func (d *h264Decoder) pickOutput() error {
+func (d *mfDecoder) pickOutput() error {
 	for i := uintptr(0); ; i++ {
 		var t *comObj
 		hr := d.tr.call(vtblMFTGetOutputAvailType, 0, i, uintptr(unsafe.Pointer(&t)))
 		if hr == hrNoMoreTypes {
-			return errors.New("el decodificador H.264 no da NV12")
+			return errors.New("el decodificador no da NV12")
 		}
 		if err := hrErr("tipos de salida", hr); err != nil {
 			return err
@@ -264,9 +286,9 @@ func fillSample(s *comObj, data []byte) error {
 	return nil
 }
 
-// decode mete un trozo del flujo (uno o varios NAL con sus códigos de inicio) y
-// devuelve los fotogramas que salgan (normalmente uno).
-func (d *h264Decoder) decode(data []byte) ([]*image.YCbCr, error) {
+// decode mete un trozo del flujo (en H.264, uno o varios NAL con sus códigos de inicio;
+// en VP8, un fotograma) y devuelve los fotogramas que salgan (normalmente uno).
+func (d *mfDecoder) decode(data []byte) ([]*image.YCbCr, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
@@ -311,7 +333,7 @@ type outputBuffer struct {
 	events   *comObj
 }
 
-func (d *h264Decoder) drain() ([]*image.YCbCr, error) {
+func (d *mfDecoder) drain() ([]*image.YCbCr, error) {
 	var out []*image.YCbCr
 	for i := 0; i < maxDecodeOutputsPerInput; i++ {
 		ob := outputBuffer{}
@@ -344,7 +366,7 @@ func (d *h264Decoder) drain() ([]*image.YCbCr, error) {
 		case hr == hrNeedMoreInput:
 			return out, nil
 		case hr == hrStreamChange:
-			// Ha leído el primer SPS (o ha cambiado el tamaño): otra vez NV12, ya con el
+			// Ha leído el primer clave (o ha cambiado el tamaño): otra vez NV12, ya con el
 			// tamaño de verdad.
 			if err := d.pickOutput(); err != nil {
 				return out, err
@@ -362,7 +384,7 @@ func (d *h264Decoder) drain() ([]*image.YCbCr, error) {
 }
 
 // toYCbCr pasa el NV12 de una muestra a un 4:2:0 por planos con lados pares.
-func (d *h264Decoder) toYCbCr(s *comObj) *image.YCbCr {
+func (d *mfDecoder) toYCbCr(s *comObj) *image.YCbCr {
 	if s == nil || d.w <= 0 || d.h <= 0 {
 		return nil
 	}
@@ -404,41 +426,49 @@ func (d *h264Decoder) toYCbCr(s *comObj) *image.YCbCr {
 }
 
 // reset olvida lo que tuviera a medias (tras un corte, antes del siguiente clave).
-func (d *h264Decoder) reset() {
+func (d *mfDecoder) reset() {
 	if d.tr != nil {
 		d.tr.call(vtblMFTProcessMessage, mftMessageCommandFlush, 0)
 	}
 }
 
-func (d *h264Decoder) close() {
+func (d *mfDecoder) close() {
 	d.tr.release()
 	d.tr = nil
 }
 
-var h264Probe struct {
+// decoderProbe mira una vez si este PC puede abrir un decodificador.
+type decoderProbe struct {
 	once sync.Once
 	ok   bool
 }
 
-// h264OK dice si este PC puede decodificar H.264 (se mira una vez).
-func h264OK() bool {
-	h264Probe.once.Do(func() {
+func (p *decoderProbe) check(open func() (*mfDecoder, error)) bool {
+	p.once.Do(func() {
 		done := make(chan bool)
 		go func() {
 			runtime.LockOSThread() // el hilo se tira al acabar, con su COM
 			comInitThread()
-			d, err := newH264Decoder()
+			d, err := open()
 			if err == nil {
 				d.close()
 			}
 			done <- err == nil
 		}()
-		h264Probe.ok = <-done
+		p.ok = <-done
 	})
-	return h264Probe.ok
+	return p.ok
 }
 
+var h264Probe decoderProbe
+
+// h264OK dice si este PC puede decodificar H.264 (se mira una vez). La primera vez que un
+// programa abre este decodificador, Windows lo tiene esperando a un servicio suyo de
+// 0,1 a 6 segundos; las siguientes son 2 ms. Por eso se mira al arrancar y nunca con un
+// candado cogido.
+func h264OK() bool { return h264Probe.check(newH264Decoder) }
+
 // format resume el formato de salida (para el diagnóstico).
-func (d *h264Decoder) format() string {
+func (d *mfDecoder) format() string {
 	return fmt.Sprintf("%dx%d paso %d visible %dx%d", d.w, d.h, d.stride, d.cropW, d.cropH)
 }

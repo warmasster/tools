@@ -10,7 +10,7 @@ import "image"
 
 // needsFX dice si hay algo que hacer.
 func needsFX(a Adjust) bool {
-	return a.Mirror || fxVal(a.Brightness) != 1 || fxVal(a.Contrast) != 1 || fxVal(a.Saturation) != 1
+	return a.Mirror || fxVal(a.Brightness) != 1 || fxVal(a.Contrast) != 1 || fxSat(a) != 1
 }
 
 func fxVal(v float64) float64 {
@@ -18,6 +18,15 @@ func fxVal(v float64) float64 {
 		return 1
 	}
 	return v
+}
+
+// fxSat: con el color a 0 la imagen va en blanco y negro. Solo cuenta como «sin tocar»
+// en unos ajustes vacíos (en los de verdad, el brillo nunca es 0).
+func fxSat(a Adjust) float64 {
+	if a.Brightness <= 0 {
+		return fxVal(a.Saturation)
+	}
+	return max(a.Saturation, 0)
 }
 
 // applyFX retoca m en su sitio.
@@ -28,13 +37,24 @@ func applyFX(m *image.YCbCr, a Adjust) {
 		flipRows(m.Cb, m.CStride, w/2, h/2)
 		flipRows(m.Cr, m.CStride, w/2, h/2)
 	}
-	b, c, s := fxVal(a.Brightness), fxVal(a.Contrast), fxVal(a.Saturation)
+	ly, lc, ok := fxTables(a)
+	if !ok {
+		return
+	}
+	lut(m.Y, m.YStride, w, h, &ly)
+	lut(m.Cb, m.CStride, w/2, h/2, &lc)
+	lut(m.Cr, m.CStride, w/2, h/2, &lc)
+}
+
+// fxTables da las tablas del brillo, el contraste y la saturación para la luz y para el
+// color. ok es false si no hay nada que retocar.
+func fxTables(a Adjust) (ly, lc [256]byte, ok bool) {
+	b, c, s := fxVal(a.Brightness), fxVal(a.Contrast), fxSat(a)
 	if b == 1 && c == 1 && s == 1 {
 		return
 	}
 	// Como los filtros de CSS que usa la vista previa del móvil, en este orden:
 	// brillo (multiplica), contraste (alrededor del gris medio) y saturación.
-	var ly, lc [256]byte
 	for i := range 256 {
 		y := (float64(i) - 16) / 219
 		y = (y*b-0.5)*c + 0.5
@@ -42,9 +62,7 @@ func applyFX(m *image.YCbCr, a Adjust) {
 		d := (float64(i) - 128) * b * c * s
 		lc[i] = clamp8(d + 128)
 	}
-	lut(m.Y, m.YStride, w, h, &ly)
-	lut(m.Cb, m.CStride, w/2, h/2, &lc)
-	lut(m.Cr, m.CStride, w/2, h/2, &lc)
+	return ly, lc, true
 }
 
 func flipRows(p []byte, stride, w, h int) {

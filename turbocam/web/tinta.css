@@ -1,0 +1,29 @@
+/* TINTA: lo que comparten todas las Turbo. Es el mismo archivo en todas: si se cambia uno, se copia a las demás.
+   Blanco y negro, esquinas casi rectas, sin sombras ni degradados. El verde, el ámbar y el rojo solo dicen
+   cómo va algo (bien, ojo, mal). Letra: Hanken Grotesk, © The Hanken Grotesk Project Authors, licencia OFL 1.1. */
+@font-face {
+  font-family: "Hanken"; src: url("hanken.woff2") format("woff2");
+  font-weight: 100 900; font-style: normal; font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212;
+}
+:root {
+  color-scheme: dark;
+  --bg: #101216;        /* fondo de la ventana */
+  --bg2: #13151a;       /* barras y zonas hundidas */
+  --panel: #171a20;     /* fichas */
+  --panel2: #1e222a;    /* botones y fichas dentro de fichas */
+  --alto: #262b34;      /* lo mismo con el ratón encima */
+  --brd: #2c313b;       /* líneas */
+  --brd2: #414856;      /* líneas que tienen que verse más */
+  --txt: #eef0f3;
+  --muted: #b3b8c2;
+  --dim: #8d94a1;
+  --sobre: #101216;     /* letra sobre tinta clara */
+  --ok: #62d49c;
+  --warn: #f0b849;
+  --bad: #ff8f85;
+  --rojo: #b3261e;      /* botones que borran, con letra blanca */
+  --letra: "Hanken", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
+}
+::selection { background: var(--txt); color: var(--sobre); }

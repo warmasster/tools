@@ -2,8 +2,8 @@
 // Service worker de TurboCAM. Guarda la página para que la app instalada abra aunque
 // el PC esté apagado o el enlace haya caducado (y así se pueda escanear el nuevo).
 // Siempre va primero a la red: lo guardado solo se usa si el PC no contesta.
-const CACHE = "turbocam-1";
-const SHELL = ["./", "phone.js", "phone.css", "paint.js", "encoder.js", "logo.svg", "icon-192.png", "icon-512.png", "manifest.webmanifest"];
+const CACHE = "turbocam-3";
+const SHELL = ["./", "hanken.woff2", "paint.js", "encoder.js", "logo.svg", "icon-192.png", "icon-512.png", "manifest.webmanifest"];
 const scope = new URL(self.registration.scope);
 const shellURLs = new Set(SHELL.map((f) => new URL(f, scope).href));
 

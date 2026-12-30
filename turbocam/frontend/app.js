@@ -165,7 +165,7 @@
     if (apps.length) h += `<span class="pill live" title="Apps que están usando la cámara ahora mismo"><i class="dot"></i>En uso por <b>${esc(apps.join(", "))}</b></span>`;
     else h += `<span class="pill" title="Ninguna app está usando la cámara TurboCAM"><i class="dot"></i>Ninguna app usa la cámara</span>`;
     if (e.autoProfile) h += `<span class="pill prof">${ic("layers")}Perfil <b>${esc(e.autoProfile)}</b></span>`;
-    if (st.camera.error) h += `<span class="pill" style="color:#fecaca;border-color:rgba(248,113,113,.4)">${ic("err")}<b>La cámara virtual no está registrada</b></span>`;
+    if (st.camera.error) h += `<span class="pill" style="color:var(--bad);border-color:rgba(255,143,133,.4)">${ic("err")}<b>La cámara virtual no está registrada</b></span>`;
     // Windows 11 sin la cámara nativa: Discord (desde octubre de 2026) no ve la otra.
     if (st.camera.nativeSupported && !st.camera.native)
       h += `<button class="pill warn" id="pill-native" title="Discord y la app Cámara de Windows solo ven la cámara nativa">${ic("cam")}<b>Activa la cámara de Windows 11</b> para Discord</button>`;
@@ -441,7 +441,7 @@
     if (p.kbps) parts.push(p.kbps > 1000 ? (p.kbps / 1000).toFixed(1).replace(".", ",") + " Mb/s" : Math.round(p.kbps) + " kb/s");
     // H.264: lo comprime el codificador de vídeo del móvil (por hardware casi no gasta
     // batería ni se calienta). JPEG: el plan B, con su calidad.
-    if (p.codec === "h264") parts.push("H.264" + (p.hw ? " por hardware" : ""));
+    if (p.codec === "h264" || p.codec === "vp8") parts.push((p.codec === "vp8" ? "VP8" : "H.264") + (p.hw ? " por hardware" : ""));
     else if (p.quality) parts.push("JPEG · calidad " + pct(p.quality));
     if (p.rtt) parts.push(p.rtt + " ms");
     if (p.path !== "rtc" && p.rtc && p.rtc !== "esperando") parts.push("WebRTC: " + p.rtc);

@@ -29,8 +29,8 @@ type transport interface {
 
 type phone struct {
 	id        string
-	t         transport
-	via       string // internet | direct | lan | local
+	t         *link
+	session   string // la de la página del móvil (cambia al recargarla)
 	connected time.Time
 	hub       *jpegHub // miniatura en la ventana
 	photo     chan []byte
@@ -56,6 +56,7 @@ type phone struct {
 	heldAt   time.Time
 
 	mu       sync.Mutex
+	via      string // internet | direct | lan | local
 	name     string
 	model    string
 	caps     json.RawMessage
@@ -79,20 +80,30 @@ type phone struct {
 	encInfo  string // qué codificador usa el móvil y cómo le llegan los fotogramas
 	rtcDbg   string
 	fx       Adjust // retoques que pone el PC al H.264 (los del móvil)
-	// Para quedarse con la vía que mejor va: fotogramas por segundo medios por la
-	// conexión de siempre y por WebRTC (y cuántos segundos lleva WebRTC).
-	wsAvg, rtcAvg float64
-	rtcSecs       int
-	frame         *image.YCbCr
-	jpeg          []byte
-	seq           uint64
-	frameAt       time.Time
-	winStart      time.Time
-	winCount      int
-	rxBytes       int
-	fps           float64
-	kbps          float64
-	sentCfg       string
+	// Para quedarse con la vía que mejor va (rtcWatch): fotogramas por segundo medios por
+	// cada una, segundos que lleva la de ahora y segundos seguidos que va mal WebRTC.
+	wsAvg, rtcAvg   float64
+	rtcSecs, rtcLow int
+	rtcTried        bool // se ha dejado WebRTC para comparar
+	rtcKeep         bool // comparado: WebRTC no era peor
+	askFPS          int  // fotogramas por segundo que se le piden
+	askedAt         time.Time
+	viewW, viewH    int  // tamaño al que se deja su imagen
+	inW, inH        int  // tamaño con el que llega
+	digitalZoom     bool // el zoom no lo hace la cámara: lo pone el PC
+	frame           *image.YCbCr
+	jpeg            []byte
+	seq             uint64
+	frameAt         time.Time
+	winStart        time.Time
+	winCount        int
+	rxBytes         int
+	fps             float64
+	kbps            float64
+	sentCfg         string
+	sentN           int       // número de esa configuración
+	rtcN            int       // número del último aviso de cómo va WebRTC
+	onAt            time.Time // desde cuándo dice el móvil que está mandando
 }
 
 // PhoneInfo es lo que la ventana sabe de un móvil.
@@ -162,7 +173,9 @@ type Engine struct {
 	onChange  func()
 	onToast   func(kind, msg string)
 	pcName    string
-	rtc       *rtcHub // WebRTC (nil si no se pudo abrir el puerto UDP)
+	cfgSeq    int                                      // número de la última configuración mandada (con mu)
+	rtc       *rtcHub                                  // WebRTC (nil si no se pudo abrir el puerto UDP)
+	onText    func(p *phone, t transport, data []byte) // lo que llega por el canal de datos
 	// rtcPublic: IP pública y puerto que el router reenvía al UDP de WebRTC (UPnP).
 	rtcPublic func() (string, int)
 }
@@ -191,6 +204,7 @@ func newEngine(shm *camShm, onChange func(), onToast func(kind, msg string)) *En
 		fps:      30,
 	}
 	e.applyOutput(getSettings(), nil)
+	go func() { h264OK(); vp8OK() }() // que al conectar el primer móvil ya esté mirado: puede tardar segundos
 	go e.loop()
 	go e.housekeeping()
 	return e
@@ -203,7 +217,7 @@ func (e *Engine) Close() {
 	phones := e.phoneList()
 	e.mu.Unlock()
 	for _, p := range phones {
-		p.t.send(map[string]any{"t": "bye", "reason": "closed"})
+		p.t.sendSafe(map[string]any{"t": "bye", "reason": "closed"})
 		p.t.close()
 	}
 }
@@ -242,15 +256,46 @@ func (e *Engine) phoneList() []*phone {
 
 const maxPhones = 8
 
-// addPhone da de alta un móvil. Si ya estaba conectado (recargó la página), la
-// conexión vieja se cierra.
-func (e *Engine) addPhone(id, name, model, via string, t transport) (*phone, error) {
-	p := &phone{id: id, t: t, via: via, connected: time.Now(), hub: newJPEGHub(), photo: make(chan []byte, 1),
-		name: name, model: model, battery: -1, quality: 0, quit: make(chan struct{}), wake: make(chan struct{}, 1)}
-	p.path = "ws"
+// addPhone da de alta un móvil. Si ya estaba conectado, depende: la misma página que
+// rehace su conexión (misma sesión) sigue donde estaba, con su WebRTC; si se ha
+// recargado o se ha abierto en otra pestaña, la vieja se cierra.
+func (e *Engine) addPhone(id, name, model, via, session string, t transport) (*phone, error) {
+	path := "ws"
 	if _, ok := t.(*httpTransport); ok {
-		p.path = "http"
+		path = "http"
 	}
+	if session != "" {
+		// Con e.mu: que no se esté dando de baja a la vez (detach).
+		e.mu.Lock()
+		p := e.phones[id]
+		var old transport
+		if p != nil && p.session == session {
+			old = p.t.swapBase(t)
+		}
+		e.mu.Unlock()
+		if p != nil && p.session == session {
+			if old != nil && old != t {
+				old.close()
+			}
+			t.send(map[string]any{"t": "hi", "resumed": true})
+			if msg := p.rtcNews(); msg != nil {
+				t.send(msg) // por si el último aviso se perdió con la conexión de antes
+			}
+			p.dmu.Lock()
+			p.anyH264, p.held = false, nil // el móvil empieza de nuevo por un clave
+			p.dmu.Unlock()
+			p.mu.Lock()
+			p.path, p.via = path, via
+			p.mu.Unlock()
+			e.sendConfigs(true)
+			e.changed()
+			return p, nil
+		}
+	}
+	t.send(map[string]any{"t": "hi", "resumed": false})
+	p := &phone{id: id, t: &link{base: t}, session: session, via: via, connected: time.Now(), hub: newJPEGHub(), photo: make(chan []byte, 1),
+		name: name, model: model, digitalZoom: true, battery: -1, quality: 0, quit: make(chan struct{}), wake: make(chan struct{}, 1)}
+	p.path = path
 	e.mu.Lock()
 	old := e.phones[id]
 	if old == nil && len(e.phones) >= maxPhones {
@@ -268,7 +313,8 @@ func (e *Engine) addPhone(id, name, model, via string, t transport) (*phone, err
 	e.mu.Unlock()
 	go e.decoder(p)
 	if old != nil {
-		old.t.send(map[string]any{"t": "bye", "reason": "replaced"})
+		old.t.sendSafe(map[string]any{"t": "bye", "reason": "replaced"})
+		e.rtcDrop(old, nil, false)
 		old.t.close()
 		old.stop()
 	}
@@ -298,22 +344,56 @@ func (e *Engine) addPhone(id, name, model, via string, t transport) (*phone, err
 	return p, nil
 }
 
-// removePhone se llama al cerrarse su conexión.
-func (e *Engine) removePhone(p *phone) {
-	p.stop()
-	e.rtcDrop(p, nil, false)
+// detach se llama al cerrarse la conexión de siempre de un móvil. Si el vídeo le llega
+// por WebRTC, el móvil sigue: la volverá a abrir. Si no, se ha ido.
+func (e *Engine) detach(p *phone, t transport) {
+	if was, alive := p.t.dropBase(t); was && !alive {
+		e.removeGone(p)
+	}
+}
+
+// removeGone lo da de baja si de verdad no le queda ninguna conexión: puede haber vuelto
+// justo ahora.
+func (e *Engine) removeGone(p *phone) {
 	e.mu.Lock()
-	if e.phones[p.id] != p {
+	if base, dc := p.t.get(); base != nil || dc != nil {
 		e.mu.Unlock()
 		return
+	}
+	listed := e.unlistLocked(p)
+	e.mu.Unlock()
+	e.bury(p, listed)
+}
+
+// unlistLocked lo quita de la lista. Con e.mu cogido.
+func (e *Engine) unlistLocked(p *phone) bool {
+	if e.phones[p.id] != p {
+		return false
 	}
 	delete(e.phones, p.id)
 	e.order = slices.DeleteFunc(e.order, func(s string) bool { return s == p.id })
 	delete(e.composed, p.id)
+	return true
+}
+
+// bury cierra lo que quede de un móvil que ya no está en la lista.
+func (e *Engine) bury(p *phone, listed bool) {
+	p.stop()
+	e.rtcDrop(p, nil, false)
+	p.t.close()
+	if listed {
+		e.sendConfigs(false)
+		e.kick()
+		e.changed()
+	}
+}
+
+// removePhone lo da de baja.
+func (e *Engine) removePhone(p *phone) {
+	e.mu.Lock()
+	listed := e.unlistLocked(p)
 	e.mu.Unlock()
-	e.sendConfigs(false)
-	e.kick()
-	e.changed()
+	e.bury(p, listed)
 }
 
 func (p *phone) stop() { p.quitOnce.Do(func() { close(p.quit) }) }
@@ -326,7 +406,7 @@ func (e *Engine) kickWith(id, reason string) {
 	p := e.phones[id]
 	e.mu.Unlock()
 	if p != nil {
-		p.t.send(map[string]any{"t": "bye", "reason": reason})
+		p.t.sendSafe(map[string]any{"t": "bye", "reason": reason})
 		p.t.close()
 		e.removePhone(p)
 	}
@@ -385,6 +465,12 @@ type videoChunk struct {
 	gap  bool // se ha perdido algo justo antes (por WebRTC)
 	rtc  bool // ha llegado por WebRTC
 	data []byte
+	vp8  bool // el vídeo es VP8 y no H.264 (solo por WebRTC)
+	// Por WebRTC: a qué hora enseñarlo, y lo que hay que girar la imagen (grados hacia la
+	// derecha) y si después hay que espejarla para verla derecha.
+	at     time.Time
+	rot    int
+	mirror bool
 }
 
 // maxH264Queue: si el decodificador se queda tan atrás (no debería: tarda pocos
@@ -411,6 +497,7 @@ func (e *Engine) queueFrame(p *phone, c videoChunk) {
 		p.vq = slices.DeleteFunc(p.vq, func(x videoChunk) bool { return x.kind == frameKindVideo })
 	} else if len(p.vq) >= maxH264Queue {
 		p.vq = p.vq[:0]
+		c.gap = true // lo que viene depende de lo tirado: hace falta un clave
 	}
 	p.vq = append(p.vq, c)
 	p.dmu.Unlock()
@@ -485,12 +572,16 @@ func (e *Engine) decoder(p *phone) {
 	// Media Foundation quiere siempre el mismo hilo, con COM iniciado.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	var dec *h264Decoder
+	var dec *mfDecoder
 	defer func() {
 		if dec != nil {
 			dec.close()
 		}
 	}()
+	// Lo de WebRTC se decodifica al llegar, pero se enseña a su hora.
+	decVP8 := false // qué sabe decodificar dec
+	hold := newFrameHolder(func(f heldFrame) { e.onFrame(p, f.img, nil, f.codec, f.dec) })
+	defer hold.close()
 	var lastSeq uint32
 	anySeq, waitKey, comOK, decFailed := false, true, false, false
 	curRTC := false     // de dónde sale el H.264 que se está decodificando
@@ -532,16 +623,20 @@ func (e *Engine) decoder(p *phone) {
 			default:
 			}
 			if c.kind == frameKindVideo {
+				if p.rtcLive.Load() {
+					continue // ya se ve por WebRTC: es uno rezagado
+				}
 				if anySeq && int32(c.seq-lastSeq) <= 0 {
 					continue // llegó tarde: ya hay uno más nuevo
 				}
 				if img, err := decodeJPEG(c.data); err == nil {
 					lastSeq, anySeq = c.seq, true
+					p.received(img, 0)
 					e.onFrame(p, img, c.data, "jpeg", 0)
 				}
 				continue
 			}
-			if decFailed {
+			if decFailed && !c.vp8 {
 				continue
 			}
 			// Mientras se pasa de una conexión a otra llega vídeo por las dos: cada flujo
@@ -557,12 +652,9 @@ func (e *Engine) decoder(p *phone) {
 					continue // aún llega por WebRTC: es uno rezagado
 				}
 				curRTC = c.rtc
+				hold.clear()
 				if dec != nil {
 					dec.reset()
-				}
-				p.rtcLive.Store(c.rtc)
-				if c.rtc {
-					p.t.send(map[string]any{"t": "rtcok"})
 				}
 				e.changed()
 			}
@@ -588,21 +680,35 @@ func (e *Engine) decoder(p *phone) {
 				e.askKey(p)
 				continue
 			}
+			if dec != nil && decVP8 != c.vp8 {
+				dec.close()
+				dec = nil
+			}
 			if dec == nil {
 				if !comOK {
 					comInitThread()
 					comOK = true
 				}
-				d, err := newH264Decoder()
+				open := newH264Decoder
+				if c.vp8 {
+					open = newVP8Decoder
+				}
+				d, err := open()
+				if err != nil && c.vp8 {
+					waitKey = true
+					continue // no debería: solo se ofrece si va. El móvil verá que no hay imagen
+				}
 				if err != nil {
 					// Sin decodificador (Windows N sin el Media Feature Pack): JPEG.
 					decFailed = true
 					p.t.send(map[string]any{"t": "codec", "h264": false})
 					continue
 				}
-				dec = d
+				dec, decVP8 = d, c.vp8
 			}
-			dumpH264(p.id, c.rtc, c.data)
+			if !c.vp8 {
+				dumpH264(p.id, c.rtc, c.data)
+			}
 			t0 := time.Now()
 			fmtBefore := dec.format()
 			imgs, err := dec.decode(c.data)
@@ -624,16 +730,63 @@ func (e *Engine) decoder(p *phone) {
 			}
 			if len(imgs) > 0 {
 				img := imgs[len(imgs)-1]
-				p.mu.Lock()
-				fx := p.fx
-				p.mu.Unlock()
-				if needsFX(fx) {
-					applyFX(img, fx) // el móvil lo manda sin retocar
+				p.received(img, c.rot)
+				if !c.rtc {
+					p.mu.Lock()
+					fx := p.fx
+					p.mu.Unlock()
+					if needsFX(fx) {
+						applyFX(img, fx) // el móvil lo manda ya encuadrado, sin retocar
+					}
+					e.onFrame(p, img, nil, "h264", float64(time.Since(t0).Microseconds())/1000)
+					continue
 				}
-				e.onFrame(p, img, nil, "h264", float64(time.Since(t0).Microseconds())/1000)
+				if rtcTestLoss && c.seq%3 != 0 && p.rtcLive.Load() {
+					continue
+				}
+				h := heldFrame{img: p.view(img, c.rot, c.mirror), at: c.at, codec: "h264"}
+				if c.vp8 {
+					h.codec = "vp8"
+				}
+				h.dec = float64(time.Since(t0).Microseconds()) / 1000
+				hold.put(h)
+				e.rtcUp(p)
 			}
 		}
 	}
+}
+
+// received apunta el tamaño de lo que llega de verdad: el PC lo lleva al de la salida, y
+// si no se vería siempre el mismo aunque la red obligue a mandar menos.
+func (p *phone) received(img *image.YCbCr, rot int) {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	if rot%180 != 0 {
+		w, h = h, w
+	}
+	p.mu.Lock()
+	p.inW, p.inH = w, h
+	p.mu.Unlock()
+}
+
+// view encuadra una imagen que ha llegado por WebRTC: el móvil la manda como sale de la
+// cámara, y el recorte, el zoom, el giro, el espejo y el color se ponen aquí. rot y
+// mirror son lo que dice el móvil que hay que hacerle para verla derecha.
+func (p *phone) view(img *image.YCbCr, rot int, mirror bool) *image.YCbCr {
+	p.mu.Lock()
+	a, w, h, zoom := p.fx, p.viewW, p.viewH, p.digitalZoom
+	p.mu.Unlock()
+	if p.session == "" { // una página de una versión anterior: ya viene encuadrada
+		if needsFX(a) {
+			applyFX(img, a)
+		}
+		return img
+	}
+	if mirror {
+		// Espejar antes del giro del usuario es lo mismo que espejar después girando al revés.
+		a.Mirror = !a.Mirror
+		rot -= 2 * a.Rotate
+	}
+	return viewFrame(img, rot, a, zoom, w, h)
 }
 
 // KickAll echa a todos (al renovar el enlace).
@@ -719,6 +872,7 @@ type phoneMsg struct {
 	RTCDbg   *string         `json:"rtcDbg"`
 	CamW     *int            `json:"camW"`
 	CamH     *int            `json:"camH"`
+	DZ       *bool           `json:"dz"`
 	Caps     json.RawMessage `json:"caps"`
 	Adjust   *Adjust         `json:"adjust"`
 }
@@ -727,7 +881,7 @@ func (e *Engine) onMessage(p *phone, m phoneMsg) {
 	switch m.T {
 	case "state":
 		p.mu.Lock()
-		wasVisible := p.visible
+		wasVisible, wasOn := p.visible, p.visible && p.live
 		if m.Visible != nil {
 			p.visible = *m.Visible
 		}
@@ -758,6 +912,9 @@ func (e *Engine) onMessage(p *phone, m phoneMsg) {
 		if m.HW != nil {
 			p.hw = *m.HW
 		}
+		if m.DZ != nil {
+			p.digitalZoom = *m.DZ
+		}
 		if m.Bitrate != nil {
 			p.bitrate = *m.Bitrate
 		}
@@ -776,6 +933,9 @@ func (e *Engine) onMessage(p *phone, m phoneMsg) {
 			p.caps = m.Caps
 		}
 		nowVisible := p.visible
+		if !wasOn && p.visible && p.live {
+			p.onAt = time.Now()
+		}
 		p.mu.Unlock()
 		if wasVisible != nowVisible {
 			e.kick()
@@ -855,14 +1015,17 @@ func (e *Engine) pipRectLocked(sc Scene) (int, int) {
 // con force).
 func (e *Engine) sendConfigs(force bool) {
 	s := getSettings()
+	h264, vp8 := h264OK(), vp8OK() // antes de coger e.mu: la primera vez tarda, y pararía el compositor
 	e.mu.Lock()
 	demand := e.demandLocked(s)
 	paused := e.frozen || e.covered
 	type job struct {
 		p   *phone
+		n   int
 		msg map[string]any
 	}
 	var jobs []job
+	e.cfgSeq++
 	for _, p := range e.phoneList() {
 		role, w, h := e.roleLocked(s, p.id)
 		fps := s.FPS
@@ -877,6 +1040,12 @@ func (e *Engine) sendConfigs(force bool) {
 		if d := s.Devices[p.id]; d != nil {
 			adj, name = d.Adjust, d.Name
 		}
+		// A pleno rendimiento: a este tamaño abre el móvil la cámara, aunque ahora no
+		// mire nadie y se mande poco (reabrirla cuesta un corte).
+		cw, ch := w, h
+		if role != "spare" && adj.Res > 0 && adj.Res < h {
+			cw, ch = (w*adj.Res/h+1)&^1, adj.Res
+		}
 		if !demand && role != "spare" {
 			w, h = 480, 270 // basta para la miniatura
 		} else if role != "spare" {
@@ -889,23 +1058,32 @@ func (e *Engine) sendConfigs(force bool) {
 			}
 		}
 		p.mu.Lock()
-		p.fx = adj
+		p.fx, p.viewW, p.viewH = adj, w, h
+		if p.askFPS != fps {
+			p.askFPS, p.askedAt = fps, time.Now()
+		}
 		p.mu.Unlock()
-		jobs = append(jobs, job{p, map[string]any{
-			"t": "config", "role": role, "w": w, "h": h, "fps": fps, "adjust": adj,
+		jobs = append(jobs, job{p, e.cfgSeq, map[string]any{
+			"t": "config", "role": role, "w": w, "h": h, "cw": cw, "ch": ch, "fps": fps, "adjust": adj,
 			"name": name, "pc": e.pcName, "frozen": e.frozen, "covered": e.covered,
-			"watched": len(e.consumers) > 0, "h264": h264OK(), "rtc": e.rtc != nil,
+			"watched": len(e.consumers) > 0, "h264": h264, "vp8": vp8, "rtc": e.rtc != nil,
 		}})
 	}
 	e.mu.Unlock()
 	for _, j := range jobs {
 		b, _ := json.Marshal(j.msg)
 		j.p.mu.Lock()
+		if j.n < j.p.sentN { // otra más nueva se ha adelantado
+			j.p.mu.Unlock()
+			continue
+		}
 		same := string(b) == j.p.sentCfg
-		j.p.sentCfg = string(b)
+		j.p.sentCfg, j.p.sentN = string(b), j.n
 		j.p.mu.Unlock()
 		if !same || force {
-			j.p.t.send(json.RawMessage(b))
+			// Van numeradas: por dos caminos a la vez una vieja puede llegar la última.
+			j.msg["n"] = j.n
+			j.p.t.sendBoth(j.msg)
 		}
 	}
 }
@@ -1215,6 +1393,7 @@ func (e *Engine) housekeeping() {
 		case <-beat.C:
 		}
 		e.shm.Beat()
+		e.rtcPulse()
 		if n++; n%4 != 0 {
 			continue
 		}
@@ -1479,7 +1658,7 @@ func (e *Engine) State() EngineState {
 			info.FPS, info.Kbps, info.CamFPS = 0, 0, 0
 		}
 		if p.frame != nil {
-			info.Width, info.Height = p.frame.Rect.Dx(), p.frame.Rect.Dy()
+			info.Width, info.Height = p.inW, p.inH
 		}
 		p.mu.Unlock()
 		if p.rtcLive.Load() {

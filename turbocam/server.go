@@ -94,6 +94,7 @@ func startServer(e *Engine, nonce string) (*Server, error) {
 	s.ln = newSniffListener(raw, s.tlsCfg)
 	// WebRTC por UDP en el mismo número de puerto. Si no se puede, el vídeo va por la
 	// conexión de siempre.
+	e.onText = s.onText
 	if h, err := newRTCHub(s.port); err == nil {
 		s.rtc = h
 		e.rtc = h
@@ -147,7 +148,7 @@ func (s *Server) Close() {
 	s.mu.Unlock()
 }
 
-const expiredPage = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>TurboCAM</title><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#0a0b12;color:#eceef8;font:16px system-ui;text-align:center;padding:24px;box-sizing:border-box"><div><div style="font-size:44px">📷</div><h2>Este enlace ya no funciona</h2><p style="color:#9196ae">Abre TurboCAM en el PC y escanea el código QR otra vez.</p></div>`
+const expiredPage = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>TurboCAM</title><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#101216;color:#eef0f3;font:16px system-ui;text-align:center;padding:24px;box-sizing:border-box"><div><div style="font-size:44px">📷</div><h2>Este enlace ya no funciona</h2><p style="color:#b3b8c2">Abre TurboCAM en el PC y escanea el código QR otra vez.</p></div>`
 
 func notFound(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -208,53 +209,6 @@ func via(r *http.Request) string {
 	return "direct"
 }
 
-// ---------- página y archivos ----------
-
-// phoneFiles: los archivos de la página y su tipo. Se fija a mano: en algunos Windows
-// el registro dice que .js es texto, y el navegador no ejecuta así un worker.
-var phoneFiles = map[string]string{
-	"phone.js":     "text/javascript; charset=utf-8",
-	"paint.js":     "text/javascript; charset=utf-8",
-	"encoder.js":   "text/javascript; charset=utf-8",
-	"sw.js":        "text/javascript; charset=utf-8",
-	"phone.css":    "text/css; charset=utf-8",
-	"logo.svg":     "image/svg+xml",
-	"icon-192.png": "image/png",
-	"icon-512.png": "image/png",
-}
-
-func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
-	b, _ := webFS.ReadFile("web/phone.html")
-	h := w.Header()
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; "+
-		"connect-src 'self'; style-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; "+
-		"object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
-	w.Write(b)
-}
-
-func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("file")
-	if name == "manifest.webmanifest" {
-		s.handleManifest(w, r)
-		return
-	}
-	ct, ok := phoneFiles[name]
-	if !ok {
-		notFound(w)
-		return
-	}
-	b, err := webFS.ReadFile("web/" + name)
-	if err != nil {
-		notFound(w)
-		return
-	}
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Write(b)
-}
-
 // handleManifest: la app para la pantalla de inicio apunta a este mismo enlace.
 func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 	base := "/c/" + r.PathValue("tok") + "/"
@@ -269,8 +223,8 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 		"id":               base,
 		"display":          "fullscreen",
 		"orientation":      "any",
-		"background_color": "#0a0b12",
-		"theme_color":      "#0a0b12",
+		"background_color": "#101216",
+		"theme_color":      "#101216",
 		"icons": []map[string]string{
 			{"src": base + "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
 			{"src": base + "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
@@ -285,6 +239,9 @@ type hello struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Model string `json:"model"`
+	// Session cambia cada vez que se abre la página: si es la misma, es que solo se ha
+	// rehecho la conexión y lo demás (WebRTC) sigue vivo.
+	Session string `json:"session"`
 }
 
 // cleanID deja solo letras y números (el id lo inventa la página del móvil).
@@ -415,12 +372,12 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		t.send(map[string]any{"t": "bye", "reason": "bad"})
 		return
 	}
-	p, err := s.e.addPhone(h.ID, cleanName(h.Name, 60), cleanName(h.Model, 80), via(r), t)
+	p, err := s.e.addPhone(h.ID, cleanName(h.Name, 60), cleanName(h.Model, 80), via(r), cleanID(h.Session), t)
 	if err != nil {
 		t.send(map[string]any{"t": "bye", "reason": "full"})
 		return
 	}
-	defer s.e.removePhone(p)
+	defer s.e.detach(p, t)
 	for {
 		// El móvil manda algo al menos cada 5 s; si se calla 30, se da por perdido.
 		c.SetReadDeadline(time.Now().Add(30 * time.Second))
@@ -476,7 +433,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t := &httpTransport{id: randHex(12), q: make(chan []byte, 256), done: make(chan struct{})}
-	p, err := s.e.addPhone(id, cleanName(q.Get("name"), 60), cleanName(q.Get("model"), 80), via(r), t)
+	p, err := s.e.addPhone(id, cleanName(q.Get("name"), 60), cleanName(q.Get("model"), 80), via(r), cleanID(q.Get("session")), t)
 	if err != nil {
 		http.Error(w, "demasiados móviles", http.StatusServiceUnavailable)
 		return
@@ -490,7 +447,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		delete(s.conns, t.id)
 		s.mu.Unlock()
 		t.close()
-		s.e.removePhone(p)
+		s.e.detach(p, t)
 	}()
 
 	h := w.Header()

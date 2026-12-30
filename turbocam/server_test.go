@@ -110,7 +110,7 @@ func TestServerPages(t *testing.T) {
 		t.Errorf("sin el secreto: %d", resp.StatusCode)
 	}
 	resp, body := get(r.url("https", "/c/"+r.tok+"/"))
-	if resp.StatusCode != 200 || !strings.Contains(body, "phone.js") {
+	if resp.StatusCode != 200 || !strings.Contains(body, `id="stage"`) {
 		t.Fatalf("página del móvil: %d", resp.StatusCode)
 	}
 	if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'self'") {
