@@ -1,7 +1,11 @@
 package main
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -25,5 +29,58 @@ func TestPlausibleList(t *testing.T) {
 	shrunk := strings.Repeat("||a.example^\n", 450)
 	if err := plausibleList(shrunk, []byte(good), true); err != nil {
 		t.Errorf("perder un 10 %% es normal: %v", err)
+	}
+}
+
+// uBlock Origin estrena la lista de cada año con su cabecera y sin filtros: eso no puede
+// parar la actualización de todas las demás. Una parte que tenía filtros y llega vacía es
+// otra cosa: se sigue con la que había.
+func TestNewPartWithoutRules(t *testing.T) {
+	head := "! Title: uBlock filters (2027)\n! License: x\n! New filters from January 2027 to ->\n"
+	var mu sync.Mutex
+	files := map[string]string{
+		"/f/filters.txt":      "! Title: x\n||uno.example^\n!#include filters-2026.txt\n!#include filters-2027.txt\n",
+		"/f/filters-2026.txt": "! Title: 2026\n" + strings.Repeat("||dos.example^\n", 200),
+		"/f/filters-2027.txt": head,
+	}
+	set := func(name, body string) { mu.Lock(); files[name] = body; mu.Unlock() }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Write([]byte(files[r.URL.Path]))
+	}))
+	defer srv.Close()
+	o := FetchOptions{CacheDir: t.TempDir(), Force: true}
+	get := func() (string, error) {
+		text, _, _, err := fetchCached(context.Background(), o, "x", srv.URL+"/f/filters.txt", 0)
+		return text, err
+	}
+
+	text, err := get()
+	if err != nil || strings.Count(text, "||dos.example^") != 200 {
+		t.Fatalf("una parte nueva sin filtros para la actualización: %v", err)
+	}
+	set("/f/filters-2027.txt", head+"||tres.example^\n")
+	if text, err = get(); err != nil || !strings.Contains(text, "||tres.example^") {
+		t.Errorf("al llegar su primer filtro no se coge: %v", err)
+	}
+	set("/f/filters-2026.txt", "! Title: 2026\n")
+	if text, err = get(); err != nil || strings.Count(text, "||dos.example^") != 200 {
+		t.Errorf("una parte que se queda vacía sustituye a la buena: %v", err)
+	}
+
+	// Sin nada en la caché: una respuesta vacía o que no es una lista sí es un error.
+	for _, body := range []string{"", "! solo un comentario\n"} {
+		set("/f/filters-2027.txt", body)
+		o.CacheDir = t.TempDir()
+		if _, err := get(); err == nil {
+			t.Errorf("%q no es una lista nueva: debería fallar", body)
+		}
+	}
+	// Y la lista principal sin filtros tampoco vale, aunque traiga su cabecera.
+	set("/f/filters.txt", "! Title: x\n")
+	o.CacheDir = t.TempDir()
+	if _, err := get(); err == nil {
+		t.Error("la lista principal ha llegado vacía y se da por buena")
 	}
 }

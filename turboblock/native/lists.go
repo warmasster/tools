@@ -190,6 +190,9 @@ func fetchCached(ctx context.Context, o FetchOptions, id, rawURL string, depth i
 			// Si lleva días rechazándose por encoger, se acepta: los autores pueden haber
 			// recortado la lista de verdad (y no se queda la vieja para siempre).
 			bad = plausibleList(body, cached, hasCache && time.Since(meta.Fetched) < 72*time.Hour)
+			if bad != nil && depth > 0 && emptyPart(body) && listRules(string(cached)) == 0 {
+				bad = nil
+			}
 		}
 		switch {
 		case err != nil && hasCache:
@@ -297,6 +300,14 @@ func plausibleList(body string, prev []byte, checkShrink bool) error {
 	}
 	return nil
 }
+
+// emptyPart: una parte (!#include) que trae su cabecera y todavía ningún filtro. uBlock
+// Origin estrena así la de cada año, y no por eso hay que dejar de actualizar las demás.
+func emptyPart(body string) bool {
+	return len(body) < maxListBytes && listRules(body) == 0 && titleRe.MatchString(body)
+}
+
+var titleRe = regexp.MustCompile(`(?mi)^! *Title: *\S`)
 
 // maxListBytes: tope de tamaño de una lista descargada.
 const maxListBytes = 64 << 20
