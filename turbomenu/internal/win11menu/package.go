@@ -162,13 +162,16 @@ func (p Package) Manifest() string {
 		trim(items), trim(bg))
 }
 
-// defaultLogo: PNG de 44x44 con el degradado violeta-cian.
+// defaultLogo: PNG de 44x44 en tinta con borde claro.
 func defaultLogo() []byte {
 	img := image.NewNRGBA(image.Rect(0, 0, 44, 44))
 	for y := 0; y < 44; y++ {
 		for x := 0; x < 44; x++ {
-			t := float64(x+y) / 86
-			img.Set(x, y, color.NRGBA{uint8(124 + t*(34-124)), uint8(58 + t*(211-58)), uint8(237 + t*(238-237)), 255})
+			c := color.NRGBA{16, 18, 22, 255}
+			if min(x, y) < 3 || max(x, y) > 40 {
+				c = color.NRGBA{238, 240, 243, 255}
+			}
+			img.Set(x, y, c)
 		}
 	}
 	var b bytes.Buffer

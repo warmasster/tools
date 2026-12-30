@@ -61,17 +61,17 @@
   const chk = '<i><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></i>';
 
   const KIND = {
-    video: { icon: "film", label: "Vídeo", color: "linear-gradient(135deg,#8b5cf6,#ec4899)" },
-    audio: { icon: "music", label: "Audio", color: "linear-gradient(135deg,#f59e0b,#ef4444)" },
-    image: { icon: "image", label: "Imagen", color: "linear-gradient(135deg,#06b6d4,#3b82f6)" },
-    pdf: { icon: "doc", label: "PDF", color: "linear-gradient(135deg,#ef4444,#f97316)" },
-    doc: { icon: "doc", label: "Documento", color: "linear-gradient(135deg,#3b82f6,#6366f1)" },
-    exe: { icon: "app", label: "Programa", color: "linear-gradient(135deg,#64748b,#334155)" },
-    archive: { icon: "archive", label: "Comprimido", color: "linear-gradient(135deg,#a16207,#ca8a04)" },
-    text: { icon: "doc", label: "Texto", color: "linear-gradient(135deg,#64748b,#475569)" },
-    folder: { icon: "folder", label: "Carpeta", color: "linear-gradient(135deg,#6366f1,#22d3ee)" },
-    drive: { icon: "drive", label: "Unidad", color: "linear-gradient(135deg,#475569,#1e293b)" },
-    other: { icon: "file", label: "Archivo", color: "linear-gradient(135deg,#475569,#334155)" },
+    video: { icon: "film", label: "Vídeo" },
+    audio: { icon: "music", label: "Audio" },
+    image: { icon: "image", label: "Imagen" },
+    pdf: { icon: "doc", label: "PDF" },
+    doc: { icon: "doc", label: "Documento" },
+    exe: { icon: "app", label: "Programa" },
+    archive: { icon: "archive", label: "Comprimido" },
+    text: { icon: "doc", label: "Texto" },
+    folder: { icon: "folder", label: "Carpeta" },
+    drive: { icon: "drive", label: "Unidad" },
+    other: { icon: "file", label: "Archivo" },
   };
   const ACT = {
     home: { label: "", icon: "bolt", w: 440 },
@@ -206,7 +206,7 @@
 
   function fileTile(kind) {
     const k = KIND[kind] || KIND.other;
-    return `<div class="tile" style="--tile:${k.color}">${ic(k.icon)}</div>`;
+    return `<div class="tile">${ic(k.icon)}</div>`;
   }
 
   function setHeader(job, extraSub) {
@@ -240,7 +240,7 @@
       if (files.length === 1) {
         const k = KIND[f.kind] || KIND.other;
         sub = f.isDir ? k.label : `${k.label}${f.ext ? " " + f.ext.toUpperCase() : ""} · <b>${fmtSize(f.size)}</b>`;
-        if (f.err) sub = `<span style="color:#fca5a5">${esc(f.err)}</span>`;
+        if (f.err) sub = `<span style="color:var(--bad)">${esc(f.err)}</span>`;
       } else {
         sub = `${job.total ? "<b>" + fmtSize(job.total) + "</b> en total · " : ""}${esc(files.slice(0, 3).map((x) => x.name).join(", "))}${files.length > 3 ? "…" : ""}`;
       }
@@ -266,7 +266,7 @@
   }
 
   function fail(msg, retry) {
-    setBody(`<div class="needbox"><div class="tile" style="--tile:linear-gradient(135deg,#f43f5e,#be123c);--tile-sh:rgba(244,63,94,.6)">${ic("alert")}</div><h3>No se ha podido</h3><p>${esc(msg)}</p></div>`);
+    setBody(`<div class="needbox"><div class="tile" style="--tile:var(--bad)">${ic("alert")}</div><h3>No se ha podido</h3><p>${esc(msg)}</p></div>`);
     setFoot(`<span class="grow"></span>${retry ? '<button class="btn ghost" id="f-retry">Reintentar</button>' : ""}<button class="btn primary" id="f-close">Cerrar</button>`);
     $("#f-close").onclick = close;
     if (retry) $("#f-retry").onclick = retry;
@@ -299,7 +299,7 @@
     setBody(`
       <div class="hero"><img src="logo.svg" alt=""><div><h1>Turbo<b>MENU</b></h1><p>Acciones rápidas en el clic derecho de cualquier archivo o carpeta.</p></div></div>
       <div class="status ${info.installed ? "ok" : "no"}">
-        <div class="tile sm" style="${info.installed ? "--tile:linear-gradient(135deg,#10b981,#0ea5e9)" : ""}">${ic(info.installed ? "check" : "bolt")}</div>
+        <div class="tile sm" style="${info.installed ? "--tile:var(--ok)" : ""}">${ic(info.installed ? "check" : "bolt")}</div>
         <div class="st"><b>${info.installed ? "Está en tu clic derecho" : "Aún no está en el clic derecho"}</b><span>${info.installed ? (info.modern ? "Busca «Turbo» al pulsar con el botón derecho." : "En Windows 11 está en «Mostrar más opciones» (o Mayús + clic derecho).") : "Añádelo para usarlo desde el Explorador."}</span></div>
         <button class="btn ${info.installed ? "ghost sm" : "primary sm"}" id="h-menu">${info.installed ? "Quitar" : "Añadir"}</button>
       </div>
@@ -368,7 +368,7 @@
 
   function needFFmpeg(again) {
     setBody(`<div class="needbox">
-      <div class="tile" style="--tile:${KIND.video.color}">${ic("film")}</div>
+      <div class="tile">${ic("film")}</div>
       <h3>Falta el motor de vídeo</h3>
       <p>Para trabajar con vídeo y audio, TurboMENU necesita FFmpeg. Se descarga una sola vez (unos 90 MB) de su página oficial y se queda guardado.</p>
       <div class="pbar" id="ff-bar" hidden><i></i></div>
@@ -388,7 +388,7 @@
 
   function needOffice() {
     setBody(`<div class="needbox">
-      <div class="tile" style="--tile:${KIND.doc.color}">${ic("doc")}</div>
+      <div class="tile">${ic("doc")}</div>
       <h3>Hace falta Office o LibreOffice</h3>
       <p>Para pasar documentos de Word, Excel o PowerPoint a PDF hace falta tener instalado Microsoft Office o LibreOffice (gratis). No se ha encontrado ninguno en este PC.</p>
     </div>`);
@@ -429,7 +429,7 @@
   }
 
   function optCard(o, selected) {
-    const iconHtml = o.brand ? `<span class="opt-ic brand" style="--oc:${o.color}">${esc(o.brand)}</span>` : o.icon ? `<span class="opt-ic" style="--oc:${o.color || "rgba(255,255,255,.1)"}">${ic(o.icon)}</span>` : "";
+    const iconHtml = o.brand ? `<span class="opt-ic brand">${esc(o.brand)}</span>` : o.icon ? `<span class="opt-ic">${ic(o.icon)}</span>` : "";
     return `<button class="opt ${selected ? "on" : ""} ${o.disabled ? "dis" : ""}" data-id="${esc(o.id)}" ${o.disabled ? 'title="' + esc(o.needs || "") + '"' : ""}>
       ${o.rec ? '<span class="rec">Recomendado</span>' : ""}
       <span class="opt-top">${iconHtml}<b>${esc(o.title)}</b></span>
@@ -545,10 +545,10 @@
     for (const g of groups) {
       html += `<div class="label">${esc(g.name || "Formatos")}<span class="gl"></span></div><div class="opts">`;
       html += g.items.map((t) => `<button class="opt fmt ${t.id === sel.target ? "on" : ""} ${t.disabled ? "dis" : ""}" data-id="${esc(t.id)}" title="${esc(t.desc)}">
-        <span class="ext">${esc(t.ext)}</span><span class="fd"><b>${esc(t.name)}${t.recent ? ' <small style="color:#a5b4fc;font-weight:600">· reciente</small>' : ""}</b><span>${esc(t.disabled ? t.needs : t.desc)}</span></span></button>`).join("");
+        <span class="ext">${esc(t.ext)}</span><span class="fd"><b>${esc(t.name)}${t.recent ? ' <small style="color:var(--txt);font-weight:600">· reciente</small>' : ""}</b><span>${esc(t.disabled ? t.needs : t.desc)}</span></span></button>`).join("");
       html += `</div>`;
     }
-    if (!targets.length) html = `<div class="needbox"><div class="tile" style="--tile:${KIND.other.color}">${ic("convert")}</div><h3>No hay conversiones para esto</h3><p>TurboMENU no sabe convertir este tipo de archivo a otro formato.</p></div>`;
+    if (!targets.length) html = `<div class="needbox"><div class="tile">${ic("convert")}</div><h3>No hay conversiones para esto</h3><p>TurboMENU no sabe convertir este tipo de archivo a otro formato.</p></div>`;
     html += `<div id="gifopts"></div>`;
     setBody(html);
     setFoot(targets.length ? `<span class="hint" id="cv-desc"></span><span class="grow"></span><button class="btn primary" id="go">${ic("convert")}Convertir</button>` : `<span class="grow"></span><button class="btn primary" id="f-close">Cerrar</button>`);
@@ -940,7 +940,7 @@
     const o = await api.GetOrigin(f.path);
     if (S.job !== job) return;
     if (!o || !o.marked) {
-      setBody(`<div class="needbox"><div class="tile" style="--tile:linear-gradient(135deg,#475569,#334155);--tile-sh:rgba(0,0,0,.4)">${ic("globe")}</div><h3>Sin origen registrado</h3><p>${esc((o && o.summary) || "Este archivo no tiene origen registrado.")}</p>${f.mod ? `<p class="dimtxt">Modificado el ${fmtDate(f.mod)}</p>` : ""}</div>`);
+      setBody(`<div class="needbox"><div class="tile">${ic("globe")}</div><h3>Sin origen registrado</h3><p>${esc((o && o.summary) || "Este archivo no tiene origen registrado.")}</p>${f.mod ? `<p class="dimtxt">Modificado el ${fmtDate(f.mod)}</p>` : ""}</div>`);
       setFoot(`<span class="grow"></span><button class="btn primary" id="f-close">Cerrar</button>`);
       $("#f-close").onclick = close;
       return fit();
@@ -981,7 +981,7 @@
     const kindTag = { service: "servicio", explorer: "Explorador", system: "sistema", critical: "sistema" };
     let html;
     if (!procs.length) {
-      html = `<div class="needbox"><div class="tile" style="--tile:linear-gradient(135deg,#10b981,#0ea5e9);--tile-sh:rgba(16,185,129,.5)">${ic("unlock")}</div><h3>Nada lo está bloqueando</h3><p>${isDrive ? "Ya se puede expulsar con seguridad." : "Ningún programa lo está usando ahora mismo: ya puedes borrarlo, moverlo o renombrarlo."}</p></div>`;
+      html = `<div class="needbox"><div class="tile" style="--tile:var(--ok)">${ic("unlock")}</div><h3>Nada lo está bloqueando</h3><p>${isDrive ? "Ya se puede expulsar con seguridad." : "Ningún programa lo está usando ahora mismo: ya puedes borrarlo, moverlo o renombrarlo."}</p></div>`;
     } else {
       html = `<div class="label">${plural(procs.length, "programa lo está usando", "programas lo están usando")}<span class="gl"></span></div>` +
         procs.map((p) => `<div class="proc" data-pid="${p.pid}"><div class="pi">${p.icon ? `<img src="${p.icon}" alt="">` : ic("app")}</div>
@@ -1145,8 +1145,8 @@
           case "Plan": {
             if (a[0] === "reduce") {
               if (kind === "image" || kind === "multi") return { kind: "image", origSize: job.total, image: { quality: 80, scales: [{ id: "100", title: "Original", sub: "4000 × 3000" }, { id: "75", title: "75 %", sub: "3000 × 2250" }, { id: "50", title: "50 %", sub: "2000 × 1500" }, { id: "25", title: "25 %", sub: "1000 × 750" }] } };
-              if (kind === "pdf") return { kind: "pdf", origSize: job.total, presets: [{ id: "screen", title: "Para leer en pantalla", sub: "Lo más ligero: ideal para enviar", est: 3145728, icon: "phone", color: "linear-gradient(135deg,#8b5cf6,#06b6d4)", rec: true }, { id: "print", title: "Para imprimir", sub: "Mantiene la nitidez de las imágenes", est: 9437184, icon: "doc", color: "linear-gradient(135deg,#475569,#334155)" }] };
-              return { kind: "video", info: "Vídeo MP4 · <b>45 MB</b> · 1080p · 2:31", needs: "ffmpeg", origSize: job.total, custom: true, presets: [{ id: "discord", title: "Para Discord", sub: "Menos de 10 MB", brand: "D", color: "#5865f2", est: 10066329, rec: true }, { id: "whatsapp", title: "Para WhatsApp", sub: "Menos de 16 MB", brand: "W", color: "#25d366", est: 16106127 }], qualities: [{ id: "high", title: "Alta", est: 28311552 }, { id: "medium", title: "Media", est: 15728640 }, { id: "low", title: "Baja", est: 7340032 }] };
+              if (kind === "pdf") return { kind: "pdf", origSize: job.total, presets: [{ id: "screen", title: "Para leer en pantalla", sub: "Lo más ligero: ideal para enviar", est: 3145728, icon: "phone", rec: true }, { id: "print", title: "Para imprimir", sub: "Mantiene la nitidez de las imágenes", est: 9437184, icon: "doc" }] };
+              return { kind: "video", info: "Vídeo MP4 · <b>45 MB</b> · 1080p · 2:31", needs: "ffmpeg", origSize: job.total, custom: true, presets: [{ id: "discord", title: "Para Discord", sub: "Menos de 10 MB", brand: "D", est: 10066329, rec: true }, { id: "whatsapp", title: "Para WhatsApp", sub: "Menos de 16 MB", brand: "W", est: 16106127 }], qualities: [{ id: "high", title: "Alta", est: 28311552 }, { id: "medium", title: "Media", est: 15728640 }, { id: "low", title: "Baja", est: 7340032 }] };
             }
             return { kind: "video", targets: [{ id: "mp4", ext: "mp4", name: "MP4", desc: "Se ve en todas partes", group: "Vídeo", recent: true }, { id: "webm", ext: "webm", name: "WEBM", desc: "Ideal para webs, más ligero", group: "Vídeo" }, { id: "mkv", ext: "mkv", name: "MKV", desc: "Guarda varias pistas y subtítulos", group: "Vídeo" }, { id: "mov", ext: "mov", name: "MOV", desc: "Para Mac y edición", group: "Vídeo" }, { id: "gif", ext: "gif", name: "GIF animado", desc: "Para mandar como animación", group: "Animación", gif: true }, { id: "mp3", ext: "mp3", name: "MP3", desc: "Solo el sonido, compatible con todo", group: "Solo audio" }, { id: "m4a", ext: "m4a", name: "M4A", desc: "Solo el sonido, mejor calidad", group: "Solo audio" }, { id: "wav", ext: "wav", name: "WAV", desc: "Sin pérdida, pesa mucho", group: "Solo audio" }] };
           }

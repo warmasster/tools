@@ -224,7 +224,7 @@ func newQRSession(mode string, paths []string, dest string, onChange func()) (*q
 	return s, nil
 }
 
-const expiredPage = `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#0a0b12;color:#eceef8;font:16px system-ui;text-align:center"><div><div style="font-size:44px">⏳</div><h2>Este enlace ya no funciona</h2><p style="color:#9196ae">Se cerró la ventana en el PC. Pide un QR nuevo.</p></div>`
+const expiredPage = `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#101216;color:#eef0f3;font:16px system-ui;text-align:center"><div><div style="font-size:44px">⏳</div><h2>Este enlace ya no funciona</h2><p style="color:#b3b8c2">Se cerró la ventana en el PC. Pide un QR nuevo.</p></div>`
 
 // qrNoNetwork deja el servidor solo en local, sin túnel ni UPnP (para las pruebas).
 var qrNoNetwork = false

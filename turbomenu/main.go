@@ -157,7 +157,7 @@ func runWindow(job *Job, idle bool) {
 		MinHeight:        200,
 		Frameless:        true,
 		StartHidden:      true,
-		BackgroundColour: &options.RGBA{R: 14, G: 15, B: 24, A: 255},
+		BackgroundColour: &options.RGBA{R: 16, G: 18, B: 22, A: 255},
 		AssetServer:      &assetserver.Options{Assets: assets},
 		OnStartup:        app.startup,
 		OnDomReady:       app.domReady,

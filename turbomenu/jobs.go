@@ -25,7 +25,6 @@ type PlanOpt struct {
 	Est      int64  `json:"est,omitempty"`
 	Icon     string `json:"icon,omitempty"`
 	Brand    string `json:"brand,omitempty"`
-	Color    string `json:"color,omitempty"`
 	Rec      bool   `json:"rec,omitempty"`
 	Disabled bool   `json:"disabled,omitempty"`
 	Needs    string `json:"needs,omitempty"`
@@ -226,8 +225,8 @@ func (a *App) planReduce(p *Plan, files []FileInfo, gen int) {
 			p.Info = mediaSub(in)
 		}
 		p.Presets = []PlanOpt{
-			{ID: "discord", Title: "Para Discord", Sub: "Menos de 10 MB", Brand: "D", Color: "#5865f2", Rec: true},
-			{ID: "whatsapp", Title: "Para WhatsApp", Sub: "Menos de 16 MB", Brand: "W", Color: "#25d366"},
+			{ID: "discord", Title: "Para Discord", Sub: "Menos de 10 MB", Brand: "D", Rec: true},
+			{ID: "whatsapp", Title: "Para WhatsApp", Sub: "Menos de 16 MB", Brand: "W"},
 		}
 		if p.Kind == "audio" {
 			p.Presets = nil
@@ -260,13 +259,13 @@ func (a *App) planReduce(p *Plan, files []FileInfo, gen int) {
 		a.planImageReduce(p, files)
 	case "pdf":
 		p.Presets = []PlanOpt{
-			{ID: "screen", Title: "Para leer en pantalla", Sub: "Lo más ligero: ideal para enviarlo", Icon: "phone", Color: "linear-gradient(135deg,#8b5cf6,#06b6d4)", Rec: true},
-			{ID: "print", Title: "Para imprimir", Sub: "Mantiene la nitidez de las imágenes", Icon: "doc", Color: "linear-gradient(135deg,#475569,#334155)"},
+			{ID: "screen", Title: "Para leer en pantalla", Sub: "Lo más ligero: ideal para enviarlo", Icon: "phone", Rec: true},
+			{ID: "print", Title: "Para imprimir", Sub: "Mantiene la nitidez de las imágenes", Icon: "doc"},
 		}
 	default:
 		p.Kind = "zip"
 		name := zipName(files)
-		p.Presets = []PlanOpt{{ID: "zip", Title: "Comprimir en «" + name + "»", Icon: "archive", Color: "linear-gradient(135deg,#a16207,#ca8a04)", Rec: true,
+		p.Presets = []PlanOpt{{ID: "zip", Title: "Comprimir en «" + name + "»", Icon: "archive", Rec: true,
 			Sub: "Lo empaqueta todo en un único archivo comprimido, que se abre en cualquier PC."}}
 		if len(files) == 1 && !files[0].IsDir {
 			p.Notes = append(p.Notes, PlanNote{Text: "Este tipo de archivo no se puede reducir por dentro; comprimirlo en ZIP es lo único que ayuda (a veces poco)."})

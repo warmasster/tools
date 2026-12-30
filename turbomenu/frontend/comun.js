@@ -16,10 +16,12 @@
     }
   }, true);
 
-  let antes = "", cuando = 0;
+  let antes = "", cuando = 0, tocado = 0;
+  for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => { tocado = performance.now(); }, true);
   function avisa(t) {
-    if (t === antes && Date.now() - cuando < 8000) return; // algo que falla cada segundo no llena la pantalla
-    antes = t; cuando = Date.now();
+    // Algo que falla cada segundo no llena la pantalla; si se ha vuelto a pulsar, se vuelve a decir.
+    if (t === antes && tocado <= cuando && performance.now() - cuando < 8000) return;
+    antes = t; cuando = performance.now();
     if (window.avisar) window.avisar(t);
   }
   /** Un error interno del programa («TypeError: …») no le dice nada a nadie: se cuenta normal. */
