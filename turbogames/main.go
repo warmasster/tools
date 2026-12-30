@@ -47,7 +47,7 @@ func main() {
 		MinWidth:         1000,
 		MinHeight:        660,
 		Frameless:        true,
-		BackgroundColour: &options.RGBA{R: 10, G: 11, B: 18, A: 255},
+		BackgroundColour: &options.RGBA{R: 16, G: 18, B: 22, A: 255},
 		AssetServer:      &assetserver.Options{Assets: assets, Handler: app.images},
 		OnStartup:        app.startup,
 		OnShutdown:       func(context.Context) { app.shutdownClip(); app.stopWorkshop() },

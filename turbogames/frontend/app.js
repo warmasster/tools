@@ -108,7 +108,7 @@
   };
 
   const display = (a) => a.alias || a.persona || a.name;
-  const AVC = ["#8b5cf6", "#6366f1", "#0ea5e9", "#14b8a6", "#f59e0b", "#ec4899", "#22c55e", "#ef4444", "#a855f7", "#06b6d4"];
+  const AVC = ["#2a303a", "#343b47", "#3f4754", "#4a5362", "#565f70"];
   function hash(s) { let h = 2166136261; for (const c of String(s)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
   function initials(s) {
     const w = String(s || "?").replace(/[_\-.]+/g, " ").trim().split(/\s+/);
@@ -824,7 +824,7 @@
     const playLabel = best && !best.active ? `Jugar con ${esc(display(best))}` : (g.installed ? "Jugar" : "Instalar");
     const row = (sid, persona, sub, hours) => {
       const a = S.accounts.find((x) => x.steamId === sid);
-      const av = a ? avatarHTML(a, "sm", false) : `<div class="av sm" style="--avc:#475569"><span>${esc(initials(persona || "?"))}</span></div>`;
+      const av = a ? avatarHTML(a, "sm", false) : `<div class="av sm" style="--avc:#343b47"><span>${esc(initials(persona || "?"))}</span></div>`;
       const name = a ? display(a) : (persona || "Cuenta sin guardar");
       return `<div class="pitem">${av}<div style="min-width:0"><div class="pn">${esc(name)}${a && a.active ? ' <span class="chip live" style="margin-left:4px">En uso</span>' : ""}</div><div class="ps">${esc(sub)}</div></div><span class="ph">${esc(hours || "—")}</span>${a ? `<button class="btn ghost xs" data-play-as="${esc(a.key)}" title="${a.active ? "Jugar" : "Cambiar a esta cuenta y jugar"}">${ic("play")}</button>` : "<span></span>"}</div>`;
     };
@@ -1779,13 +1779,15 @@
   }, true);
 
   // ---------- ficha de un preset ----------
+  const pmTried = new Map(); // mod -> cuándo se preguntó por él: esto lo llama la ficha al dibujarse, y sin apuntarlo se llamarían sin parar
   async function loadPresetMods(p) {
-    const ids = p.mods.map((m) => m.id).filter((id) => !MS.pmods.has(id));
+    const now = Date.now(), ids = p.mods.map((m) => m.id).filter((id) => !MS.pmods.has(id) && now - (pmTried.get(id) || 0) > 30_000);
     if (!ids.length) return;
+    for (const id of ids) pmTried.set(id, now);
     try {
       const list = await api.ModDetails(p.appid, ids);
       for (const m of list || []) MS.pmods.set(m.id, m);
-    } catch { }
+    } catch { return; } // no hay nada nuevo que enseñar
     if (MS.sel && MS.sel.kind === "preset" && MS.sel.id === p.id) renderModDetail();
   }
   function renderPresetDetail(box) {
@@ -2454,7 +2456,7 @@
     if (/\d/.test(pw)) s++;
     if (/[^\w\s]/.test(pw)) s++;
     const lvl = pw.length < 12 ? 0 : Math.min(4, Math.max(1, Math.round(s * 4 / 6)));
-    return { lvl, label: ["Muy corta", "Débil", "Aceptable", "Buena", "Muy buena"][lvl], color: ["#f87171", "#f97316", "#fbbf24", "#34d399", "#22d3ee"][lvl] };
+    return { lvl, label: ["Muy corta", "Débil", "Aceptable", "Buena", "Muy buena"][lvl], color: ["#ff8f85", "#ff8f85", "#f0b849", "#62d49c", "#62d49c"][lvl] };
   }
 
   let vaultThen = null;
@@ -2547,7 +2549,7 @@
     const draw = () => {
       const left = Math.max(0, S.vault.locksIn | 0);
       const mm = Math.floor(left / 60), ss = String(left % 60).padStart(2, "0");
-      pop.innerHTML = `<div class="pop-head"><div class="tile" style="--tile:linear-gradient(135deg,#22d3ee,#6366f1)">${ic("unlock")}</div><div><b>Bóveda abierta</b><span>Se cierra sola en ${mm}:${ss}</span></div></div>
+      pop.innerHTML = `<div class="pop-head"><div class="tile">${ic("unlock")}</div><div><b>Bóveda abierta</b><span>Se cierra sola en ${mm}:${ss}</span></div></div>
         <button class="mi" data-v="lock">${ic("lock")}Cerrar ahora</button>
         <button class="mi" data-v="change">${ic("key")}Cambiar la contraseña maestra</button>
         <hr><button class="mi danger" data-v="destroy">${ic("trash")}Borrar la bóveda…</button>`;
