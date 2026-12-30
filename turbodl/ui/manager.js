@@ -146,8 +146,8 @@ function drawSegments(canvas, segments, size, done, finished, status) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   const paused = status === 'paused' || status === 'error';
-  const base = finished ? '#2fbf71' : paused ? '#8b95a8' : '#3f7cf0';
-  const bright = '#86b1ff';
+  const base = finished ? '#62d49c' : paused ? '#6c7381' : '#b3b8c2';
+  const bright = '#eef0f3';
 
   if (finished) { ctx.fillStyle = base; ctx.fillRect(0, 0, w, h); return; }
   if (!size) {
@@ -169,7 +169,7 @@ function drawSegments(canvas, segments, size, done, finished, status) {
       ctx.fillRect(Math.max(0, x1 - 1), 0, 2, h);
     }
     if (start > 0) { // separación entre segmentos
-      ctx.fillStyle = 'rgba(14,16,21,.9)';
+      ctx.fillStyle = 'rgba(16,18,22,.9)';
       ctx.fillRect(x0, 0, 1, h);
     }
   }

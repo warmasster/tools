@@ -29,12 +29,13 @@ const bar = (x, y) => x >= 0.22 && x <= 0.78 && y >= 0.80 && y <= 0.87;
 const lines = (x, y) => (y >= 0.27 && y <= 0.31 && x >= 0.16 && x <= 0.33) || (y >= 0.37 && y <= 0.41 && x >= 0.10 && x <= 0.33);
 
 function pixel(x, y) {
-  if (!inRoundRect(x, y, 0.22)) return null;
-  if (inPolygon(x, y, arrow) || bar(x, y)) return [255, 255, 255];
-  if (lines(x, y)) return [191, 219, 254];
-  // Degradado azul → violeta.
-  const t = (x + y) / 2;
-  return [Math.round(37 + t * 87), Math.round(99 - t * 41), Math.round(235 + t * 2)];
+  if (!inRoundRect(x, y, 0.155)) return null;
+  if (inPolygon(x, y, arrow) || bar(x, y)) return [238, 240, 243];
+  if (lines(x, y)) return [141, 148, 161];
+  // Tinta, con un filo gris para que se vea también sobre una barra oscura.
+  const m = 0.025, k = 1 - 2 * m;
+  const dentro = x >= m && x <= 1 - m && y >= m && y <= 1 - m && inRoundRect((x - m) / k, (y - m) / k, 0.137);
+  return dentro ? [16, 18, 22] : [65, 72, 86];
 }
 
 function render(size) {

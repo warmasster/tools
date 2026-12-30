@@ -759,7 +759,7 @@ async function updateBadge() {
   const [s, all] = await Promise.all([getSettings(), db.getAll('downloads')]);
   const n = all.filter((r) => ACTIVE.includes(r.status)).length;
   await chrome.action.setBadgeText({ text: n ? String(n) : s.enabled ? '' : 'OFF' });
-  await chrome.action.setBadgeBackgroundColor({ color: s.enabled ? '#3b82f6' : '#6b7280' });
+  await chrome.action.setBadgeBackgroundColor({ color: s.enabled ? '#eef0f3' : '#6b7280' });
   await chrome.action.setTitle({
     title: `TurboDL · ${s.enabled ? 'interceptación activada' : 'interceptación desactivada'}${n ? ` · ${n} activa(s)` : ''}`,
   });

@@ -1,26 +1,19 @@
 /* Tema oscuro compartido por el gestor y el popup. */
-:root {
-  color-scheme: dark;
-  --bg: #0e1015;
-  --surface: #161921;
-  --surface-2: #1d212b;
-  --surface-3: #252a36;
-  --border: #2a3040;
-  --text: #e7e9ef;
-  --muted: #98a1b3;
-  --faint: #8a93a8;
-  --accent: #4f8cff;
-  --accent-2: #7c5cff;
-  --accent-soft: rgba(79, 140, 255, 0.14);
-  --ok: #2fbf71;
-  --ok-soft: rgba(47, 191, 113, 0.14);
-  --warn: #f2b33d;
-  --warn-soft: rgba(242, 179, 61, 0.12);
-  --danger: #f05d5e;
-  --danger-soft: rgba(240, 93, 94, 0.13);
-  --radius: 12px;
-  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+:root { /* los colores, en tinta.css */
+  --surface: var(--panel);
+  --surface-2: var(--panel2);
+  --surface-3: var(--alto);
+  --border: var(--brd);
+  --text: var(--txt);
+  --faint: var(--dim);
+  --accent: var(--txt);
+  --accent-soft: rgba(238, 240, 243, .1);
+  --ok-soft: rgba(98, 212, 156, .14);
+  --warn-soft: rgba(240, 184, 73, .12);
+  --danger: var(--bad);
+  --danger-soft: rgba(255, 143, 133, .13);
+  --radius: 5px;
+  --font: var(--letra);
 }
 
 * { box-sizing: border-box; }
@@ -39,12 +32,12 @@ button, input, textarea { font: inherit; color: inherit; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 32px; padding: 0 12px;
-  border: 1px solid var(--border); border-radius: 8px;
+  border: 1px solid var(--border); border-radius: 5px;
   background: var(--surface-2); color: var(--text);
   cursor: pointer; white-space: nowrap;
   transition: background .12s, border-color .12s, transform .06s;
 }
-.btn:hover { background: var(--surface-3); border-color: #3a4256; }
+.btn:hover { background: var(--surface-3); border-color: var(--brd2); }
 .btn:active { transform: translateY(1px); }
 .btn:disabled { opacity: .45; cursor: default; transform: none; }
 .btn:focus-visible, .switch input:focus-visible + span, input:focus-visible, textarea:focus-visible {
@@ -52,18 +45,18 @@ button, input, textarea { font: inherit; color: inherit; }
 }
 .btn.primary {
   border-color: transparent;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: #fff; font-weight: 600;
+  background: var(--accent);
+  color: var(--sobre); font-weight: 600;
 }
-.btn.primary:hover { filter: brightness(1.08); }
-.btn.danger:hover { background: var(--danger-soft); border-color: var(--danger); color: #ffb3b3; }
+.btn.primary:hover { background: #fff; }
+.btn.danger:hover { background: var(--danger-soft); border-color: var(--danger); color: var(--bad); }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
 .btn.ghost:hover { background: var(--surface-2); color: var(--text); }
 .btn svg { width: 16px; height: 16px; flex: none; }
 
 input[type=text], input[type=number], input[type=url], textarea, select {
   width: 100%;
-  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 5px;
   padding: 7px 10px; outline: none;
 }
 input:focus, textarea:focus { border-color: var(--accent); }
@@ -73,15 +66,15 @@ textarea { resize: vertical; min-height: 64px; font-family: var(--mono); font-si
 .switch { position: relative; display: inline-flex; flex: none; cursor: pointer; }
 .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
 .switch span {
-  width: 40px; height: 22px; border-radius: 22px; background: var(--surface-3);
+  width: 40px; height: 22px; border-radius: 5px; background: var(--surface-3);
   border: 1px solid var(--border); transition: background .15s;
 }
 .switch span::after {
   content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
-  border-radius: 50%; background: #c9cfdb; transition: transform .15s, background .15s;
+  border-radius: 3px; background: var(--muted); transition: transform .15s, background .15s;
 }
 .switch input:checked + span { background: var(--accent); border-color: var(--accent); }
-.switch input:checked + span::after { transform: translateX(18px); background: #fff; }
+.switch input:checked + span::after { transform: translateX(18px); background: var(--sobre); }
 
 /* Campos de ajustes */
 .field { display: grid; gap: 6px; }
@@ -100,5 +93,5 @@ select { height: 34px; padding: 0 8px; cursor: pointer; }
 
 kbd {
   font-family: var(--mono); font-size: 11.5px; padding: 1px 6px;
-  background: var(--surface-3); border: 1px solid var(--border); border-radius: 5px;
+  background: var(--surface-3); border: 1px solid var(--border); border-radius: 3px;
 }
