@@ -8,17 +8,17 @@ type Category struct {
 }
 
 var categories = []Category{
-	{"otros", "Otros", "#5b6478"},
-	{"video", "Vídeo", "#8b5cf6"},
-	{"imagen", "Imágenes", "#22d3ee"},
-	{"audio", "Música y audio", "#fb923c"},
-	{"juegos", "Datos de juegos", "#fbbf24"},
-	{"comprimidos", "Comprimidos e imágenes de disco", "#f87171"},
-	{"programas", "Programas", "#6366f1"},
-	{"documentos", "Documentos", "#34d399"},
-	{"codigo", "Código", "#a3e635"},
-	{"ia", "Modelos de IA", "#e879f9"},
-	{"sistema", "Temporales, cachés y registros", "#94a3b8"},
+	{"otros", "Otros", "#373d48"},
+	{"video", "Vídeo", "#f4f5f7"},
+	{"imagen", "Imágenes", "#dfe2e7"},
+	{"audio", "Música y audio", "#8e95a3"},
+	{"juegos", "Datos de juegos", "#cacfd6"},
+	{"comprimidos", "Comprimidos e imágenes de disco", "#a1a8b4"},
+	{"programas", "Programas", "#b5bbc5"},
+	{"documentos", "Documentos", "#7b8391"},
+	{"codigo", "Código", "#69717f"},
+	{"ia", "Modelos de IA", "#585f6d"},
+	{"sistema", "Temporales, cachés y registros", "#474e5b"},
 }
 
 var extCategory = map[string]uint8{}

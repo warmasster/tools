@@ -109,7 +109,7 @@
     scanning: false,
     showMap: false,
   };
-  const catColor = (k) => (S.cats[k] || S.cats[0] || { color: "#5b6478" }).color;
+  const catColor = (k) => (S.cats[k] || S.cats[0] || { color: "#373d48" }).color;
   const catLabel = (k) => (S.cats[k] || { label: "Otros" }).label;
 
   // ---------- vistas ----------
@@ -790,23 +790,8 @@
     } catch { }
   }
 
-  function shade(hex, f) {
-    const n = parseInt(hex.slice(1), 16);
-    let r = n >> 16, g = (n >> 8) & 255, b = n & 255;
-    if (f > 0) { r += (255 - r) * f; g += (255 - g) * f; b += (255 - b) * f; }
-    else { r *= 1 + f; g *= 1 + f; b *= 1 + f; }
-    return `rgb(${r | 0},${g | 0},${b | 0})`;
-  }
-  const shadeCache = {};
-  function cushion(ctx, color, x, y, w, h) {
-    let c = shadeCache[color];
-    if (!c) c = shadeCache[color] = [shade(color, 0.32), color, shade(color, -0.42)];
-    if (w < 6 || h < 6) { ctx.fillStyle = c[1]; ctx.fillRect(x, y, w, h); return; }
-    const g = ctx.createLinearGradient(x, y, x + w * 0.7, y + h);
-    g.addColorStop(0, c[0]); g.addColorStop(0.45, c[1]); g.addColorStop(1, c[2]);
-    ctx.fillStyle = g;
-    ctx.fillRect(x, y, w, h);
-  }
+  // Letra oscura sobre los grises claros y clara sobre los oscuros.
+  const sobre = (hex) => (parseInt(hex.slice(1, 3), 16) > 120 ? "#101216" : "#eef0f3");
 
   function worst(row, sum, side) {
     let mx = 0, mn = Infinity;
@@ -853,13 +838,13 @@
     for (const c of [$("#tm"), $("#tm-hl")]) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
     const ctx = $("#tm").getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = "#07080d";
+    ctx.fillStyle = "#101216";
     ctx.fillRect(0, 0, w, h);
     TM.rects = [];
     const d = TM.data;
     $("#tm-empty").hidden = !!(d && d.s > 0);
     if (!d || d.s <= 0) { drawHL(); return; }
-    ctx.font = "600 11px 'Segoe UI Variable Text', 'Segoe UI', sans-serif";
+    ctx.font = "600 11px Hanken, 'Segoe UI', sans-serif";
     ctx.textBaseline = "middle";
     const node = (n, x, y, w, h, depth, parent) => {
       if (w < 0.5 || h < 0.5) return;
@@ -869,14 +854,14 @@
       if (n.d && n.c && n.c.length) {
         let ix = x, iy = y, iw = w, ih = h;
         if (depth > 0) {
-          ctx.fillStyle = depth % 2 ? "#161927" : "#1c2032";
+          ctx.fillStyle = depth % 2 ? "#171a20" : "#1e222a";
           ctx.fillRect(x, y, w - 1, h - 1);
           if (w > 56 && h > 40 && depth <= 5) {
             ctx.fillStyle = "rgba(255,255,255,.07)";
             ctx.fillRect(x, y, w - 1, 16);
             ctx.save();
             ctx.beginPath(); ctx.rect(x + 4, y, w - 10, 16); ctx.clip();
-            ctx.fillStyle = S.hlCat >= 0 ? "#6b7190" : "#c9cce0";
+            ctx.fillStyle = S.hlCat >= 0 ? "#8d94a1" : "#b3b8c2";
             ctx.fillText(n.n || "", x + 6, y + 8.5);
             ctx.restore();
             iy += 17; ih -= 18; ix += 1; iw -= 3;
@@ -887,20 +872,15 @@
         for (const [c, cx, cy, cw, ch] of out) node(c, cx, cy, cw, ch, depth + 1, r);
         return;
       }
+      const color = n.i < 0 ? "#262b34" : n.d ? "#414856" : catColor(n.k);
       ctx.globalAlpha = dim ? 0.16 : 1;
-      if (n.i < 0) {
-        ctx.fillStyle = "#232738";
-        ctx.fillRect(x, y, w - 1, h - 1);
-      } else if (n.d) {
-        cushion(ctx, "#3a4160", x, y, w - 1, h - 1);
-      } else {
-        cushion(ctx, catColor(n.k), x, y, w - 1, h - 1);
-      }
+      ctx.fillStyle = color;
+      ctx.fillRect(x, y, w - 1, h - 1);
       ctx.globalAlpha = 1;
       if (w > 70 && h > 22 && n.i >= 0 && !dim) {
         ctx.save();
         ctx.beginPath(); ctx.rect(x + 3, y, w - 8, h); ctx.clip();
-        ctx.fillStyle = "rgba(0,0,0,.55)";
+        ctx.fillStyle = sobre(color);
         ctx.fillText(n.n || "", x + 6, y + 10.5);
         ctx.restore();
       }
@@ -925,12 +905,12 @@
     const outline = (r, color, lw) => { ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.strokeRect(r.x + lw / 2, r.y + lw / 2, Math.max(0, r.w - lw - 1), Math.max(0, r.h - lw - 1)); };
     if (TM.selected != null) {
       const r = TM.rects.find((x) => x.n.i === TM.selected);
-      if (r) { ctx.fillStyle = "rgba(255,255,255,.12)"; ctx.fillRect(r.x, r.y, r.w - 1, r.h - 1); outline(r, "#fff", 2); }
+      if (r) { ctx.fillStyle = "rgba(255,255,255,.12)"; ctx.fillRect(r.x, r.y, r.w - 1, r.h - 1); outline(r, "#101216", 4); outline(r, "#fff", 2); }
     }
     const h = TM.hover;
     if (h) {
-      if (h.parent && h.parent.depth > 0) outline(h.parent, "rgba(196,181,253,.55)", 1);
-      outline(h, "rgba(255,255,255,.9)", 1.5);
+      if (h.parent && h.parent.depth > 0) outline(h.parent, "rgba(238,240,243,.45)", 1);
+      outline(h, "#101216", 3); outline(h, "#fff", 1.5);
     }
   }
   function pathInMap(r) {
@@ -948,7 +928,7 @@
     const parts = pathInMap(r);
     const name = r.n.i < 0 ? "Archivos pequeños" : r.n.n;
     const where = (r.n.i < 0 ? parts : parts.slice(0, -1)).join("\\");
-    const color = r.n.i < 0 ? "#232738" : r.n.d ? "#6366f1" : catColor(r.n.k);
+    const color = r.n.i < 0 ? "#262b34" : r.n.d ? "#414856" : catColor(r.n.k);
     const kind = r.n.i < 0 ? "varios archivos" : r.n.d ? "carpeta" : catLabel(r.n.k).toLowerCase();
     tip.innerHTML = `<b>${esc(name)}</b>${where ? `<div class="tp">${esc(where)}</div>` : ""}<div class="tz"><i style="background:${color}"></i><em>${fmtBytes(r.n.s)}</em><span>${pct(r.n.s, TM.data.s)} · ${esc(kind)}</span></div>`;
     tip.hidden = false;
@@ -1032,9 +1012,9 @@
         <div class="big">${n}<small>${u} libres</small></div><div class="sub">de ${fmtBytes(s.total)} en total</div>
         <div class="stack"><i class="s1" style="width:${w(s.scanned)}"></i><i class="s2" style="width:${w(other)}"></i><i class="s3" style="flex:1"></i></div>
         <div class="legend">
-          <div class="lg"><i style="background:var(--grad)"></i><span>Archivos analizados</span><b>${fmtBytes(s.scanned)}</b></div>
-          <div class="lg"><i style="background:#475069"></i><span>Sistema y sin acceso</span><b>${fmtBytes(other)}</b></div>
-          <div class="lg"><i style="background:rgba(255,255,255,.12)"></i><span>Libre</span><b>${fmtBytes(s.free)}</b></div>
+          <div class="lg"><i style="background:var(--txt)"></i><span>Archivos analizados</span><b>${fmtBytes(s.scanned)}</b></div>
+          <div class="lg"><i style="background:var(--dim)"></i><span>Sistema y sin acceso</span><b>${fmtBytes(other)}</b></div>
+          <div class="lg"><i style="background:var(--alto)"></i><span>Libre</span><b>${fmtBytes(s.free)}</b></div>
         </div>`;
     } else {
       const [n, u] = splitBytes(s.scanned);
@@ -1042,9 +1022,9 @@
         <div class="big">${n}<small>${u}</small></div><div class="sub">${pct(s.scanned, s.total)} del disco ${esc(vol)} · quedan ${fmtBytes(s.free)} libres</div>
         <div class="stack"><i class="s1" style="width:${w(s.scanned)}"></i><i class="s2" style="width:${w(other)}"></i><i class="s3" style="flex:1"></i></div>
         <div class="legend">
-          <div class="lg"><i style="background:var(--grad)"></i><span>Esta carpeta</span><b>${fmtBytes(s.scanned)}</b></div>
-          <div class="lg"><i style="background:#475069"></i><span>Resto del disco</span><b>${fmtBytes(other)}</b></div>
-          <div class="lg"><i style="background:rgba(255,255,255,.12)"></i><span>Libre</span><b>${fmtBytes(s.free)}</b></div>
+          <div class="lg"><i style="background:var(--txt)"></i><span>Esta carpeta</span><b>${fmtBytes(s.scanned)}</b></div>
+          <div class="lg"><i style="background:var(--dim)"></i><span>Resto del disco</span><b>${fmtBytes(other)}</b></div>
+          <div class="lg"><i style="background:var(--alto)"></i><span>Libre</span><b>${fmtBytes(s.free)}</b></div>
         </div>`;
     }
     html += `<div class="stats"><span><b>${count(s.files)}</b> archivos</span><span><b>${count(s.dirs)}</b> carpetas</span><span>analizado ${ago(s.when)}</span></div>`;
