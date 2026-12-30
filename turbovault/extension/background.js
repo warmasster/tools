@@ -168,7 +168,7 @@ function setState(patch) {
   const open = state.agent && state.unlocked;
   chrome.action.setIcon({ path: open ? { 16: 'icons/open-16.png', 24: 'icons/open-24.png', 32: 'icons/open-32.png' } : { 16: 'icons/locked-16.png', 24: 'icons/locked-24.png', 32: 'icons/locked-32.png' } }).catch(() => {});
   chrome.action.setBadgeText({ text: state.agent && state.unlocked && !state.paired ? '!' : '' }).catch(() => {});
-  chrome.action.setBadgeBackgroundColor({ color: '#f59e0b' }).catch(() => {});
+  chrome.action.setBadgeBackgroundColor({ color: '#f0b849' }).catch(() => {});
   chrome.action.setTitle({ title: !state.agent ? 'TurboVAULT: sin conexión' : state.unlocked ? (state.paired ? 'TurboVAULT: abierta' : 'TurboVAULT: vincula este navegador') : 'TurboVAULT: cerrada' }).catch(() => {});
   broadcast({ type: 'state', state: pub });
   if (!wasOpen && state.unlocked && state.paired) retryPendingSaves();

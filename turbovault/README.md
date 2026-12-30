@@ -3,7 +3,7 @@
 Gestor de contraseñas que guarda todo **cifrado en tu PC**, con extensión para Chrome que rellena usuario y contraseña al iniciar sesión, te ofrece guardar las nuevas y rellena tus **tarjetas** al pagar. Nada se sube a ninguna nube.
 
 - **`TurboVAULT.exe`**: un único ejecutable con la extensión dentro. Se instala con [TurboSETUP](../installer/).
-- Queda en la **bandeja** (junto a la flechita de la barra de tareas) para que la extensión funcione siempre. El icono es de colores con la bóveda abierta y gris con la bóveda cerrada.
+- Queda en la **bandeja** (junto a la flechita de la barra de tareas) para que la extensión funcione siempre. El icono es claro con la bóveda abierta y oscuro con la bóveda cerrada.
 
 ## Lo que hace
 
@@ -28,7 +28,7 @@ Gestor de contraseñas que guarda todo **cifrado en tu PC**, con extensión para
 
 ## La extensión de Chrome
 
-- Cada campo de usuario o contraseña lleva el icono de TurboVAULT dentro, sin tener que pulsar nada: **de color** con la bóveda abierta y **gris** con la bóveda cerrada. Un clic en el icono abre el menú (entrar en el campo no lo abre: así no molesta) con lo guardado **para esa web**; otro clic y rellena. También con **Ctrl+Mayús+L**, o con clic derecho → «Rellenar con TurboVAULT».
+- Cada campo de usuario o contraseña lleva el icono de TurboVAULT dentro, sin tener que pulsar nada: **negro** con la bóveda abierta y **gris** con la bóveda cerrada. Un clic en el icono abre el menú (entrar en el campo no lo abre: así no molesta) con lo guardado **para esa web**; otro clic y rellena. También con **Ctrl+Mayús+L**, o con clic derecho → «Rellenar con TurboVAULT».
 - Mientras escribes en un campo de usuario, Chrome no saca sus sugerencias de lo que escribiste otras veces, para que no tapen el menú (al salir del campo queda como estaba). El menú va por encima de la página, también en las ventanas de inicio de sesión que abren algunas webs. Si algo de la página tapa un campo (un aviso, un menú), su icono no se ve.
 - En formularios de **registro** o de **cambio de contraseña** ofrece una contraseña segura y la pone en los dos campos.
 - **Tarjetas** (se puede desactivar en Ajustes): el icono sale también en los campos de pago (número, titular, caducidad, CVC, también en desplegables de mes y año). Un clic enseña tus tarjetas («Visa •••• 4242 · caduca 08/28», nunca el número entero) y otro la rellena entera. Funciona también en los **recuadros de pago** que las tiendas meten de otra web (Stripe, Adyen, Redsys, PayPal, Braintree, Checkout.com, Shopify…): como ahí no cabe el menú, se abre arriba a la derecha de la página, y cada dato va a su sitio aunque el número esté en el recuadro y el titular en la tienda.

@@ -249,66 +249,60 @@
   }
 
   // ---------- interfaz (shadow DOM cerrado) ----------
-  const DEFS = '<svg class="defs" width="0" height="0" aria-hidden="true"><defs>'
-    + '<linearGradient id="tv-g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#8b5cf6"/><stop offset=".5" stop-color="#6366f1"/><stop offset="1" stop-color="#06b6d4"/></linearGradient>'
-    + '<linearGradient id="tv-gg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#b4b4bd"/><stop offset="1" stop-color="#7c7c88"/></linearGradient>'
-    + '</defs></svg>';
   const logo = (off) => {
-    const k = off ? '#7c7c88' : '#4f46e5';
-    return `<svg viewBox="0 0 64 64"><rect x="2" y="2" width="60" height="60" rx="15" fill="url(#tv-${off ? 'gg' : 'g'})"/><path d="M22.5 29v-6.5a9.5 9.5 0 0 1 19 0V29" fill="none" stroke="#fff" stroke-width="5.2" stroke-linecap="round"/><rect x="15" y="27" width="34" height="25" rx="6.5" fill="#fff"/><circle cx="32" cy="37.5" r="3.9" fill="${k}"/><rect x="30.2" y="38.5" width="3.6" height="8" rx="1.8" fill="${k}"/></svg>`;
+    const k = off ? '#7c7c88' : '#101216';
+    return `<svg viewBox="0 0 64 64"><rect x="2" y="2" width="60" height="60" rx="9" fill="${k}"/><path d="M22.5 29v-6.5a9.5 9.5 0 0 1 19 0V29" fill="none" stroke="#fff" stroke-width="5.2" stroke-linecap="round"/><rect x="15" y="27" width="34" height="25" rx="3.5" fill="#fff"/><circle cx="32" cy="37.5" r="3.9" fill="${k}"/><rect x="30.2" y="38.5" width="3.6" height="8" rx="1.8" fill="${k}"/></svg>`;
   };
   const LOGO = logo(false);
   const LOGO_OFF = logo(true);
   const CSS = `
     :host { all: initial; }
-    * { box-sizing: border-box; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
-    .defs { position: absolute; width: 0; height: 0; overflow: hidden; }
-    .ic { position: fixed; top: 0; left: 0; width: 22px; height: 22px; padding: 0; margin: 0; border: 0; border-radius: 6px; background: transparent; cursor: pointer; display: none; z-index: 2147483646; box-shadow: 0 2px 8px -2px rgba(79,70,229,.55); }
-    .ic.off { box-shadow: 0 2px 6px -2px rgba(0,0,0,.3); }
-    .ic:hover { box-shadow: 0 0 0 3px rgba(99,102,241,.3), 0 2px 8px -2px rgba(79,70,229,.6); }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    .ic { position: fixed; top: 0; left: 0; width: 22px; height: 22px; padding: 0; margin: 0; border: 0; border-radius: 4px; background: transparent; cursor: pointer; display: none; z-index: 2147483646; }
+    .ic:hover { box-shadow: 0 0 0 3px rgba(120,125,135,.35); }
     .ic.off:hover { box-shadow: 0 0 0 3px rgba(140,140,150,.3); }
     .ic svg { width: 100%; height: 100%; display: block; }
-    .menu { position: fixed; top: 0; left: 0; z-index: 2147483647; width: 320px; max-height: 360px; overflow: auto; display: none; padding: 6px; border-radius: 14px; background: #12141f; color: #eceef8; border: 1px solid rgba(255,255,255,.12); box-shadow: 0 24px 60px -12px rgba(0,0,0,.75); font-size: 13px; line-height: 1.4; }
-    .hd { display: flex; align-items: center; gap: 8px; padding: 6px 8px 8px; font-size: 11.5px; color: #9196ae; }
+    .menu { position: fixed; top: 0; left: 0; z-index: 2147483647; width: 320px; max-height: 360px; overflow: auto; display: none; padding: 6px; border-radius: 5px; background: #171a20; color: #eef0f3; border: 1px solid #414856; font-size: 13px; line-height: 1.4; }
+    .hd { display: flex; align-items: center; gap: 8px; padding: 6px 8px 8px; font-size: 11.5px; color: #b3b8c2; }
     .hd svg { width: 16px; height: 16px; flex: none; }
-    .hd b { color: #eceef8; font-weight: 700; }
-    .it { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; cursor: pointer; text-align: left; font-size: 13px; }
-    .it:hover, .it:focus-visible { background: #232634; outline: none; }
-    .av { width: 30px; height: 30px; border-radius: 9px; flex: none; display: grid; place-items: center; font-weight: 800; font-size: 13px; color: #fff; background: var(--c, #4f46e5); text-transform: uppercase; }
+    .hd b { color: #eef0f3; font-weight: 700; }
+    .it { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px; border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; text-align: left; font-size: 13px; }
+    .it:hover, .it:focus-visible { background: #262b34; outline: none; }
+    .av { width: 30px; height: 30px; border-radius: 4px; flex: none; display: grid; place-items: center; font-weight: 700; font-size: 13px; color: #eef0f3; background: var(--c, #343b47); text-transform: uppercase; }
     .tx { min-width: 0; flex: 1; }
     .tx b { display: block; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .tx span { display: block; font-size: 12px; color: #9196ae; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .msg { padding: 8px 10px 10px; color: #9196ae; font-size: 12.5px; }
-    .msg b { color: #eceef8; display: block; font-size: 13.5px; margin-bottom: 2px; }
-    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; border-radius: 10px; padding: 8px 14px; font-weight: 650; font-size: 13px; cursor: pointer; color: #fff; background: linear-gradient(135deg,#8b5cf6,#6366f1 45%,#06b6d4); box-shadow: 0 8px 20px -10px rgba(99,102,241,.9); }
-    .btn.ghost { background: #1e2130; box-shadow: none; color: #eceef8; border: 1px solid rgba(255,255,255,.1); }
+    .tx span { display: block; font-size: 12px; color: #b3b8c2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .msg { padding: 8px 10px 10px; color: #b3b8c2; font-size: 12.5px; }
+    .msg b { color: #eef0f3; display: block; font-size: 13.5px; margin-bottom: 2px; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; border-radius: 5px; padding: 8px 14px; font-weight: 600; font-size: 13px; cursor: pointer; color: #101216; background: #eef0f3; }
+    .btn.ghost { background: #1e222a; color: #eef0f3; border: 1px solid #2c313b; }
     .row { display: flex; gap: 6px; padding: 2px 8px 8px; flex-wrap: wrap; }
-    hr { border: 0; border-top: 1px solid rgba(255,255,255,.08); margin: 4px 4px; }
-    .ft { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 8px; border: 0; border-radius: 9px; background: transparent; color: #9196ae; cursor: pointer; font-size: 12.5px; }
-    .ft:hover { background: #1e2130; color: #eceef8; }
-    .gen .av { background: linear-gradient(135deg,#10b981,#06b6d4); }
-    .code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 26px; font-weight: 800; letter-spacing: 4px; color: #a5b4fc; padding: 4px 10px 6px; }
-    .bar { position: fixed; top: 16px; right: 16px; z-index: 2147483647; width: 340px; display: none; padding: 14px; border-radius: 16px; background: #12141f; color: #eceef8; border: 1px solid rgba(255,255,255,.12); box-shadow: 0 30px 70px -14px rgba(0,0,0,.8); font-size: 13px; }
+    hr { border: 0; border-top: 1px solid #2c313b; margin: 4px 4px; }
+    .ft { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 8px; border: 0; border-radius: 4px; background: transparent; color: #b3b8c2; cursor: pointer; font-size: 12.5px; }
+    .ft:hover { background: #1e222a; color: #eef0f3; }
+    .gen .av { background: #eef0f3; color: #101216; }
+    .code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 26px; font-weight: 700; letter-spacing: 4px; color: #eef0f3; padding: 4px 10px 6px; }
+    .bar { position: fixed; top: 16px; right: 16px; z-index: 2147483647; width: 340px; display: none; padding: 14px; border-radius: 5px; background: #171a20; color: #eef0f3; border: 1px solid #414856; font-size: 13px; }
     .bar .top { display: flex; align-items: flex-start; gap: 10px; }
     .bar .top svg { width: 30px; height: 30px; flex: none; }
     .bar .tt { flex: 1; min-width: 0; }
     .bar .tt b { display: block; font-size: 14px; font-weight: 700; }
-    .bar .tt span { display: block; color: #9196ae; font-size: 12.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .bar .x { border: 0; background: transparent; color: #9196ae; cursor: pointer; font-size: 18px; line-height: 1; padding: 2px 4px; border-radius: 6px; }
-    .bar .x:hover { color: #fff; background: #232634; }
+    .bar .tt span { display: block; color: #b3b8c2; font-size: 12.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar .x { border: 0; background: transparent; color: #b3b8c2; cursor: pointer; font-size: 18px; line-height: 1; padding: 2px 4px; border-radius: 4px; }
+    .bar .x:hover { color: #fff; background: #262b34; }
     .bar .acts { display: flex; gap: 6px; margin-top: 12px; justify-content: flex-end; }
-    .ok { color: #34d399; }
-    .hd .x { margin-left: auto; border: 0; background: transparent; color: #9196ae; cursor: pointer; font-size: 17px; line-height: 1; padding: 2px 5px; border-radius: 6px; }
-    .hd .x:hover { color: #fff; background: #232634; }
+    .ok { color: #62d49c; }
+    .hd .x { margin-left: auto; border: 0; background: transparent; color: #b3b8c2; cursor: pointer; font-size: 17px; line-height: 1; padding: 2px 5px; border-radius: 4px; }
+    .hd .x:hover { color: #fff; background: #262b34; }
     .av svg.cc { width: 18px; height: 18px; }
-    .tx span.old { color: #fca5a5; }
+    .tx span.old { color: #ff8f85; }
   `;
-  const COLORS = ['#7c3aed', '#4f46e5', '#0891b2', '#059669', '#d97706', '#db2777', '#2563eb', '#9333ea', '#0d9488', '#dc2626', '#65a30d', '#c026d3'];
+  const COLORS = ['#2a303a', '#343b47', '#3f4754', '#4a5362', '#565f70'];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const colorOf = (s) => { let h = 0; for (const c of s || '?') h = (h * 31 + c.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; };
   const pageHost = () => location.hostname.replace(/^www\./, '');
   const CARD_SVG = '<svg class="cc" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M2 10h20M6 15h4"/></svg>';
-  const BRANDS = { visa: ['Visa', 'linear-gradient(135deg,#1e3a8a,#38bdf8)'], mastercard: ['Mastercard', 'linear-gradient(135deg,#9a3412,#f59e0b)'], amex: ['American Express', 'linear-gradient(135deg,#0e7490,#67e8f9)'], diners: ['Diners Club', 'linear-gradient(135deg,#1e293b,#94a3b8)'], jcb: ['JCB', 'linear-gradient(135deg,#065f46,#34d399)'], discover: ['Discover', 'linear-gradient(135deg,#7c2d12,#f97316)'], unionpay: ['UnionPay', 'linear-gradient(135deg,#7f1d1d,#0e7490)'], maestro: ['Maestro', 'linear-gradient(135deg,#1e3a8a,#dc2626)'] };
+  const BRANDS = { visa: ['Visa', '#1e222a'], mastercard: ['Mastercard', '#262b34'], amex: ['American Express', '#2f3641'], diners: ['Diners Club', '#383f4c'], jcb: ['JCB', '#232831'], discover: ['Discover', '#2b313b'], unionpay: ['UnionPay', '#343b47'], maestro: ['Maestro', '#1a1e25'] };
   const brandName = (b) => (BRANDS[b] ? BRANDS[b][0] : 'Tarjeta');
 
   let root = null, hostEl = null, menuEl, barEl;
@@ -318,7 +312,7 @@
     hostEl.style.cssText = 'all: initial !important; display: block !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; overflow: visible !important; z-index: 2147483647 !important;';
     document.documentElement.appendChild(hostEl);
     root = hostEl.attachShadow({ mode: 'closed' });
-    root.innerHTML = `<style>${CSS}</style>${DEFS}<div class="menu" role="menu"></div><div class="bar" role="dialog"></div>`;
+    root.innerHTML = `<style>${CSS}</style><div class="menu" role="menu"></div><div class="bar" role="dialog"></div>`;
     menuEl = root.querySelector('.menu');
     barEl = root.querySelector('.bar');
     menuEl.addEventListener('mousedown', (e) => e.preventDefault()); // que el campo no pierda el foco
@@ -626,7 +620,7 @@
     const list = (res.matches || []).filter((m) => currentKind !== 'otp' || m.hasTotp);
     const host = res.host || pageHost();
     const cards = isCard(currentKind);
-    let h = `<div class="hd">${LOGO}<span><b>TurboVAULT</b>${cards ? ' · Tarjetas' : ''} · ${esc(host)}${insecure ? ' · <b style="color:#fbbf24">sin https</b>' : ''}</span>${panel ? '<button class="x" data-a="close" title="Cerrar">×</button>' : ''}</div>`;
+    let h = `<div class="hd">${LOGO}<span><b>TurboVAULT</b>${cards ? ' · Tarjetas' : ''} · ${esc(host)}${insecure ? ' · <b style="color:#f0b849">sin https</b>' : ''}</span>${panel ? '<button class="x" data-a="close" title="Cerrar">×</button>' : ''}</div>`;
     if (!st.agent) {
       h += `<div class="msg"><b>TurboVAULT no responde</b>${esc(st.error || 'Comprueba que está instalado.')}</div>`;
     } else if (!st.exists) {
@@ -638,7 +632,7 @@
     } else if (cards) {
       for (const c of res.cards || []) {
         const sub = `${brandName(c.brand)} •••• ${c.last4}${c.exp ? ` · ${c.expired ? 'caducada' : 'caduca'} ${c.exp}` : ''}`;
-        h += `<button class="it" data-card="${esc(c.id)}"><div class="av" style="--c:${BRANDS[c.brand] ? BRANDS[c.brand][1] : '#4f46e5'}">${CARD_SVG}</div>
+        h += `<button class="it" data-card="${esc(c.id)}"><div class="av" style="--c:${BRANDS[c.brand] ? BRANDS[c.brand][1] : '#1e222a'}">${CARD_SVG}</div>
           <div class="tx"><b>${esc(c.title)}</b><span class="${c.expired ? 'old' : ''}">${esc(sub)}</span></div></button>`;
       }
       if (!(res.cards || []).length) h += '<div class="msg"><b>No tienes tarjetas guardadas</b>Añádelas en TurboVAULT (Tarjetas → Nueva) y saldrán aquí.</div>';

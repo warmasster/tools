@@ -200,23 +200,23 @@
     lockStep: 'welcome', pairShown: false, cardModal: null, cardNonce: '',
   };
 
-  const AV_COLORS = ['#7c3aed', '#4f46e5', '#0891b2', '#059669', '#d97706', '#db2777', '#2563eb', '#9333ea', '#0d9488', '#dc2626', '#65a30d', '#c026d3'];
+  const AV_COLORS = ['#2a303a', '#343b47', '#3f4754', '#4a5362', '#565f70'];
   function hostOf(u) {
     try { return new URL(u.includes('://') ? u : 'https://' + u).hostname.replace(/^www\./, ''); } catch { return ''; }
   }
   // Tarjetas: marca, color y caducidad.
   const BRANDS = {
-    visa: ['Visa', 'linear-gradient(135deg,#1e3a8a,#2563eb 55%,#38bdf8)'],
-    mastercard: ['Mastercard', 'linear-gradient(135deg,#7c2d12,#ea580c 55%,#f59e0b)'],
-    amex: ['American Express', 'linear-gradient(135deg,#0e7490,#0891b2 55%,#67e8f9)'],
-    diners: ['Diners Club', 'linear-gradient(135deg,#1e293b,#475569 60%,#94a3b8)'],
-    jcb: ['JCB', 'linear-gradient(135deg,#065f46,#059669 55%,#34d399)'],
-    discover: ['Discover', 'linear-gradient(135deg,#7c2d12,#f97316)'],
-    unionpay: ['UnionPay', 'linear-gradient(135deg,#7f1d1d,#dc2626 55%,#0e7490)'],
-    maestro: ['Maestro', 'linear-gradient(135deg,#1e3a8a,#7c3aed 55%,#dc2626)'],
+    visa: ['Visa', '#1e222a'],
+    mastercard: ['Mastercard', '#262b34'],
+    amex: ['American Express', '#2f3641'],
+    diners: ['Diners Club', '#383f4c'],
+    jcb: ['JCB', '#232831'],
+    discover: ['Discover', '#2b313b'],
+    unionpay: ['UnionPay', '#343b47'],
+    maestro: ['Maestro', '#1a1e25'],
   };
   const brandName = (b) => (BRANDS[b] ? BRANDS[b][0] : 'Tarjeta');
-  const brandBg = (b) => (BRANDS[b] ? BRANDS[b][1] : 'linear-gradient(135deg,#4c1d95,#6366f1 55%,#06b6d4)');
+  const brandBg = (b) => (BRANDS[b] ? BRANDS[b][1] : '#1e222a');
   const cardLine = (it) => `${brandName(it.brand)}${it.last4 ? ' •••• ' + it.last4 : ''}`;
   const expParts = (exp) => /^(\d{4})-(\d{2})$/.exec(exp || '');
   const expShort = (exp) => { const m = expParts(exp); return m ? `${m[2]}/${m[1].slice(2)}` : ''; };
@@ -255,7 +255,7 @@
     return `<div class="av ${cls}" style="--avc:${color}">${inner}</div>`;
   }
   const SCORE_LABEL = ['Muy débil', 'Débil', 'Aceptable', 'Fuerte', 'Muy fuerte'];
-  const SCORE_COLOR = ['#f43f5e', '#fb7185', '#fbbf24', '#34d399', '#22d3ee'];
+  const SCORE_COLOR = ['#ff8f85', '#ff8f85', '#f0b849', '#62d49c', '#62d49c'];
 
   const fmtMin = (m) => (m >= 60 ? `${m / 60} h` : `${m} min`);
 
@@ -448,7 +448,7 @@
 
   function renderDamaged(el) {
     el.innerHTML = `<div class="lock-card">
-      <div class="ok-big" style="background:rgba(248,113,113,.12);color:var(--bad)">${ic('warn')}</div>
+      <div class="ok-big" style="background:rgba(255,143,133,.12);color:var(--bad)">${ic('warn')}</div>
       <h1>No se puede leer la bóveda</h1>
       <p class="sub">${esc(S.state.damaged)}. ${S.state.rescue ? 'TurboVAULT guardó una copia justo antes del último cambio: puedes recuperarla.' : 'Puedes restaurar una copia de seguridad.'} El archivo dañado no se borra.</p>
       ${S.state.rescue ? `<button class="btn primary" id="lk-rescue">${ic('upload')}Recuperar la copia automática</button>` : ''}
@@ -622,8 +622,8 @@
       <h1>Tu bóveda está lista</h1>
       <p class="sub">Tres cosas recomendadas para empezar:</p>
       <div class="tlist" style="width:100%;text-align:left">
-        <div class="titem"><div class="tile" style="--tile:linear-gradient(135deg,#f59e0b,#ef4444)">${ic('download')}</div><div class="txt"><b>Traer tus contraseñas de Chrome</b><span>Y borrarlas de Chrome después.</span></div><button class="btn ghost sm" data-go="import">Importar</button></div>
-        <div class="titem"><div class="tile" style="--tile:linear-gradient(135deg,#10b981,#06b6d4)">${ic('usb')}</div><div class="txt"><b>Copia automática en un disco externo</b><span>Por si pierdes o se rompe el PC.</span></div><button class="btn ghost sm" data-go="backup">Configurar</button></div>
+        <div class="titem"><div class="tile">${ic('download')}</div><div class="txt"><b>Traer tus contraseñas de Chrome</b><span>Y borrarlas de Chrome después.</span></div><button class="btn ghost sm" data-go="import">Importar</button></div>
+        <div class="titem"><div class="tile">${ic('usb')}</div><div class="txt"><b>Copia automática en un disco externo</b><span>Por si pierdes o se rompe el PC.</span></div><button class="btn ghost sm" data-go="backup">Configurar</button></div>
         <div class="titem"><div class="tile">${ic('browser')}</div><div class="txt"><b>Extensión de Chrome</b><span>Para rellenar contraseñas al iniciar sesión.</span></div><button class="btn ghost sm" data-go="ext">Preparar</button></div>
       </div>
       <button class="btn primary wide" id="cr-enter" style="margin-top:16px">Entrar en mi bóveda</button></div>`;
@@ -750,7 +750,7 @@
   function cardDone(title, sub, ok) {
     const el = $('#lock');
     el.hidden = false;
-    el.innerHTML = `<div class="lock-card"><div class="ok-big" ${ok ? '' : 'style="background:rgba(251,191,36,.12);color:var(--warn,#fbbf24)"'}>${ic(ok ? 'ok' : 'clock')}</div>
+    el.innerHTML = `<div class="lock-card"><div class="ok-big" ${ok ? '' : 'style="background:rgba(240,184,73,.12);color:var(--warn)"'}>${ic(ok ? 'ok' : 'clock')}</div>
       <h1>${esc(title)}</h1><p class="sub">${esc(sub)}</p></div>`;
     setTimeout(() => { if (S.mode === 'card' && !S.cardNonce) rt.Quit(); }, ok ? 1100 : 2600); // salvo que entretanto llegue otra
   }
@@ -928,7 +928,7 @@
     let h = '';
     const st = S.settings;
     if (S.state && S.state.extBad) {
-      h += `<div class="banner" style="background:rgba(244,63,94,.09);border-color:rgba(244,63,94,.35);color:#fecdd3">${ic('warn')}<div class="grow"><b>La extensión del navegador ha sido modificada</b> (${esc(S.state.extBad)}). No recibe contraseñas hasta que la reinstales.</div>
+      h += `<div class="banner" style="background:rgba(255,143,133,.09);border-color:rgba(255,143,133,.35);color:var(--bad)">${ic('warn')}<div class="grow"><b>La extensión del navegador ha sido modificada</b> (${esc(S.state.extBad)}). No recibe contraseñas hasta que la reinstales.</div>
         <button class="btn xs ghost" id="bn-ext">Reinstalar</button></div>`;
     }
     if (S.filter === 'all' && S.items.length >= 3 && st && !(st.backups || []).length && !sessionStorage.getItem('hideBackupBanner')) {
@@ -1453,7 +1453,7 @@
     const H = S.health;
     const reusedN = H.reused.reduce((n, g) => n + g.length, 0);
     const sc = H.score;
-    const color = sc >= 80 ? '#34d399' : sc >= 50 ? '#fbbf24' : '#f87171';
+    const color = sc >= 80 ? '#62d49c' : sc >= 50 ? '#f0b849' : '#ff8f85';
     const C = 2 * Math.PI * 70;
     const tabs = [
       ['weak', 'Débiles', H.weak.length], ['reused', 'Repetidas', reusedN], ['breached', 'En filtraciones', H.breached.length],
@@ -1578,7 +1578,7 @@
       const status = !t.connected ? '<span class="dot"></span> No conectado'
         : t.lastError ? `<span class="dot bad"></span> ${esc(t.lastError)}`
         : t.lastCopy ? `<span class="dot ok"></span> Última copia ${esc(ago(t.lastCopy))} · ${t.copies} guardadas` : '<span class="dot warn"></span> Pendiente';
-      return `<div class="titem"><div class="tile" style="--tile:${t.kind === 'usb' ? 'linear-gradient(135deg,#10b981,#06b6d4)' : t.kind === 'sistema' ? 'linear-gradient(135deg,#f59e0b,#ef4444)' : 'var(--grad)'}">${ic(kic)}</div>
+      return `<div class="titem"><div class="tile">${ic(kic)}</div>
         <div class="txt"><b>${esc(t.label ? `${t.label} · ` : '')}${esc(t.current || t.path)}</b><span>${kname} · guarda las ${t.keep} últimas · ${status}</span></div>
         ${t.connected ? `<button class="ibtn" data-open="${esc(t.current)}" title="Abrir carpeta">${ic('folder')}</button>` : ''}
         <button class="ibtn danger" data-rm="${esc(t.id)}" title="Quitar">${ic('x')}</button></div>`;
