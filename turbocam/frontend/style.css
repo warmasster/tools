@@ -132,8 +132,9 @@ kbd:empty { display: none; }
   border-radius: 5px; overflow: hidden; background: var(--bg); border: 1px solid var(--brd);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, .3);
 }
-.stage img#out { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
-.stage.noimg img#out { visibility: hidden; }
+.stage img#out, #vivo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+#vivo[hidden] { display: none; }
+.stage.noimg img#out, .stage.noimg #vivo { visibility: hidden; }
 .empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 20px;
   background: var(--bg); }
 .stage:not(.noimg) .empty { display: none; }
@@ -153,8 +154,8 @@ kbd:empty { display: none; }
 .badge.paused i { background: var(--txt); }
 .res { position: absolute; right: 14px; top: 14px; padding: 5px 10px; border-radius: 4px; font-size: 11.5px; font-weight: 650; color: var(--txt); background: rgba(10, 11, 14, .72); border: 1px solid var(--brd2); font-variant-numeric: tabular-nums; }
 .res:empty { display: none; }
-.stage.frozen img#out { filter: saturate(.6) brightness(.9); }
-.stage.covered img#out { filter: blur(24px) brightness(.4); }
+.stage.frozen img#out, .stage.frozen #vivo { filter: saturate(.6) brightness(.9); }
+.stage.covered img#out, .stage.covered #vivo { filter: blur(24px) brightness(.4); }
 
 .actions { flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .btn.flash { animation: flashbtn .5s ease; }

@@ -195,6 +195,102 @@
     return APP_NAMES[k] || (exe || "?").replace(/\.exe$/i, "");
   }
 
+  // ---------- la imagen en directo ----------
+  // Llega sin comprimir (NV12) en cuanto sale por la cámara y la pinta la tarjeta gráfica:
+  // se ven todos los fotogramas y sin retraso. Si algo de esto falla, se enseña la de JPEG
+  // seguidos, que va a la mitad de imágenes por segundo.
+  const vivo = (() => {
+    const cv = $("#vivo");
+    let gl = null, url = "", ws = null, malo = false, pend = null, raf = 0, reloj = 0, tw = 0, th = 0, tex = [];
+    function prepara() {
+      gl = cv.getContext("webgl", { alpha: false, antialias: false, depth: false, powerPreference: "low-power" });
+      if (!gl) return false;
+      const pr = gl.createProgram();
+      const pieza = (tipo, src) => { const s = gl.createShader(tipo); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(pr, s); };
+      pieza(gl.VERTEX_SHADER, "attribute vec2 p; varying vec2 v; void main() { v = vec2(p.x + 1., 1. - p.y) * .5; gl_Position = vec4(p, 0., 1.); }");
+      // BT.601 de rango limitado: como lo entienden las apps que usan la cámara.
+      pieza(gl.FRAGMENT_SHADER, `precision mediump float; varying vec2 v; uniform sampler2D y, c;
+        void main() {
+          float l = (texture2D(y, v).r - .0627) * 1.1644; vec2 k = texture2D(c, v).ra - .502;
+          gl_FragColor = vec4(l + 1.596 * k.y, l - .3918 * k.x - .813 * k.y, l + 2.0172 * k.x, 1.);
+        }`);
+      gl.linkProgram(pr);
+      if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) return false;
+      gl.useProgram(pr);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      const a = gl.getAttribLocation(pr, "p");
+      gl.enableVertexAttribArray(a);
+      gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      tex = ["y", "c"].map((n, i) => {
+        gl.uniform1i(gl.getUniformLocation(pr, n), i);
+        gl.activeTexture(gl.TEXTURE0 + i);
+        gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+        for (const [k, x] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, x);
+        return i ? gl.LUMINANCE_ALPHA : gl.LUMINANCE;
+      });
+      tw = th = 0;
+      return true;
+    }
+    function pinta() {
+      raf = 0;
+      const b = pend;
+      pend = null;
+      if (!b || !gl || gl.isContextLost()) return;
+      const d = new DataView(b), w = d.getUint32(0, true), h = d.getUint32(4, true);
+      if (b.byteLength !== 8 + w * h * 3 / 2) return;
+      const nueva = w !== tw || h !== th;
+      if (nueva) { cv.width = tw = w; cv.height = th = h; gl.viewport(0, 0, w, h); }
+      [[w, h, 8], [w / 2, h / 2, 8 + w * h]].forEach(([tx, ty, en], i) => {
+        const px = new Uint8Array(b, en, i ? w * h / 2 : w * h);
+        gl.activeTexture(gl.TEXTURE0 + i);
+        if (nueva) gl.texImage2D(gl.TEXTURE_2D, 0, tex[i], tx, ty, 0, tex[i], gl.UNSIGNED_BYTE, px);
+        else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, tx, ty, tex[i], gl.UNSIGNED_BYTE, px);
+      });
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      cv.hidden = false;
+      malo = false;
+    }
+    function rompe() { malo = true; cv.hidden = true; }
+    function conecta() {
+      if (!url || ws) return;
+      if (!gl && !prepara()) { rompe(); return; }
+      const s = ws = new WebSocket(url);
+      s.binaryType = "arraybuffer";
+      let abierta = false;
+      s.onopen = () => { abierta = true; };
+      s.onmessage = (e) => {
+        if (ws !== s) return;
+        if (pend) s.send("1"); // la de antes ya no se pinta: hay una más nueva
+        pend = e.data;
+        if (!raf) raf = requestAnimationFrame(() => { pinta(); if (ws === s && s.readyState === 1) s.send("1"); });
+      };
+      s.onclose = () => {
+        if (ws !== s) return;
+        ws = null;
+        if (!abierta) rompe();
+        clearTimeout(reloj);
+        reloj = setTimeout(() => { conecta(); previews(previewOn); }, 2000);
+        previews(previewOn);
+      };
+    }
+    cv.addEventListener("webglcontextlost", (e) => { e.preventDefault(); });
+    cv.addEventListener("webglcontextrestored", () => { gl = null; prepara(); });
+    return {
+      falla: () => malo,
+      abre(u) {
+        if (u === url) return;
+        url = u;
+        clearTimeout(reloj);
+        const s = ws;
+        ws = pend = null;
+        if (s) s.close();
+        if (u) conecta(); else cv.hidden = true;
+      },
+    };
+  })();
+
   // ---------- escenario ----------
   let previewOn = false;
   function previewBase() {
@@ -205,7 +301,8 @@
     previewOn = on;
     const img = $("#out");
     const { base, k } = previewBase();
-    const want = on && base ? `${base}/out?k=${k}` : "";
+    vivo.abre(on && base ? `${base.replace(/^http/, "ws")}/raw?k=${k}` : "");
+    const want = on && base && vivo.falla() ? `${base}/out?k=${k}` : "";
     if (img.dataset.src !== want) { img.dataset.src = want; img.src = want || VACIA; }
     $$(".thumb img").forEach((t) => {
       const w = on && base ? `${base}/src/${t.dataset.id}?k=${k}` : "";

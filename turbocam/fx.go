@@ -6,7 +6,10 @@ package main
 // la página y hace perder fotogramas de la cámara. Aquí cuesta menos de 1 ms a 720p.
 // El JPEG ya llega retocado del móvil.
 
-import "image"
+import (
+	"image"
+	"math"
+)
 
 // needsFX dice si hay algo que hacer.
 func needsFX(a Adjust) bool {
@@ -27,6 +30,33 @@ func fxSat(a Adjust) float64 {
 		return fxVal(a.Saturation)
 	}
 	return max(a.Saturation, 0)
+}
+
+// evGain es el brillo que hay que devolverle a una imagen hecha con ev puntos menos de
+// exposición (el móvil la baja con poca luz para no perder fotogramas). Medio punto son
+// un 19 % menos de brillo en pantalla: la mitad de luz es un 30 % menos, no un 50 %.
+func evGain(ev float64) float64 {
+	if !(ev < 0) {
+		return 1
+	}
+	return math.Exp2(min(-ev, 2) / 2)
+}
+
+// lit añade ese brillo al que haya puesto el usuario. Hay que tener p.mu.
+func (p *phone) lit(a Adjust) Adjust {
+	to := max(p.gainTo, 1)
+	if p.gain = max(p.gain, 1); math.Abs(p.gain-to) < 0.01 {
+		p.gain = to
+	} else {
+		p.gain += (to - p.gain) / 8 // un cuarto de segundo: lo que tarda la cámara
+	}
+	if p.gain != 1 {
+		if a.Brightness <= 0 {
+			a.Saturation = fxSat(a)
+		}
+		a.Brightness = fxVal(a.Brightness) * p.gain
+	}
+	return a
 }
 
 // applyFX retoca m en su sitio.

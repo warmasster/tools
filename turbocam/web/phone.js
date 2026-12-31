@@ -415,6 +415,49 @@
       zoom: c.zoom ? { min: c.zoom.min, max: c.zoom.max, step: c.zoom.step || 0.1 } : null,
       torch: !!c.torch,
     };
+    LUZ.caps = c.exposureCompensation && c.exposureCompensation.min < 0 ? c.exposureCompensation : null;
+    Object.assign(LUZ, { ev: 0, best: 0, bestFps: 0, slow: 0, ok: 0, at: performance.now(), next: 0, every: 120000, trying: false, giveUp: 0, gaveFps: 0, wait: 300000, track: S.track });
+  }
+
+  // Con poca luz el móvil alarga la exposición y la cámara baja de 30 a 24, 20 o menos
+  // imágenes por segundo. Se le pide un poco menos, lo justo para que vuelva a 30, y el PC
+  // le devuelve el brillo. De vez en cuando se prueba a quitarlo, por si ya hay más luz.
+  const LUZ = { caps: null, ev: 0, best: 0, bestFps: 0, slow: 0, ok: 0, at: 0, next: 0, every: 120000, trying: false, giveUp: 0, gaveFps: 0, wait: 300000, track: null };
+  function exposure(ev, now) {
+    LUZ.ev = ev; LUZ.at = now; LUZ.slow = LUZ.ok = 0;
+    applyTrackControls();
+    sendState(true);
+  }
+  function lowLight(now) {
+    if (!LUZ.caps || LUZ.track !== S.track || !S.started || S.hidden || S.cfg.fps < 25 || !S.camFps) return;
+    if (now - LUZ.at < 2500) return; // la cámara tarda un momento en hacer caso
+    if (S.camFps < 27) { LUZ.slow++; LUZ.ok = 0; } else { LUZ.ok++; LUZ.slow = 0; }
+    if (LUZ.ok >= 3) {
+      if (LUZ.trying) { LUZ.trying = false; LUZ.every = 120000; LUZ.next = now + 20000; } // ya hay más luz
+      LUZ.best = LUZ.ev; LUZ.bestFps = 30;
+      if (!LUZ.next) LUZ.next = now + LUZ.every;
+      if (LUZ.ev < 0 && now >= LUZ.next) { LUZ.trying = true; exposure(Math.min(0, LUZ.ev + 0.5), now); }
+      return;
+    }
+    if (LUZ.slow < 3) return;
+    if (LUZ.trying) { // todavía no
+      LUZ.trying = false;
+      LUZ.every = Math.min(LUZ.every * 2, 960000); LUZ.next = now + LUZ.every;
+      exposure(LUZ.best, now);
+      return;
+    }
+    if (LUZ.giveUp > now) {
+      if (LUZ.gaveFps && Math.abs(S.camFps - LUZ.gaveFps) < 3) return;
+      if (!LUZ.gaveFps) { LUZ.gaveFps = S.camFps; return; }
+      LUZ.giveUp = 0; LUZ.wait = 300000; // la luz ha cambiado: se prueba otra vez
+    }
+    if (S.camFps > LUZ.bestFps * 1.1) { LUZ.best = LUZ.ev; LUZ.bestFps = S.camFps; }
+    const ev = LUZ.ev - 0.5;
+    if (ev >= Math.max(LUZ.caps.min, -1.5)) { LUZ.next = 0; exposure(ev, now); return; }
+    // Ni con esas: no es la luz, o es muy poca. Se deja lo que mejor ha ido.
+    LUZ.gaveFps = 0; LUZ.giveUp = now + LUZ.wait; LUZ.wait = Math.min(LUZ.wait * 2, 3600000);
+    if (LUZ.ev !== LUZ.best) exposure(LUZ.best, now);
+    LUZ.bestFps = 0;
   }
 
   async function listCameras() {
@@ -431,6 +474,7 @@
     const a = S.cfg.adjust, adv = {};
     if (nativeZoom()) adv.zoom = Math.min(S.caps.zoom.max, Math.max(S.caps.zoom.min, a.zoom));
     if (S.caps.torch) adv.torch = !!a.torch;
+    if (LUZ.caps && LUZ.at) adv.exposureCompensation = LUZ.ev;
     if (Object.keys(adv).length) S.track.applyConstraints({ advanced: [adv] }).catch(() => {});
   }
 
@@ -1104,6 +1148,7 @@
       if (++S.camDead >= 5) { S.camDead = 0; S.camSeen = null; startCamera(); } // solo una vez por cámara abierta
     }
     checkCapture(); // por si el cambio de tamaño llegó mientras se abría la cámara
+    lowLight(now);
     if (rtcWanted()) rtcStart();
     else if (R.pc && S.cfg.rtc !== true) rtcStop(false);
     else if (R.pc && !R.upAt && now - R.startAt > 12000) { // no conecta
@@ -1203,6 +1248,7 @@
       caps: { ...S.caps, cameras: S.cameras, filters: S.filterOK, model },
       camW: video.videoWidth, camH: video.videoHeight,
       dz: !nativeZoom(), // el zoom es digital: lo pone el PC
+      ev: LUZ.track === S.track ? LUZ.ev : 0, // lo que se le ha quitado de exposición
       rtc: rtcState(), rtcDbg: rtcDetail(), codec: R.live ? R.codec.toLowerCase() || "h264" : useH264() ? "h264" : "jpeg",
       enc: R.live ? `${R.codec} ${R.impl} ${R.hw ? "hw" : "sw"}` : H.cfg ? `${H.cfg.codec} ${H.cfg.width}x${H.cfg.height} ${H.hw ? "hw" : "sw"} ${H.path} · ${H.info}` : H.info, hw: R.live ? R.hw : useH264() && H.hw,
       kbps: R.live ? R.kbps : useH264() ? Math.round(H.cfgBr / 1000) : 0,

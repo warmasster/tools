@@ -12,6 +12,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/subtle"
 	"crypto/tls"
 	"embed"
@@ -597,15 +598,16 @@ func startPreview(e *Engine) (*Preview, error) {
 	pv := &Preview{e: e, token: randHex(16), ln: ln}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /out", pv.guard(func(w http.ResponseWriter, r *http.Request) {
-		mjpeg(w, r, e.outHub, 0)
+		mjpeg(w, r, e.outHub)
 	}))
+	mux.HandleFunc("GET /raw", pv.guard(func(w http.ResponseWriter, r *http.Request) { rawPreview(w, r, e.rawOut) }))
 	mux.HandleFunc("GET /src/{id}", pv.guard(func(w http.ResponseWriter, r *http.Request) {
 		h := e.phoneHub(r.PathValue("id"))
 		if h == nil {
 			http.NotFound(w, r)
 			return
 		}
-		mjpeg(w, r, h, time.Second/8)
+		mjpeg(w, r, h)
 	}))
 	pv.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ErrorLog: nullLog}
 	go pv.srv.Serve(ln)
@@ -628,8 +630,63 @@ func (pv *Preview) guard(h http.HandlerFunc) http.HandlerFunc {
 
 func (pv *Preview) Close() { pv.srv.Close() }
 
+// previewUpgrader: la ventana no tiene el mismo origen que la vista previa. Quien entra lo
+// decide el código (guard), que cambia cada vez que se abre TurboCAM.
+var previewUpgrader = websocket.Upgrader{
+	ReadBufferSize: 1 << 10, WriteBufferSize: 4 << 10,
+	CheckOrigin: func(*http.Request) bool { return true },
+}
+
+// rawPreview manda a la ventana cada imagen en cuanto sale, sin comprimir. La ventana
+// contesta al pintarla y puede haber dos de camino: si va lenta (o está tapada y no
+// pinta), se salta las que no le da tiempo a enseñar en vez de acumular retraso.
+func rawPreview(w http.ResponseWriter, r *http.Request, hub *rawHub) {
+	c, err := previewUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	hub.subs.Add(1)
+	defer hub.subs.Add(-1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	room := make(chan struct{}, 2)
+	room <- struct{}{}
+	room <- struct{}{}
+	go func() {
+		defer cancel()
+		c.SetReadLimit(64)
+		for {
+			if _, _, err := c.ReadMessage(); err != nil {
+				return
+			}
+			select {
+			case room <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	var buf []byte
+	var last uint64
+	for {
+		select {
+		case <-room:
+		case <-ctx.Done():
+			return
+		}
+		var ok bool
+		if buf, last, ok = hub.next(ctx, last, buf); !ok {
+			return
+		}
+		c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if c.WriteMessage(websocket.BinaryMessage, buf) != nil {
+			return
+		}
+	}
+}
+
 // mjpeg manda JPEG seguidos (multipart/x-mixed-replace), que un <img> pinta solo.
-func mjpeg(w http.ResponseWriter, r *http.Request, hub *jpegHub, minGap time.Duration) {
+func mjpeg(w http.ResponseWriter, r *http.Request, hub *jpegHub) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		return
@@ -641,27 +698,25 @@ func mjpeg(w http.ResponseWriter, r *http.Request, hub *jpegHub, minGap time.Dur
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	ctx := r.Context()
 	var last uint64
+	io.WriteString(w, "--turbocam\r\n")
 	for {
 		data, seq, ok := hub.next(ctx, last)
 		if !ok {
 			return
 		}
 		last = seq
-		if _, err := fmt.Fprintf(w, "--turbocam\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len(data)); err != nil {
+		if _, err := fmt.Fprintf(w, "Content-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len(data)); err != nil {
 			return
 		}
 		if _, err := w.Write(data); err != nil {
 			return
 		}
-		io.WriteString(w, "\r\n")
-		fl.Flush()
-		if minGap > 0 {
-			select {
-			case <-time.After(minGap):
-			case <-ctx.Done():
-				return
-			}
+		// El separador va ya, no con la siguiente: el navegador no pinta una imagen hasta
+		// que lo ve, y si no iría siempre una por detrás.
+		if _, err := io.WriteString(w, "\r\n--turbocam\r\n"); err != nil {
+			return
 		}
+		fl.Flush()
 	}
 }
 

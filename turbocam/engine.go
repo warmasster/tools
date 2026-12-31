@@ -75,9 +75,11 @@ type phone struct {
 	path     string  // por dónde llega el vídeo: ws | http | rtc
 	codec    string  // h264 | jpeg (lo último que ha llegado)
 	decMs    float64 // lo que tarda el PC en decodificar cada fotograma
-	thumbAt  time.Time
-	rtcState string // cómo va WebRTC según el móvil
-	encInfo  string // qué codificador usa el móvil y cómo le llegan los fotogramas
+	thumbAt  pace
+	gain     float64 // brillo que se añade por lo que el móvil ha bajado la exposición
+	gainTo   float64 // hacia dónde va (cambia poco a poco, como la cámara)
+	rtcState string  // cómo va WebRTC según el móvil
+	encInfo  string  // qué codificador usa el móvil y cómo le llegan los fotogramas
 	rtcDbg   string
 	fx       Adjust // retoques que pone el PC al H.264 (los del móvil)
 	// Para quedarse con la vía que mejor va (rtcWatch): fotogramas por segundo medios por
@@ -165,6 +167,8 @@ type Engine struct {
 	outHub    *jpegHub
 	lastOut   []byte // último JPEG de la salida (foto sin móvil)
 	lastEnc   time.Time
+	rawOut    *rawHub // lo mismo, sin comprimir: lo que enseña la ventana
+	outPace   pace
 	canvas    *image.YCbCr
 	grab      grabber
 	primary   Region // pantalla principal (solo la usa el compositor)
@@ -195,6 +199,7 @@ func newEngine(shm *camShm, onChange func(), onToast func(kind, msg string)) *En
 		quit:     make(chan struct{}),
 		done:     make(chan struct{}),
 		outHub:   newJPEGHub(),
+		rawOut:   newRawHub(),
 		composed: map[string]uint64{},
 		onChange: onChange,
 		onToast:  onToast,
@@ -733,7 +738,7 @@ func (e *Engine) decoder(p *phone) {
 				p.received(img, c.rot)
 				if !c.rtc {
 					p.mu.Lock()
-					fx := p.fx
+					fx := p.lit(p.fx)
 					p.mu.Unlock()
 					if needsFX(fx) {
 						applyFX(img, fx) // el móvil lo manda ya encuadrado, sin retocar
@@ -773,7 +778,7 @@ func (p *phone) received(img *image.YCbCr, rot int) {
 // mirror son lo que dice el móvil que hay que hacerle para verla derecha.
 func (p *phone) view(img *image.YCbCr, rot int, mirror bool) *image.YCbCr {
 	p.mu.Lock()
-	a, w, h, zoom := p.fx, p.viewW, p.viewH, p.digitalZoom
+	a, w, h, zoom := p.lit(p.fx), p.viewW, p.viewH, p.digitalZoom
 	p.mu.Unlock()
 	if p.session == "" { // una página de una versión anterior: ya viene encuadrada
 		if needsFX(a) {
@@ -822,18 +827,18 @@ func (e *Engine) onFrame(p *phone, img *image.YCbCr, jpg []byte, codec string, d
 		p.kbps = float64(p.rxBytes) * 8 / 1000 / d.Seconds()
 		p.winStart, p.winCount, p.rxBytes = now, 0, 0
 	}
-	thumb := jpg == nil && p.hub.watching() && now.Sub(p.thumbAt) >= time.Second/8
-	if thumb {
-		p.thumbAt = now
-	}
+	thumb := p.hub.watching() && p.thumbAt.ok(now, thumbGap)
 	p.mu.Unlock()
-	if jpg != nil {
+	if thumb && jpg != nil {
 		p.hub.publish(jpg)
 	} else if thumb {
 		p.hub.publish(thumbJPEG(img))
 	}
 	e.kick()
 }
+
+// thumbGap: cada cuánto se renueva la miniatura de cada móvil.
+const thumbGap = time.Second / 15
 
 // thumbJPEG hace la miniatura de la ventana (como mucho 480 de ancho).
 func thumbJPEG(img *image.YCbCr) []byte {
@@ -873,6 +878,7 @@ type phoneMsg struct {
 	CamW     *int            `json:"camW"`
 	CamH     *int            `json:"camH"`
 	DZ       *bool           `json:"dz"`
+	EV       *float64        `json:"ev"`
 	Caps     json.RawMessage `json:"caps"`
 	Adjust   *Adjust         `json:"adjust"`
 }
@@ -914,6 +920,9 @@ func (e *Engine) onMessage(p *phone, m phoneMsg) {
 		}
 		if m.DZ != nil {
 			p.digitalZoom = *m.DZ
+		}
+		if m.EV != nil {
+			p.gainTo = evGain(*m.EV)
 		}
 		if m.Bitrate != nil {
 			p.bitrate = *m.Bitrate
@@ -1340,6 +1349,9 @@ func (e *Engine) phoneConnected(id string) bool {
 // publishOut alimenta la vista previa. Si hay que codificar, solo cuando alguien
 // mira y como mucho 15 veces por segundo (a ritmo completo en modo ventana).
 func (e *Engine) publishOut(jpg []byte, img *image.YCbCr, full bool) {
+	if e.rawOut.watching() {
+		e.rawOut.publish(img)
+	}
 	if jpg != nil { // ya viene en JPEG del móvil: no hay que codificar nada
 		e.mu.Lock()
 		e.lastOut = jpg
@@ -1348,14 +1360,11 @@ func (e *Engine) publishOut(jpg []byte, img *image.YCbCr, full bool) {
 		return
 	}
 	now := time.Now()
-	limit := time.Second / 15
-	if full {
-		limit = 0
-	}
 	if !e.outHub.watching() && now.Sub(e.lastEnc) < 2*time.Second {
 		return // sin nadie mirando, una cada 2 s (para las fotos sin móvil)
 	}
-	if now.Sub(e.lastEnc) < limit {
+	// El plan B de la ventana (sin tarjeta gráfica): comprimir cuesta, así que a la mitad.
+	if gap := time.Second / 15; e.outHub.watching() && !full && !e.outPace.ok(now, gap) {
 		return
 	}
 	e.lastEnc = now
