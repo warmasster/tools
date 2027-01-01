@@ -511,6 +511,22 @@ func mftScanVolume(ctx context.Context, v *mftVolume, vol, root string, prog *Pr
 	return t, nil
 }
 
+const wofStreamLen = 17 // letras de «WofCompressedData»
+
+func isWofStream(a []byte) bool {
+	const name = "WofCompressedData"
+	at := int(le16(a, 0x0A))
+	if at+2*wofStreamLen > len(a) {
+		return false
+	}
+	for i := 0; i < wofStreamLen; i++ {
+		if le16(a, at+2*i) != uint16(name[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // parseRecord lee un registro FILE y rellena su nodo (o apunta lo que aporte a su registro base).
 func parseRecord(rec []byte, r uint32, w uint8, nd *Node, ax *mftAux, arena []byte, exts []extItem) ([]byte, []extItem) {
 	nd.Flags = fDeleted // por defecto: registro libre
@@ -570,18 +586,29 @@ func parseRecord(rec []byte, r uint32, w uint8, nd *Node, ax *mftAux, arena []by
 			}
 		case 0x80: // $DATA sin nombre (el contenido del archivo)
 			if a[9] != 0 {
+				// Lo que ha comprimido Windows (o «Comprimir…») tiene el contenido en un flujo
+				// aparte, y el principal, vacío: lo que ocupa es ese flujo.
+				if a[9] == wofStreamLen && isWofStream(a) {
+					if a[8] == 0 {
+						alloc += int64(le32(a, 0x10))
+					} else if len(a) >= 0x40 && le64(a, 0x10) == 0 {
+						alloc += int64(le64(a, 0x28))
+					}
+					hasData = true
+				}
 				break
 			}
 			if a[8] == 0 {
 				size = int64(le32(a, 0x10))
 				hasData = true
 			} else if len(a) >= 0x40 && le64(a, 0x10) == 0 {
-				alloc = int64(le64(a, 0x28))
+				own := int64(le64(a, 0x28))
 				size = int64(le64(a, 0x30))
 				// Comprimidos o con huecos: el tamaño real en disco va aparte.
 				if le16(a, 0x0C)&0x8001 != 0 && len(a) >= 0x48 && le16(a, 0x20) >= 0x48 {
-					alloc = int64(le64(a, 0x40))
+					own = int64(le64(a, 0x40))
 				}
+				alloc += own
 				hasData = true
 			}
 		}

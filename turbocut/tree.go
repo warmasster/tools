@@ -329,6 +329,29 @@ func (t *Tree) aggregate(id int32) {
 	}
 }
 
+// countDirs dice cuántas carpetas hay, sin contar la analizada.
+func (t *Tree) countDirs() int64 {
+	var dirs int64
+	t.preorder(t.Root, func(n int32) bool {
+		if t.Nodes[n].dir() {
+			dirs++
+			return true
+		}
+		return false
+	})
+	return dirs - 1
+}
+
+// hidden dice si id, o alguna carpeta por encima, es oculta o del sistema.
+func (t *Tree) hidden(id int32) bool {
+	for n, steps := id, len(t.Nodes); n != t.Root && n != none && steps > 0; n, steps = t.Nodes[n].Parent, steps-1 {
+		if t.Nodes[n].Flags&(fHidden|fSystem) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // addToAncestors suma (o resta) a todas las carpetas por encima de id.
 func (t *Tree) addToAncestors(id int32, size, alloc int64, files int32) {
 	steps := len(t.Nodes) // tope: un árbol dañado nunca debe dejarlo en bucle

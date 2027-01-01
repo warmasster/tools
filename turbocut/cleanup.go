@@ -11,19 +11,24 @@ import (
 
 // Un grupo de cosas que se pueden borrar, con lo que libera.
 type Candidate struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Desc      string   `json:"desc"`
-	Level     string   `json:"level"` // "seguro", "revisar" o "info"
-	Icon      string   `json:"icon"`
-	Size      int64    `json:"size"`
-	Count     int      `json:"count"`
-	Where     []Item   `json:"where"`
-	Permanent bool     `json:"permanent"` // se borra sin pasar por la papelera
-	Tip       string   `json:"tip,omitempty"`
-	targets   []int32  // lo que se borra de verdad
-	special   string   // "papelera": se vacía con la API de Windows
-	roots     []string // para la papelera: unidades
+	ID        string        `json:"id"`
+	Title     string        `json:"title"`
+	Desc      string        `json:"desc"`
+	Level     string        `json:"level"` // "seguro", "papelera", "revisar" o "info"
+	Icon      string        `json:"icon"`
+	Size      int64         `json:"size"`
+	Count     int           `json:"count"`
+	Where     []Item        `json:"where"`
+	WhereMore int           `json:"whereMore,omitempty"` // sitios que no caben en la lista
+	Items     []Item        `json:"items,omitempty"`     // en los de «revisar», cada cosa que se borraría
+	ItemsMore int           `json:"itemsMore,omitempty"`
+	Permanent bool          `json:"permanent"` // se borra sin pasar por la papelera
+	Tip       string        `json:"tip,omitempty"`
+	When      int64         `json:"when,omitempty"` // papelera: cuándo se tiró lo más reciente
+	minAge    time.Duration // lo tocado hace menos no se borra, aunque el análisis sea de hace horas
+	targets   []int32       // lo que se borra de verdad
+	special   string        // "papelera": se vacía con la API de Windows
+	roots     []string      // para la papelera: unidades
 }
 
 type cleanRule struct {
@@ -34,11 +39,84 @@ type cleanRule struct {
 	contents                     bool     // borrar lo de dentro, no la carpeta
 	files                        func(ext string, n *Node) bool
 	dirMatch                     func(t *Tree, id int32, name string) bool // carpetas reconocidas por su contenido
+	skip                         func(t *Tree, id int32, path string) bool // carpetas que encajan pero no se tocan
+	inDir                        func(t *Tree, dir int32) bool             // en qué subcarpetas valen los archivos de files
 	minAgeDays                   int
+	ofParent                     bool // la edad es la de la carpeta que la contiene (el proyecto), no la suya
 	tip                          string
 }
 
 func env(k string) string { return strings.ToLower(strings.TrimRight(os.Getenv(k), `\`)) }
+
+// downloadsDir es la carpeta de Descargas (en minúsculas), que puede estar en otro disco.
+var downloadsDir = func() string {
+	if p, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, 0); err == nil {
+		return strings.ToLower(p)
+	}
+	return env("USERPROFILE") + `\downloads`
+}
+
+// programEnv son las variables que dicen dónde tiene Windows sus carpetas y las de los programas.
+var programEnv = []string{"ProgramFiles", "ProgramFiles(x86)", "ProgramData", "SystemRoot", "APPDATA", "LOCALAPPDATA"}
+
+// ofProgram dice si una carpeta es de un programa instalado (o de Windows) y no de algo del
+// usuario: sus node_modules, por ejemplo, son piezas suyas y sin ellas no arranca.
+func ofProgram(t *Tree, id int32, path string) bool {
+	root := strings.ToLower(strings.TrimRight(t.RootPath, `\`))
+	parts := strings.Split(strings.TrimPrefix(path[len(root):], `\`), `\`)
+	for i, p := range parts {
+		switch p {
+		case "program files", "program files (x86)", "appdata", "windowsapps", "$recycle.bin":
+			return true
+		case "programdata", "windows":
+			if i == 0 {
+				return true
+			}
+		case "app", "app.asar.unpacked":
+			if i > 0 && parts[i-1] == "resources" {
+				return true // programas hechos con Electron, estén donde estén
+			}
+		}
+	}
+	// Si lo analizado ya está dentro de una de esas carpetas, no sale en lo de arriba.
+	for _, e := range programEnv {
+		if d := env(e); d != "" && strings.HasPrefix(path, d+`\`) && !strings.HasPrefix(path, d+`\temp\`) {
+			return true
+		}
+	}
+	return false
+}
+
+// notAProject: solo se proponen los node_modules que se recuperan con «npm install», es decir,
+// los que tienen al lado el package.json de un proyecto.
+func notAProject(t *Tree, id int32, path string) bool {
+	found := false
+	if p := t.Nodes[id].Parent; p != none {
+		t.children(p, func(c int32) { found = found || !t.Nodes[c].dir() && strings.EqualFold(t.name(c), "package.json") })
+	}
+	return !found || ofProgram(t, id, path)
+}
+
+// onlyInstallers dice si en la carpeta no hay más que instaladores y comprimidos: si el .exe
+// tiene otros archivos o carpetas al lado, es un programa portátil o un juego, no un instalador.
+func onlyInstallers(t *Tree, dir int32) bool {
+	ok := true
+	t.children(dir, func(c int32) {
+		n := &t.Nodes[c]
+		if n.dir() {
+			ok = false
+			return
+		}
+		switch t.exts[n.Ext] {
+		case "exe", "msi", "msix", "msixbundle", "appx", "zip", "rar", "7z", "iso":
+		default:
+			if n.Flags&(fHidden|fSystem) == 0 { // desktop.ini no cuenta
+				ok = false
+			}
+		}
+	})
+	return ok
+}
 
 func cleanRules() []cleanRule {
 	local, roaming, home := env("LOCALAPPDATA"), env("APPDATA"), env("USERPROFILE")
@@ -46,10 +124,7 @@ func cleanRules() []cleanRule {
 	if win == "" {
 		win = `c:\windows`
 	}
-	downloads := home + `\downloads`
-	if p, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, 0); err == nil {
-		downloads = strings.ToLower(p)
-	}
+	downloads := downloadsDir()
 	browsers := []string{
 		local + `\google\chrome\user data\*`,
 		local + `\microsoft\edge\user data\*`,
@@ -90,8 +165,8 @@ func cleanRules() []cleanRule {
 
 	return []cleanRule{
 		{id: "temp", title: "Archivos temporales", icon: "temp", level: "seguro", permanent: true, contents: true,
-			desc:     "Lo que dejan los programas al instalarse o trabajar. Lo que esté en uso se salta solo.",
-			patterns: []string{env("TEMP"), local + `\temp`, win + `\temp`}},
+			desc:     "Lo que dejan los programas al instalarse o trabajar. Lo de los dos últimos días y lo que esté en uso no se toca.",
+			patterns: []string{env("TEMP"), local + `\temp`, win + `\temp`}, minAgeDays: 2},
 		{id: "navegador", title: "Cachés de navegadores", icon: "globe", level: "seguro", permanent: true, contents: true,
 			desc:     "Copias de páginas e imágenes de Chrome, Edge, Brave, Firefox y Opera. Se vuelven a crear al navegar. No toca contraseñas ni historial.",
 			patterns: browserCaches},
@@ -119,14 +194,14 @@ func cleanRules() []cleanRule {
 			desc:     "Descargas de Windows Update y de Optimización de distribución. Necesita modo turbo (administrador).",
 			patterns: []string{win + `\softwaredistribution\download`, win + `\serviceprofiles\networkservice\appdata\local\microsoft\windows\deliveryoptimization\cache`}},
 		{id: "instaladores", title: "Instaladores en Descargas", icon: "box", level: "revisar", contents: false,
-			desc:     "Programas .exe y .msi que bajaste hace más de dos semanas. Normalmente ya están instalados.",
-			patterns: []string{downloads}, files: installer, minAgeDays: 14},
+			desc:     "Programas .exe y .msi que bajaste hace más de dos semanas. Normalmente ya están instalados. No cuenta los programas portátiles ni los juegos que tengas en su carpeta.",
+			patterns: []string{downloads}, files: installer, inDir: onlyInstallers, minAgeDays: 14},
 		{id: "comprimidos", title: "Comprimidos e ISOs en Descargas", icon: "archive", level: "revisar",
 			desc:     "Archivos .zip, .rar, .7z e .iso de más de 20 MB y más de dos semanas. Revisa que ya los hayas descomprimido.",
 			patterns: []string{downloads}, files: archive, minAgeDays: 14},
 		{id: "node", title: "Carpetas node_modules sin tocar", icon: "code", level: "revisar",
-			desc:     "Dependencias de proyectos de JavaScript que no usas desde hace más de un mes. Se recuperan con npm install.",
-			anywhere: []string{`node_modules`}, minAgeDays: 30},
+			desc:     "Dependencias de proyectos de JavaScript en los que no has cambiado nada desde hace más de un mes. Se recuperan con npm install.",
+			anywhere: []string{`node_modules`}, skip: notAProject, minAgeDays: 30, ofParent: true},
 		{id: "rust", title: "Compilaciones de Rust (carpetas target)", icon: "code", level: "revisar", permanent: true,
 			desc:     "Lo que genera cargo al compilar. Se vuelve a crear con cargo build, aunque la primera compilación tardará más.",
 			dirMatch: isCargoTarget, minAgeDays: 7},
@@ -180,13 +255,19 @@ func matchPath(path, pattern string) bool {
 	}
 }
 
+const (
+	maxWhere      = 30   // sitios que se enseñan de cada grupo
+	maxCleanItems = 1000 // cosas de un grupo de «revisar» que se pueden quitar una a una
+)
+
 // findCandidates recorre las carpetas del escaneo buscando lo que se puede limpiar.
 func findCandidates(t *Tree, measure func(*Node) int64) []*Candidate {
 	rules := cleanRules()
 	now := uint32(time.Now().Unix())
 	cands := make([]*Candidate, len(rules))
 	for i, r := range rules {
-		cands[i] = &Candidate{ID: r.id, Title: r.title, Desc: r.desc, Level: r.level, Icon: r.icon, Permanent: r.permanent, Tip: r.tip}
+		cands[i] = &Candidate{ID: r.id, Title: r.title, Desc: r.desc, Level: r.level, Icon: r.icon, Permanent: r.permanent, Tip: r.tip,
+			minAge: time.Duration(r.minAgeDays) * 24 * time.Hour}
 	}
 	whereSize := make([]map[int32]int64, len(rules))
 	for i := range whereSize {
@@ -236,24 +317,46 @@ func findCandidates(t *Tree, measure func(*Node) int64) []*Candidate {
 			}
 			if r.files != nil {
 				// reglas de archivos sueltos dentro de la carpeta (y subcarpetas)
+				valid := map[int32]bool{it.id: true}
 				t.preorder(it.id, func(n int32) bool {
 					nd := &t.Nodes[n]
 					if nd.dir() {
 						return true
 					}
 					if r.files(t.exts[nd.Ext], nd) && (r.minAgeDays == 0 || nd.MTime+uint32(r.minAgeDays)*86400 < now) {
-						addTarget(ri, nd.Parent, n)
+						ok, seen := valid[nd.Parent]
+						if !seen {
+							ok = r.inDir == nil || r.inDir(t, nd.Parent)
+							valid[nd.Parent] = ok
+						}
+						if ok {
+							addTarget(ri, nd.Parent, n)
+						}
 					}
 					return false
 				})
 				continue
 			}
-			if r.minAgeDays > 0 && t.Nodes[it.id].MTime+uint32(r.minAgeDays)*86400 > now {
+			if r.skip != nil && r.skip(t, it.id, it.path) {
+				matched = true
+				continue
+			}
+			recent := func(n int32) bool {
+				if r.ofParent && t.Nodes[n].Parent != none {
+					n = t.Nodes[n].Parent
+				}
+				return r.minAgeDays > 0 && t.Nodes[n].MTime+uint32(r.minAgeDays)*86400 > now
+			}
+			if !r.contents && recent(it.id) {
 				matched = true // carpeta reciente: no se propone, pero tampoco se mira dentro
 				continue
 			}
 			if r.contents {
-				t.children(it.id, func(c int32) { addTarget(ri, it.id, c) })
+				t.children(it.id, func(c int32) {
+					if !recent(c) {
+						addTarget(ri, it.id, c)
+					}
+				})
 			} else {
 				addTarget(ri, it.id, it.id)
 			}
@@ -289,13 +392,16 @@ func findCandidates(t *Tree, measure func(*Node) int64) []*Candidate {
 	}
 
 	// Papelera de reciclaje (se mide con la API de Windows, que sí ve la de este usuario).
-	bin := &Candidate{ID: "papelera", Title: "Papelera de reciclaje", Icon: "trash", Level: "seguro", Permanent: true,
-		Desc: "Lo que ya enviaste a la papelera. Al vaciarla se libera de verdad.", special: "papelera"}
+	// Va aparte de lo seguro: dentro puede haber algo tirado sin querer hace un rato.
+	bin := &Candidate{ID: "papelera", Title: "Papelera de reciclaje", Icon: "trash", Level: "papelera", Permanent: true,
+		Desc: "Lo que ya tiraste. Sigue ocupando sitio hasta que la vacías.", special: "papelera"}
 	vol := volumeOf(t.RootPath)
 	isDrive := strings.EqualFold(strings.TrimRight(t.RootPath, `\`)+`\`, vol)
-	if sz, items := recycleBinSize(vol); sz > 0 && isDrive {
-		bin.Size, bin.Count, bin.roots = sz, int(items), []string{vol}
-		bin.Where = []Item{{ID: none, Name: "Papelera de " + strings.TrimRight(vol, `\`), Size: sz, Dir: true, Path: vol + `$Recycle.Bin`}}
+	if isDrive {
+		if b := binInfo(vol); b.Size > 0 {
+			bin.Size, bin.Count, bin.When, bin.roots = b.Size, int(b.Items), b.When, []string{vol}
+			bin.Where = []Item{{ID: none, Name: "Papelera de " + strings.TrimRight(vol, `\`), Size: b.Size, Dir: true, Path: vol + `$Recycle.Bin`}}
+		}
 	}
 
 	out := []*Candidate{}
@@ -313,8 +419,21 @@ func findCandidates(t *Tree, measure func(*Node) int64) []*Candidate {
 			c.Where = append(c.Where, it)
 		}
 		sort.Slice(c.Where, func(i, j int) bool { return c.Where[i].Size > c.Where[j].Size })
-		if len(c.Where) > 30 {
-			c.Where = c.Where[:30]
+		if len(c.Where) > maxWhere {
+			c.WhereMore = len(c.Where) - maxWhere
+			c.Where = c.Where[:maxWhere]
+		}
+		if c.Level == "revisar" {
+			c.Items = make([]Item, len(c.targets))
+			for i, id := range c.targets {
+				c.Items[i] = makeItem(t, id, measure)
+				c.Items[i].Path = t.pathOf(id)
+			}
+			sort.SliceStable(c.Items, func(i, j int) bool { return c.Items[i].Size > c.Items[j].Size })
+			if len(c.Items) > maxCleanItems {
+				c.ItemsMore = len(c.Items) - maxCleanItems
+				c.Items = c.Items[:maxCleanItems]
+			}
 		}
 		if c.Size >= 1<<20 {
 			out = append(out, c)
@@ -333,7 +452,7 @@ func findCandidates(t *Tree, measure func(*Node) int64) []*Candidate {
 			Tip:  "Se ajusta en Configuración avanzada del sistema → Rendimiento → Memoria virtual."})
 	}
 
-	order := map[string]int{"seguro": 0, "revisar": 1, "info": 2}
+	order := map[string]int{"seguro": 0, "papelera": 1, "revisar": 2, "info": 3}
 	sort.SliceStable(out, func(i, j int) bool {
 		if order[out[i].Level] != order[out[j].Level] {
 			return order[out[i].Level] < order[out[j].Level]

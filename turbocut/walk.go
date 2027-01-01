@@ -131,10 +131,7 @@ func readDir(path string, buf []byte, out []rawEntry, withID *atomic.Bool) ([]ra
 			if ids {
 				tag, nameAt = le32(e, 68), 88
 				lo, hi := le64(e, 72), le64(e, 80)
-				fid = lo
-				if hi != 0 { // ReFS: identificadores de 128 bits
-					fid = hi*0x9E3779B97F4A7C15 ^ lo
-				}
+				fid = mixFileID(lo, hi)
 			}
 			u := unsafe.Slice((*uint16)(unsafe.Pointer(&e[nameAt])), nameLen/2)
 			if !(len(u) == 1 && u[0] == '.') && !(len(u) == 2 && u[0] == '.' && u[1] == '.') {
@@ -154,6 +151,14 @@ func readDir(path string, buf []byte, out []rawEntry, withID *atomic.Bool) ([]ra
 			off += int(next)
 		}
 	}
+}
+
+// mixFileID deja en 64 bits un identificador de archivo (los de ReFS son de 128).
+func mixFileID(lo, hi uint64) uint64 {
+	if hi != 0 {
+		return hi*0x9E3779B97F4A7C15 ^ lo
+	}
+	return lo
 }
 
 func utf16ToString(u []uint16) string {
@@ -254,7 +259,7 @@ func walkInto(ctx context.Context, t *Tree, dirID int32, dirPath string, prog *P
 				for i := range ents {
 					e := &ents[i]
 					id := int32(len(t.Nodes))
-					off, ln := t.addName(e.name)
+					off, ln := t.addName(e.name) // lo mismo que rawEntry.node, pero aquí dentro: con millones de archivos se nota
 					n := Node{Size: e.size, Alloc: e.alloc, Parent: j.id, First: none, Next: none,
 						NameOff: off, NameLen: ln, MTime: e.mtime}
 					if e.attr&windows.FILE_ATTRIBUTE_HIDDEN != 0 {

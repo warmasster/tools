@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows"
 )
 
@@ -84,24 +83,26 @@ func (a *App) StartDupes(o DupeOpts) error {
 		return errors.New("Ya se están buscando duplicados")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a.dupeCancel = cancel
+	done := make(chan struct{})
+	a.dupeCancel, a.dupeDone = cancel, done
 	a.dupeMu.Unlock()
 
 	go func() {
-		defer func() {
-			a.dupeMu.Lock()
-			a.dupeCancel = nil
-			a.dupeMu.Unlock()
-			cancel()
-		}()
-		res, err := a.findDupes(ctx, o, func(p DupeProgress) { runtime.EventsEmit(a.ctx, "dupes", p) })
+		res, err := a.findDupes(ctx, o, func(p DupeProgress) { emite(a.ctx, "dupes", p) })
+		cancelled := ctx.Err() != nil
+		// Se deja libre antes de avisar: al llegar el aviso ya se puede empezar otra.
+		a.dupeMu.Lock()
+		a.dupeCancel, a.dupeDone = nil, nil
+		a.dupeMu.Unlock()
+		cancel()
+		defer close(done)
 		switch {
-		case ctx.Err() != nil:
-			runtime.EventsEmit(a.ctx, "dupesdone", map[string]any{"cancelled": true})
+		case cancelled:
+			emite(a.ctx, "dupesdone", map[string]any{"cancelled": true})
 		case err != nil:
-			runtime.EventsEmit(a.ctx, "dupesdone", map[string]any{"error": err.Error()})
+			emite(a.ctx, "dupesdone", map[string]any{"error": err.Error()})
 		default:
-			runtime.EventsEmit(a.ctx, "dupesdone", map[string]any{"result": res})
+			emite(a.ctx, "dupesdone", map[string]any{"result": res})
 		}
 	}()
 	return nil
@@ -113,6 +114,22 @@ func (a *App) CancelDupes() {
 		a.dupeCancel()
 	}
 	a.dupeMu.Unlock()
+}
+
+// stopDupes para la búsqueda en marcha y espera a que acabe: al analizar otra cosa ya no
+// sirve, y mientras siguiera no dejaría empezar otra.
+func (a *App) stopDupes() {
+	a.dupeMu.Lock()
+	cancel, done := a.dupeCancel, a.dupeDone
+	a.dupeMu.Unlock()
+	if cancel == nil {
+		return
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second): // un disco que no contesta no puede dejar sin analizar
+	}
 }
 
 // collectDupeCands agrupa por tamaño (con a.mu cogido para leer el árbol).

@@ -23,7 +23,7 @@ func TestGrowthWithoutChangesIsAList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := json.Marshal(growth(tr, makeSnapshot(tr), func(n *Node) int64 { return n.Alloc }, 1<<20))
+	b, err := json.Marshal(growth(tr, makeSnapshot(tr), func(n *Node) int64 { return n.Alloc }, 1<<20, nil))
 	if err != nil || strings.TrimSpace(string(b)) != "[]" {
 		t.Errorf("a la ventana le llega %s (%v)", b, err)
 	}

@@ -38,7 +38,28 @@ type App struct {
 
 	dupeMu     sync.Mutex
 	dupeCancel context.CancelFunc // búsqueda de duplicados en marcha
+	dupeDone   chan struct{}      // se cierra cuando acaba
+
+	undoMu  sync.Mutex
+	undo    []*undoOp // lo enviado a la papelera, para poder devolverlo
+	undoSeq int
+
+	workMu     sync.Mutex // mover y comprimir: una cosa cada vez, y se puede cancelar
+	workCancel context.CancelFunc
+	workDone   chan struct{}
+
+	viewMu     sync.Mutex
+	viewCancel context.CancelFunc
+
+	progMu   sync.Mutex
+	progs    []programDir // carpetas de los programas instalados
+	progOK   bool
+	progList []*Program
+	waiting  map[string]chan struct{} // desinstaladores abiertos a los que se espera
 }
+
+// emite manda un aviso a la ventana (las pruebas lo cambian: no tienen ventana).
+var emite = runtime.EventsEmit
 
 type ScanInfo struct {
 	Root     string  `json:"root"`
@@ -86,7 +107,7 @@ func (a *App) startup(ctx context.Context) {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			p = p[:strings.LastIndexByte(p, '\\')]
 		}
-		runtime.EventsEmit(ctx, "dropped", p)
+		emite(ctx, "dropped", p)
 	})
 }
 
@@ -118,18 +139,19 @@ func (a *App) measureFn() func(*Node) int64 {
 // ---------- información general ----------
 
 type Info struct {
-	Version    string     `json:"version"`
-	Admin      bool       `json:"admin"`
-	Drives     []Drive    `json:"drives"`
-	Settings   Settings   `json:"settings"`
-	Categories []Category `json:"categories"`
-	StartScan  string     `json:"startScan"`
-	Scan       *ScanInfo  `json:"scan"`
+	Version    string       `json:"version"`
+	Admin      bool         `json:"admin"`
+	Drives     []Drive      `json:"drives"`
+	Settings   Settings     `json:"settings"`
+	Categories []Category   `json:"categories"`
+	StartScan  string       `json:"startScan"`
+	Scan       *ScanInfo    `json:"scan"`
+	Yours      []YourFolder `json:"yours"` // Documentos, Imágenes…
 }
 
 func (a *App) GetInfo() Info {
 	in := Info{Version: version, Admin: isAdmin(), Drives: listDrives(), Settings: a.getSettings(),
-		Categories: categories, StartScan: a.startScan}
+		Categories: categories, StartScan: a.startScan, Yours: yourFolders()}
 	a.startScan = ""
 	a.mu.RLock()
 	if a.tree != nil {
@@ -142,19 +164,37 @@ func (a *App) GetInfo() Info {
 
 func (a *App) Drives() []Drive { return listDrives() }
 
-func (a *App) SaveSettings(s Settings) Settings {
+// SaveSettings guarda los ajustes. Si no se puede, no cambia nada y lo dice.
+func (a *App) SaveSettings(s Settings) (Settings, error) {
 	s.normalize()
+	old := a.getSettings()
+	if err := saveJSON(dataDir()+`\ajustes.json`, s); err != nil {
+		return old, fmt.Errorf("No se han podido guardar los ajustes: %w", err)
+	}
 	a.smu.Lock()
 	a.settings = s
 	a.smu.Unlock()
-	_ = guardaOAvisa(dataDir()+`\ajustes.json`, s)
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.cands = nil
 	if a.tree != nil {
 		a.info.Scanned = a.measureFn()(&a.tree.Nodes[a.tree.Root])
+		if s.History && !old.History {
+			a.remember() // si no, el próximo análisis no tendría con qué compararse
+		}
 	}
-	a.mu.Unlock()
-	return s
+	return s, nil
+}
+
+// remember guarda el análisis en el historial y deja puesto con cuál se compara (con a.mu cogido).
+func (a *App) remember() {
+	snap := makeSnapshot(a.tree)
+	snap.Mode, snap.Time, snap.Free, snap.Disk = a.info.Mode, a.info.When, a.info.Free, a.info.Total
+	prev, _ := rememberScan(snap)
+	a.prev, a.info.PrevTime = prev, 0
+	if prev != nil {
+		a.info.PrevTime = prev.Time
+	}
 }
 
 func (a *App) PickFolder() (string, error) {
@@ -211,6 +251,7 @@ func (a *App) Scan(path string) error {
 			a.scanMu.Unlock()
 			cancel()
 		}()
+		a.stopDupes()
 		a.opMu.Lock()
 		defer a.opMu.Unlock()
 
@@ -233,7 +274,7 @@ func (a *App) Scan(path string) error {
 					modeMu.Lock()
 					m := mode
 					modeMu.Unlock()
-					runtime.EventsEmit(a.ctx, "progress", ProgressEvent{Mode: m, Files: prog.Files.Load(), Dirs: prog.Dirs.Load(),
+					emite(a.ctx, "progress", ProgressEvent{Mode: m, Files: prog.Files.Load(), Dirs: prog.Dirs.Load(),
 						Bytes: prog.Bytes.Load(), Done: prog.Done.Load(), Total: prog.Total.Load(), Cur: prog.Cur(), Seconds: time.Since(start).Seconds()})
 				}
 			}
@@ -244,7 +285,7 @@ func (a *App) Scan(path string) error {
 		if mode == "mft" {
 			t, err = safeMFTScan(ctx, root, prog)
 			if err != nil && ctx.Err() == nil {
-				note = "No se pudo leer la MFT (" + err.Error() + "); se ha usado el modo normal."
+				note = "No se ha podido leer el índice del disco (" + err.Error() + "): se ha usado el modo normal."
 				modeMu.Lock()
 				mode = "walk"
 				modeMu.Unlock()
@@ -257,43 +298,31 @@ func (a *App) Scan(path string) error {
 		close(stopTick)
 		if err != nil {
 			if ctx.Err() != nil {
-				runtime.EventsEmit(a.ctx, "scanfail", map[string]any{"cancelled": true})
+				emite(a.ctx, "scanfail", map[string]any{"cancelled": true})
 			} else {
-				runtime.EventsEmit(a.ctx, "scanfail", map[string]any{"error": err.Error()})
+				emite(a.ctx, "scanfail", map[string]any{"error": err.Error()})
 			}
 			return
 		}
 
-		var dirs int64
-		t.preorder(t.Root, func(n int32) bool {
-			if t.Nodes[n].dir() {
-				dirs++
-				return true
-			}
-			return false
-		})
 		vol := volumeOf(root)
 		total, free := diskSpace(vol)
 		info := ScanInfo{Root: root, Mode: mode, Note: note, Seconds: time.Since(start).Seconds(),
-			Files: int64(t.Nodes[t.Root].Files), Dirs: dirs - 1, Denied: prog.Denied.Load(),
+			Files: int64(t.Nodes[t.Root].Files), Dirs: t.countDirs(), Denied: prog.Denied.Load(),
 			Total: total, Free: free, Scanned: a.measureFn()(&t.Nodes[t.Root]),
-			IsDrive: strings.EqualFold(strings.TrimRight(root, `\`)+`\`, vol), When: time.Now().Unix(), RootID: t.Root}
-
-		var prev *Snapshot
-		if a.getSettings().History {
-			prev = loadSnapshot(root)
-			snap := makeSnapshot(t)
-			snap.Mode = mode
-			_ = saveSnapshot(snap)
-		}
-		if prev != nil {
-			info.PrevTime = prev.Time
-		}
+			IsDrive: strings.EqualFold(strings.TrimRight(root, `\`)+`\`, vol), When: newDate(root), RootID: t.Root}
 
 		a.mu.Lock()
-		a.tree, a.info, a.prev, a.cands = t, info, prev, nil
+		a.tree, a.info, a.prev, a.cands = t, info, nil, nil
+		if a.getSettings().History {
+			a.remember()
+		}
+		info = a.info
 		a.mu.Unlock()
-		runtime.EventsEmit(a.ctx, "scanned", info)
+		a.progMu.Lock()
+		a.progOK = false // desde el análisis de antes se puede haber instalado algo
+		a.progMu.Unlock()
+		emite(a.ctx, "scanned", info)
 		go func() { time.Sleep(time.Second); debug.FreeOSMemory() }()
 	}()
 	return nil
@@ -322,6 +351,7 @@ type Item struct {
 	Delta *int64 `json:"delta,omitempty"`
 	New   bool   `json:"new,omitempty"`
 	Path  string `json:"path,omitempty"`
+	Know  string `json:"know,omitempty"` // si se sabe qué es: la clave para WhatIs
 }
 
 func makeItem(t *Tree, id int32, measure func(*Node) int64) Item {
@@ -344,9 +374,12 @@ type Listing struct {
 	Path     string  `json:"path"`
 	Crumbs   []Crumb `json:"crumbs"`
 	Items    []Item  `json:"items"`
-	More     int     `json:"more"`
+	From     int     `json:"from"` // cuántos van delante de los que se mandan
+	More     int     `json:"more"` // y cuántos quedan detrás
 	MoreSize int64   `json:"moreSize"`
 }
+
+const maxItems = 2500 // los que se mandan de una vez: más, y la ventana tarda en pintarlos
 
 var errNoScan = errors.New("Todavía no hay ningún escaneo")
 
@@ -360,7 +393,12 @@ func (a *App) treeFor(id int32) (*Tree, error) {
 	return a.tree, nil
 }
 
-func (a *App) Listing(id int32) (*Listing, error) {
+// Listing es lo que hay en una carpeta, de mayor a menor.
+func (a *App) Listing(id int32) (*Listing, error) { return a.ListingBy(id, "size", false, 0) }
+
+// ListingBy ordena todo lo de la carpeta (no solo lo que se enseña) y manda una tanda, a partir
+// de from. Orden: "size", "name", "files" o "mtime"; reverse le da la vuelta.
+func (a *App) ListingBy(id int32, order string, reverse bool, from int) (*Listing, error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	t, err := a.treeFor(id)
@@ -389,22 +427,22 @@ func (a *App) Listing(id int32) (*Listing, error) {
 				if d := t.Nodes[c].Alloc - old; d >= minDelta || d <= -minDelta {
 					it.Delta = &d
 				}
-			} else if t.Nodes[c].Alloc >= snapMinSize && t.Nodes[c].Alloc >= minDelta {
+			} else if size := t.Nodes[c].Alloc; size >= a.prev.min() && size >= minDelta {
 				parentRel := t.relPath(id)
 				if _, pok := a.prev.Dirs[parentRel]; pok || id == t.Root {
-					it.New = true
+					if existedBefore(t.pathOf(c), a.prev.Time) {
+						it.Delta = &size // ya estaba, pero era demasiado pequeña para guardarla
+					} else {
+						it.New = true
+					}
 				}
 			}
 		}
 		l.Items = append(l.Items, it)
 	})
-	sort.Slice(l.Items, func(i, j int) bool {
-		if l.Items[i].Size != l.Items[j].Size {
-			return l.Items[i].Size > l.Items[j].Size
-		}
-		return l.Items[i].Name < l.Items[j].Name
-	})
-	const maxItems = 2500
+	sortItems(l.Items, order, reverse)
+	l.From = min(max(0, from), len(l.Items))
+	l.Items = l.Items[l.From:]
 	if len(l.Items) > maxItems {
 		for _, it := range l.Items[maxItems:] {
 			l.MoreSize += it.Size
@@ -412,7 +450,59 @@ func (a *App) Listing(id int32) (*Listing, error) {
 		l.More = len(l.Items) - maxItems
 		l.Items = l.Items[:maxItems]
 	}
+	base := strings.ToLower(strings.TrimRight(l.Path, `\`)) + `\`
+	known := newKnownFinder()
+	for i := range l.Items {
+		l.Items[i].Know = known.of(base+strings.ToLower(l.Items[i].Name), l.Items[i].Dir)
+	}
 	return l, nil
+}
+
+// sortItems ordena una carpeta entera como pide la cabecera de la lista.
+func sortItems(items []Item, order string, reverse bool) {
+	low := map[int32][]byte{}
+	if order == "name" {
+		for i := range items {
+			low[items[i].ID] = plainName(nil, []byte(items[i].Name))
+		}
+	}
+	files := func(it *Item) int32 {
+		if it.Dir {
+			return it.Files
+		}
+		return 0
+	}
+	cmp := func(x, y *Item) int {
+		switch order {
+		case "name":
+			return compareNames(low[y.ID], low[x.ID]) // al revés, como los demás: lo de abajo le da la vuelta
+		case "files":
+			return int(files(x)) - int(files(y))
+		case "mtime":
+			return int(int64(x.MTime) - int64(y.MTime))
+		}
+		switch {
+		case x.Size > y.Size:
+			return 1
+		case x.Size < y.Size:
+			return -1
+		}
+		return 0
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		x, y := &items[i], &items[j]
+		c := cmp(x, y)
+		if reverse {
+			c = -c
+		}
+		if c == 0 && order != "size" && x.Size != y.Size {
+			return x.Size > y.Size
+		}
+		if c == 0 {
+			return x.Name < y.Name
+		}
+		return c > 0
+	})
 }
 
 // ---------- mapa (treemap) ----------
@@ -423,6 +513,7 @@ type TM struct {
 	K uint8  `json:"k,omitempty"`
 	D bool   `json:"d,omitempty"`
 	N string `json:"n,omitempty"`
+	F uint8  `json:"f,omitempty"` // banderas: del sistema, oculto, enlace…
 	C []*TM  `json:"c,omitempty"`
 }
 
@@ -473,7 +564,7 @@ func (a *App) Treemap(id int32, area float64) (*TM, error) {
 			if float64(s) < threshold || s <= 0 {
 				return
 			}
-			k := &TM{I: c, S: s, D: n.dir(), N: t.name(c)}
+			k := &TM{I: c, S: s, D: n.dir(), N: t.name(c), F: n.Flags}
 			if !k.D {
 				k.K = categoryOf(t.exts[n.Ext])
 			}
@@ -551,8 +642,12 @@ func relTo(p, base string) string {
 	return p
 }
 
-// TopFiles devuelve los archivos más grandes del subárbol (cat < 0: de cualquier tipo).
-func (a *App) TopFiles(id int32, cat int) ([]Item, error) {
+const maxTop = 300
+
+// TopFiles devuelve los archivos más grandes del subárbol. Con ext, solo los de esa extensión
+// («.» son los que no tienen); si no, los de la categoría cat (cat < 0: de cualquier tipo). Con
+// days > 0, solo los que llevan esos días sin cambios.
+func (a *App) TopFiles(id int32, cat int, ext string, days int) ([]Item, error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	t, err := a.treeFor(id)
@@ -561,13 +656,22 @@ func (a *App) TopFiles(id int32, cat int) ([]Item, error) {
 	}
 	m := a.measureFn()
 	h := &itemHeap{}
+	showHidden := a.getSettings().ShowHidden
+	want := strings.TrimPrefix(ext, ".")
+	before := time.Now().Unix() - int64(days)*86400
 	t.preorder(id, func(n int32) bool {
 		nd := &t.Nodes[n]
+		if n != id && !showHidden && nd.Flags&(fHidden|fSystem) != 0 {
+			return false
+		}
 		if nd.dir() {
 			return true
 		}
-		if cat < 0 || int(categoryOf(t.exts[nd.Ext])) == cat {
-			h.offer(n, m(nd), 300)
+		if days > 0 && (nd.MTime == 0 || int64(nd.MTime) > before) {
+			return false
+		}
+		if ext != "" && t.exts[nd.Ext] == want || ext == "" && (cat < 0 || int(categoryOf(t.exts[nd.Ext])) == cat) {
+			h.offer(n, m(nd), maxTop)
 		}
 		return false
 	})
@@ -678,13 +782,16 @@ func (a *App) Growth() (*GrowthResult, error) {
 	r.PrevTime = a.prev.Time
 	r.Note = growthNote(a.prev, a.info.Mode)
 	alloc := func(n *Node) int64 { return n.Alloc }
-	r.Items = growth(a.tree, a.prev, alloc, a.getSettings().DeltaMin<<20)
+	base := strings.TrimRight(a.tree.RootPath, `\`)
+	r.Items = growth(a.tree, a.prev, alloc, a.getSettings().DeltaMin<<20, func(rel string) bool {
+		return existedBefore(joinPath(base, rel), a.prev.Time)
+	})
 	for i := range r.Items {
 		g := &r.Items[i]
 		if g.ID != none {
 			g.Path = a.tree.pathOf(g.ID)
 		} else {
-			g.Path = joinPath(strings.TrimRight(a.tree.RootPath, `\`), g.Path)
+			g.Path = joinPath(base, g.Path)
 		}
 	}
 	return r, nil
@@ -728,12 +835,25 @@ func (a *App) CopyPath(id int32) (string, error) {
 	return p, runtime.ClipboardSetText(a.ctx, p)
 }
 
+// CopyPaths copia las rutas de varios elementos, una por línea.
+func (a *App) CopyPaths(ids []int32) error {
+	var out []string
+	for _, id := range ids {
+		if p, err := a.pathOf(id); err == nil {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return errors.New("Eso ya no está en el análisis")
+	}
+	return runtime.ClipboardSetText(a.ctx, strings.Join(out, "\r\n"))
+}
+
 type RefreshResult struct {
 	Info ScanInfo `json:"info"`
 	ID   int32    `json:"id"` // la carpeta releída tiene un identificador nuevo
 }
 
-// Refresh vuelve a leer una carpeta (recorriéndola) y actualiza los totales.
 // Refresh vuelve a leer una carpeta. La lectura se hace sin bloquear el análisis
 // (se puede seguir navegando) y se puede cancelar; al final se sustituye de golpe.
 func (a *App) Refresh(id int32) (*RefreshResult, error) {
@@ -785,8 +905,8 @@ func (a *App) Refresh(id int32) (*RefreshResult, error) {
 	}()
 	prog := &Progress{}
 	stop := make(chan struct{})
-	runtime.EventsEmit(a.ctx, "busy", "Actualizando carpeta…")
-	runtime.EventsEmit(a.ctx, "busycancel", true)
+	emite(a.ctx, "busy", "Actualizando carpeta…")
+	emite(a.ctx, "busycancel", true)
 	go func() {
 		tick := time.NewTicker(400 * time.Millisecond)
 		defer tick.Stop()
@@ -795,14 +915,14 @@ func (a *App) Refresh(id int32) (*RefreshResult, error) {
 			case <-stop:
 				return
 			case <-tick.C:
-				runtime.EventsEmit(a.ctx, "busy", fmt.Sprintf("Actualizando carpeta… %s archivos", groupDigits(prog.Files.Load())))
+				emite(a.ctx, "busy", fmt.Sprintf("Actualizando carpeta… %s archivos", groupDigits(prog.Files.Load())))
 			}
 		}
 	}()
 	nt, err := walkSubtree(ctx, path, prog, t.trackLinks)
 	close(stop)
-	runtime.EventsEmit(a.ctx, "busycancel", false)
-	runtime.EventsEmit(a.ctx, "busy", "")
+	emite(a.ctx, "busycancel", false)
+	emite(a.ctx, "busy", "")
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, errors.New("cancelado")
@@ -826,6 +946,20 @@ func (a *App) CancelRefresh() {
 		a.refreshCancel()
 	}
 	a.scanMu.Unlock()
+}
+
+// sizeText: 1610612736 -> "1,5 GB".
+func sizeText(n int64) string {
+	v, u := float64(n), 0
+	for v >= 1024 && u < 4 {
+		v /= 1024
+		u++
+	}
+	s := fmt.Sprintf("%.1f", v)
+	if u == 0 || v >= 100 {
+		s = fmt.Sprintf("%.0f", v)
+	}
+	return strings.TrimSuffix(strings.Replace(s, ".", ",", 1), ",0") + " " + []string{"B", "KB", "MB", "GB", "TB"}[u]
 }
 
 // groupDigits: 1234567 -> "1.234.567".
@@ -857,6 +991,33 @@ func (a *App) Locate(path string) (int32, error) {
 		parts = parts[:len(parts)-1]
 	}
 	return t.Root, nil
+}
+
+// Relocate vuelve a encontrar por su ruta lo que la ventana tenía apuntado (lo marcado, los
+// duplicados) después de releer una carpeta o borrar algo. Lo que ya no está, o ya no se ve
+// porque es oculto, vuelve con el identificador -1.
+func (a *App) Relocate(ids []int32, paths []string) ([]Item, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.tree == nil {
+		return nil, errNoScan
+	}
+	t, m, showHidden := a.tree, a.measureFn(), a.getSettings().ShowHidden
+	out := make([]Item, len(paths))
+	for i, p := range paths {
+		out[i].ID = none
+		id := none
+		if i < len(ids) && t.alive(ids[i]) && strings.EqualFold(t.pathOf(ids[i]), p) {
+			id = ids[i]
+		} else if rel := relTo(p, t.RootPath); rel != "" && rel != p {
+			id = t.findPath(rel)
+		}
+		if id == none || !showHidden && t.hidden(id) {
+			continue
+		}
+		out[i] = makeItem(t, id, m)
+	}
+	return out, nil
 }
 
 // refreshSubtree sustituye el subárbol de id por uno recién leído del disco.
@@ -920,6 +1081,7 @@ func (a *App) afterChange() {
 	a.cands = nil
 	a.info.RootID = t.Root
 	a.info.Files = int64(t.Nodes[t.Root].Files)
+	a.info.Dirs = t.countDirs()
 	a.info.Scanned = a.measureFn()(&t.Nodes[t.Root])
 	a.info.Total, a.info.Free = diskSpace(volumeOf(a.info.Root))
 }

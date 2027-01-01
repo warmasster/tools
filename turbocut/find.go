@@ -20,7 +20,8 @@ type FindQuery struct {
 	MaxSize int64  `json:"maxSize"`
 	After   int64  `json:"after"` // modificado después de (unix, 0: sin límite)
 	Before  int64  `json:"before"`
-	Sort    string `json:"sort"` // "size", "name" o "mtime"
+	Sort    string `json:"sort"`    // "size", "name" o "mtime"
+	Reverse bool   `json:"reverse"` // al revés: de la Z a la A, el más pequeño primero…
 }
 
 type FindResult struct {
@@ -59,9 +60,44 @@ func (t *Tree) lowerNames() []byte {
 	return t.lower
 }
 
+// lowerName es el nombre de un elemento en minúsculas (lower viene de lowerNames).
+func (t *Tree) lowerName(lower []byte, id int32) []byte {
+	n := &t.Nodes[id]
+	return lower[n.NameOff : n.NameOff+uint32(n.NameLen)]
+}
+
+type findWord struct {
+	text  []byte // como se ha escrito, en minúsculas
+	plain []byte // y sin tildes, que es como se busca
+	glob  bool   // lleva «*» o «?»: tiene que encajar con el nombre entero
+}
+
+// findBuf deja sin tildes el nombre que se está mirando, y solo si hace falta.
+type findBuf struct {
+	b    []byte
+	done bool
+}
+
+func (f *findBuf) plain(name []byte) []byte {
+	if !f.done {
+		f.b, f.done = plainName(f.b[:0], name), true
+	}
+	return f.b
+}
+
+func (w *findWord) in(name []byte, buf *findBuf) bool {
+	if w.glob {
+		if isASCII(name) {
+			return matchName(name, w.plain)
+		}
+		return matchName(buf.plain(name), w.plain)
+	}
+	return bytes.Contains(name, w.plain) || !isASCII(name) && bytes.Contains(buf.plain(name), w.plain)
+}
+
 // parseFind separa el texto en palabras ("entre comillas" vale como una) y
 // extensiones (".mp4", "*.mp4" o "ext:mp4,mkv").
-func parseFind(text string) (words [][]byte, exts map[string]bool) {
+func parseFind(text string) (words []findWord, exts map[string]bool) {
 	var parts []string
 	var cur strings.Builder
 	quoted := false
@@ -91,10 +127,12 @@ func parseFind(text string) (words [][]byte, exts map[string]bool) {
 		switch {
 		case strings.HasPrefix(lp, "ext:"):
 			list = strings.Split(lp[4:], ",")
-		case strings.HasPrefix(lp, "*.") && !strings.ContainsAny(lp[2:], ".*"):
+		case strings.HasPrefix(lp, "*.") && len(lp) > 2 && !strings.ContainsAny(lp[2:], ".*?"):
 			list = []string{lp[2:]}
-		case strings.HasPrefix(lp, ".") && len(lp) > 1 && !strings.ContainsAny(lp[1:], ".*"):
+		case strings.HasPrefix(lp, ".") && len(lp) > 1 && !strings.ContainsAny(lp[1:], ".*?"):
 			list = []string{lp[1:]}
+		case strings.HasPrefix(lp, ".") && strings.ContainsAny(lp, "*?"):
+			p = "*" + p // «.jp*» es una terminación, no un nombre que empieza por punto
 		}
 		if list != nil {
 			if exts == nil {
@@ -107,8 +145,9 @@ func parseFind(text string) (words [][]byte, exts map[string]bool) {
 			}
 			continue
 		}
-		w := []byte(p)
-		foldInPlace(w)
+		w := findWord{text: []byte(p), glob: strings.ContainsAny(p, "*?")}
+		foldInPlace(w.text)
+		w.plain = plainName(nil, w.text)
 		words = append(words, w)
 	}
 	return words, exts
@@ -161,14 +200,33 @@ func (a *App) Find(q FindQuery) (*FindResult, error) {
 	switch q.Sort {
 	case "name":
 		less = func(x, y int32) bool {
-			nx, ny := &t.Nodes[x], &t.Nodes[y]
-			c := bytes.Compare(lower[nx.NameOff:nx.NameOff+uint32(nx.NameLen)], lower[ny.NameOff:ny.NameOff+uint32(ny.NameLen)])
+			c := compareNames(t.lowerName(lower, x), t.lowerName(lower, y))
 			return c < 0 || c == 0 && x < y
 		}
 	case "mtime":
 		less = func(x, y int32) bool { return t.Nodes[x].MTime > t.Nodes[y].MTime }
 	}
+	if q.Reverse {
+		first := less
+		less = func(x, y int32) bool { return first(y, x) }
+	}
+	// Si se han escrito tildes, lo que las lleva igual va delante de lo que no.
+	accents := false
+	for _, w := range words {
+		accents = accents || !bytes.Equal(w.text, w.plain)
+	}
+	exact := map[int32]bool{}
+	if accents {
+		first := less
+		less = func(x, y int32) bool {
+			if exact[x] != exact[y] {
+				return exact[x]
+			}
+			return first(x, y)
+		}
+	}
 	top := &topK{less: less, k: findLimit}
+	var buf findBuf
 	res := &FindResult{Base: t.pathOf(scope), Tokens: len(words) + len(exts)}
 
 	t.preorder(scope, func(n int32) bool {
@@ -203,12 +261,19 @@ func (a *App) Find(q FindQuery) (*FindResult, error) {
 			ok = false
 		}
 		if ok && len(words) > 0 {
-			name := lower[nd.NameOff : nd.NameOff+uint32(nd.NameLen)]
-			for _, w := range words {
-				if !bytes.Contains(name, w) {
+			name := t.lowerName(lower, n)
+			buf.done = false
+			same := accents
+			for i := range words {
+				w := &words[i]
+				if !w.in(name, &buf) {
 					ok = false
 					break
 				}
+				same = same && (w.glob && matchName(name, w.text) || !w.glob && bytes.Contains(name, w.text))
+			}
+			if ok && same {
+				exact[n] = true
 			}
 		}
 		if ok {

@@ -335,11 +335,13 @@ func TestCleanupFindsNodeModules(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "proyecto", "node_modules", "lib", "index.js"), 2<<20)
 	writeFile(t, filepath.Join(dir, "proyecto", "src", "app.js"), 10)
+	writeFile(t, filepath.Join(dir, "proyecto", "package.json"), 10)
 	writeFile(t, filepath.Join(dir, "juego", "target", "CACHEDIR.TAG"), 10)
 	writeFile(t, filepath.Join(dir, "juego", "target", "debug", "juego.exe"), 3<<20)
 	writeFile(t, filepath.Join(dir, "otro", "target", "no-es-cargo.txt"), 3<<20)
 	old := time.Now().Add(-60 * 24 * time.Hour)
 	for _, p := range []string{"proyecto/node_modules/lib/index.js", "proyecto/node_modules/lib", "proyecto/node_modules",
+		"proyecto/src/app.js", "proyecto/src", "proyecto/package.json", "proyecto",
 		"juego/target/CACHEDIR.TAG", "juego/target/debug/juego.exe", "juego/target/debug", "juego/target"} {
 		os.Chtimes(filepath.Join(dir, p), old, old)
 	}

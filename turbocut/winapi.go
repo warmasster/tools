@@ -2,11 +2,14 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -66,13 +69,74 @@ func toRecycleBin(paths []string) error {
 		fFlags: fofAllowUndo | fofNoConfirmation | fofWantNukeWarning | fofNoErrorUI,
 	}
 	r, _, _ := procSHFileOperationW.Call(uintptr(unsafe.Pointer(&op)))
-	if op.fAnyAborted != 0 {
-		return errors.New("cancelado")
-	}
-	if r != 0 {
-		return syscall.Errno(r)
+	switch {
+	case op.fAnyAborted != 0, r == 0x75, r == 1223: // DE_OPCANCELLED y ERROR_CANCELLED
+		return errCancelled
+	case r != 0:
+		return shFileError(r)
 	}
 	return nil
+}
+
+var errCancelled = errors.New("cancelado")
+
+// shFileError es lo que contesta SHFileOperation cuando no puede. Son códigos suyos, de antes
+// de Windows 95: por debajo de 0x10000 no siempre significan lo mismo que en el resto de Windows.
+type shFileError uintptr
+
+func (e shFileError) Error() string {
+	switch e {
+	case 0x78, 5:
+		return "Windows no da permiso para borrarlo"
+	case 0x79, 206, 111:
+		return "La ruta es demasiado larga para la papelera: bórralo para siempre"
+	case 0x7C, 2, 3:
+		return "Windows no encuentra esa ruta"
+	case 32, 33:
+		return "Lo tiene abierto otro programa"
+	case 0x85, 0x86, 0x87, 0x88, 19:
+		return "La unidad es de solo lectura"
+	}
+	return fmt.Sprintf("Windows no ha podido mandarlo a la papelera (error 0x%X)", uintptr(e))
+}
+
+// fileLinks dice cuántos nombres tiene un archivo en su disco (enlaces duros). 1 si no se sabe.
+func fileLinks(path string) int {
+	h, err := windows.CreateFile(ptr(longPath(path)), 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return 1
+	}
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if windows.GetFileInformationByHandle(h, &info) != nil {
+		return 1
+	}
+	return max(1, int(info.NumberOfLinks))
+}
+
+// touchedSince dice si algo de esa ruta se ha creado o cambiado después de when.
+func touchedSince(path string, when time.Time) bool {
+	recent := false
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		created := time.Time{}
+		if s, ok := info.Sys().(*syscall.Win32FileAttributeData); ok {
+			created = time.Unix(0, s.CreationTime.Nanoseconds())
+		}
+		if info.ModTime().After(when) || created.After(when) {
+			recent = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return recent
 }
 
 // emptyRecycleBin vacía la papelera de una unidad (de este usuario).

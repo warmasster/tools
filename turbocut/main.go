@@ -55,7 +55,7 @@ func main() {
 		}
 	}
 
-	err := wails.Run(&options.App{
+	err := wails.Run(aspectoAplicar("turbocut", &options.App{
 		Title:            "TurboCUT",
 		Width:            1320,
 		Height:           840,
@@ -63,8 +63,9 @@ func main() {
 		MinHeight:        660,
 		Frameless:        true,
 		BackgroundColour: &options.RGBA{R: 16, G: 18, B: 22, A: 255},
-		AssetServer:      &assetserver.Options{Assets: assets},
+		AssetServer:      &assetserver.Options{Middleware: aspectoServir("turbocut"), Assets: assets},
 		OnStartup:        app.startup,
+		OnShutdown:       app.shutdown,
 		Bind:             []interface{}{app},
 		DragAndDrop:      &options.DragAndDrop{EnableFileDrop: true},
 		Windows: &windows.Options{
@@ -72,7 +73,7 @@ func main() {
 			WebviewUserDataPath: filepath.Join(dataDir(), "webview"),
 			DisablePinchZoom:    true,
 		},
-	})
+	}))
 	if err != nil {
 		t, _ := xwin.UTF16PtrFromString("TurboCUT")
 		m, _ := xwin.UTF16PtrFromString("No se pudo iniciar TurboCUT:\n\n" + err.Error())

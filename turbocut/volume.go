@@ -16,7 +16,10 @@ type Drive struct {
 	Free  int64  `json:"free"`
 }
 
-func listDrives() []Drive {
+func listDrives() []Drive { return drivesWith(true) }
+
+// drivesWith da las unidades; sin datos (nombre, formato y espacio) no se despierta a ningún disco.
+func drivesWith(data bool) []Drive {
 	mask, _ := windows.GetLogicalDrives()
 	var out []Drive
 	for i := 0; i < 26; i++ {
@@ -37,6 +40,10 @@ func listDrives() []Drive {
 			continue
 		}
 		d := Drive{Path: root, Kind: kind}
+		if !data {
+			out = append(out, d)
+			continue
+		}
 		d.Label, d.FS = volumeLabel(root)
 		d.Total, d.Free = diskSpace(root)
 		if d.Total == 0 {
