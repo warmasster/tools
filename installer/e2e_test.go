@@ -38,7 +38,7 @@ func TestE2EInstallUninstall(t *testing.T) {
 	}
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 
-	m, err := fetchManifest()
+	m, err := fetchManifest(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestE2EInstallUninstall(t *testing.T) {
 	}
 
 	var last int64
-	res, err := installTool(context.Background(), tool, false, func(done, total int64) { last = done })
+	res, err := installTool(context.Background(), tool, comoInstalar{}, func(p Progreso) { last = max(last, p.Done) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestE2EInstallUninstall(t *testing.T) {
 	}
 
 	// Reinstalar encima (actualizar) también tiene que funcionar.
-	if _, err := installTool(context.Background(), tool, false, func(int64, int64) {}); err != nil {
+	if _, err := installTool(context.Background(), tool, comoInstalar{}, nadie); err != nil {
 		t.Fatalf("reinstalar: %v", err)
 	}
 
@@ -98,7 +98,7 @@ func TestE2EInstallUninstall(t *testing.T) {
 			t.Errorf("vista sin el .exe: %+v", tv)
 		}
 	}
-	if _, err := installTool(context.Background(), tool, false, func(int64, int64) {}); err != nil {
+	if _, err := installTool(context.Background(), tool, comoInstalar{}, nadie); err != nil {
 		t.Fatalf("reparar: %v", err)
 	}
 	if _, ok := listInstalled()["turbocut"]; !ok {
@@ -107,7 +107,7 @@ func TestE2EInstallUninstall(t *testing.T) {
 
 	// Y se puede desinstalar estando roto.
 	os.Remove(exe)
-	msg, err := uninstallTool("turbocut")
+	msg, err := uninstallTool(context.Background(), "turbocut", false, false, nadie)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestE2EBadChecksum(t *testing.T) {
 	t.Setenv("TURBOSETUP_BASE", base)
 	dst := filepath.Join(t.TempDir(), "x.exe")
 	a := Asset{Asset: "TurboCUT.exe", SHA256: strings.Repeat("0", 64)}
-	if err := download(context.Background(), a, dst, func(int64, int64) {}); err == nil {
+	if err := download(context.Background(), a, dst, nadie); err == nil {
 		t.Fatal("debería fallar con un SHA-256 incorrecto")
 	}
 	if _, err := os.Stat(dst); !os.IsNotExist(err) {

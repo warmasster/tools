@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -10,7 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
-	"unsafe"
+	"time"
 
 	ole "github.com/go-ole/go-ole"
 	"github.com/go-ole/go-ole/oleutil"
@@ -30,15 +31,30 @@ func hideWindow(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 }
 
-// runHidden ejecuta un programa sin ventana de consola y devuelve lo que escribió.
-func runHidden(exe string, args ...string) (string, error) {
+// Se cambian en las pruebas: nada de abrir programas, sacar avisos ni crear accesos de verdad.
+var (
+	ejecuta         = runHidden
+	lanza           = startDetached
+	creaAcceso      = createShortcut
+	avisoWindows    = messageBox
+	preguntaWindows = confirmBox
+)
+
+// runHidden ejecuta un programa sin ventana de consola y devuelve lo que ha dicho y, aparte,
+// aquello de lo que se ha quejado.
+func runHidden(exe string, args ...string) (dice, queja string, err error) {
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = filepath.Dir(exe)
 	hideWindow(cmd)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err := cmd.Run()
-	return out.String(), err
+	var out, mal bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &mal
+	// Si deja algo en marcha con su salida abierta, no se le espera para siempre.
+	cmd.WaitDelay = 5 * time.Second
+	err = cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
+	return strings.TrimSpace(out.String()), strings.TrimSpace(mal.String()), err
 }
 
 func startDetached(exe string, args ...string) error {
@@ -54,14 +70,26 @@ func knownFolder(id *windows.KNOWNFOLDERID, fallback string) string {
 	return fallback
 }
 
+// startMenuDir cambia la carpeta del menú Inicio en las pruebas, para no tocar la de verdad.
+var startMenuDir string
+
 func startMenuLink(name string) string {
-	dir := knownFolder(windows.FOLDERID_Programs,
-		filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Start Menu\Programs`))
+	dir := startMenuDir
+	if dir == "" {
+		dir = knownFolder(windows.FOLDERID_Programs,
+			filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Start Menu\Programs`))
+	}
 	return filepath.Join(dir, name+".lnk")
 }
 
+// desktopDir, lo mismo con el escritorio.
+var desktopDir string
+
 func desktopLink(name string) string {
-	dir := knownFolder(windows.FOLDERID_Desktop, filepath.Join(os.Getenv("USERPROFILE"), "Desktop"))
+	dir := desktopDir
+	if dir == "" {
+		dir = knownFolder(windows.FOLDERID_Desktop, filepath.Join(os.Getenv("USERPROFILE"), "Desktop"))
+	}
 	return filepath.Join(dir, name+".lnk")
 }
 
@@ -122,32 +150,4 @@ func confirmBox(title, text string) bool {
 	m, _ := windows.UTF16PtrFromString(text)
 	r, _ := windows.MessageBox(0, m, t, windows.MB_YESNO|windows.MB_ICONQUESTION|windows.MB_SETFOREGROUND)
 	return r == 6 // IDYES
-}
-
-// otherSetupRunning dice si hay otro TurboSETUP abierto (por ejemplo instalando),
-// para no limpiar descargas o carpetas que esté usando.
-func otherSetupRunning() bool {
-	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err != nil {
-		return true // sin saberlo, mejor no tocar nada
-	}
-	defer windows.CloseHandle(snap)
-	self := uint32(os.Getpid())
-	var e windows.ProcessEntry32
-	e.Size = uint32(unsafe.Sizeof(e))
-	for err = windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
-		if e.ProcessID != self && strings.EqualFold(windows.UTF16ToString(e.ExeFile[:]), "TurboSETUP.exe") {
-			return true
-		}
-	}
-	return false
-}
-
-func waitForProcess(pid int) {
-	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
-	if err != nil {
-		return
-	}
-	defer windows.CloseHandle(h)
-	windows.WaitForSingleObject(h, 15000)
 }

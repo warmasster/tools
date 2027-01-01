@@ -23,7 +23,20 @@
   --warn: #f0b849;
   --bad: #ff8f85;
   --rojo: #b3261e;      /* botones que borran, con letra blanca */
+  /* Lo que además se puede cambiar desde «Aspecto» de TurboSETUP (llega en aspecto.css): */
+  --acento: var(--txt); /* botones principales, lo elegido, las barras que avanzan */
+  --acento2: #fff;      /* el acento con el ratón encima */
+  --sobre-est: #101216; /* letra sobre verde, ámbar o rojo claro */
+  --vivo: #fff;         /* letra que destaca más que --txt */
+  --bola: #fff;         /* la bolita de interruptores y deslizadores */
+  --velo: #fff;         /* capas suaves por encima del fondo */
+  --hueco: #000;        /* capas por debajo: campos, surcos */
+  --tapa: #0a0b0e;      /* globos y avisos que van encima de todo */
+  --g1: #eef0f3; --g2: #c3c8d1; --g3: #a2a9b5; --g4: #7f8796; --g5: #636b7a; --g6: #434a57; /* para distinguir clases de cosas */
+  --curva: 1;           /* cuánto se redondean las esquinas: 0 rectas, 1 como siempre */
+  --sombra: 0 0 0 transparent; /* sombra de menús, avisos y ventanitas */
   --letra: "Hanken", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
 }
-::selection { background: var(--txt); color: var(--sobre); }
+::selection { background: var(--acento); color: var(--sobre); }
+.modal-card, .menu, .toast { box-shadow: var(--sombra); }

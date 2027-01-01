@@ -1,6 +1,7 @@
 /* Igual en todas las herramientas (lo comprueba el QA): si se cambia aquí, se copia a las demás.
    - Lo que no cabe y acaba en «…» se lee entero al pasar el ratón por encima.
    - Si algo falla y nadie lo ha contado, se cuenta: ningún botón se queda callado.
+   - El aspecto elegido en TurboSETUP se pone al volver a la ventana, sin cerrar y abrir.
    Cada herramienta pone en window.avisar cómo enseña sus avisos. */
 (() => {
   "use strict";
@@ -34,4 +35,30 @@
     avisa(String((x && x.message) || x || "Algo ha fallado").replace(/^Error:\s*/, ""));
   });
   addEventListener("error", (e) => { if (e.error) avisa("Algo no ha salido bien. Vuelve a intentarlo."); });
+
+  /** Un color de los de tinta.css tal como está ahora, para lo que se dibuja a mano: tinta("--txt", .5). */
+  window.tinta = (nombre, alfa = 1) => {
+    const c = getComputedStyle(document.documentElement).getPropertyValue(nombre).trim();
+    const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c);
+    if (alfa === 1 || !m) return c;
+    const h = m[1].length === 3 ? m[1].replace(/./g, "$&$&") : m[1];
+    return `rgba(${parseInt(h.slice(0, 2), 16)},${parseInt(h.slice(2, 4), 16)},${parseInt(h.slice(4), 16)},${alfa})`;
+  };
+  const hoja = document.querySelector('link[href="aspecto.css"]');
+  let puesto = null, mirando = false;
+  async function aspecto() {
+    if (mirando) return;
+    mirando = true;
+    try {
+      const r = await fetch("aspecto.css", { cache: "no-store" }), t = r.ok ? await r.text() : puesto;
+      if (t !== puesto && t !== null) {
+        let s = document.getElementById("aspecto-vivo");
+        if (!s) { s = document.createElement("style"); s.id = "aspecto-vivo"; hoja.after(s); }
+        s.textContent = t; hoja.disabled = true; puesto = t;
+        dispatchEvent(new Event("aspecto")); // para volver a pintar lo que se dibuja a mano
+      }
+    } catch { } // se queda como estaba
+    mirando = false;
+  }
+  if (hoja) addEventListener("focus", aspecto);
 })();

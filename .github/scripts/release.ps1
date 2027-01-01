@@ -199,8 +199,6 @@ function Release-Items($name, $dir, $range) {
             if ($t -match '^((versi[oó]n|extensi[oó]n|app)\s+\d+\.\d+\S*(\s+y\s+)?)+\.?$') { continue }
             $t = $t.Substring(0, 1).ToUpper() + $t.Substring(1)
             if ($t -notmatch '[.!?…]$') { $t += "." }
-            # Que GitHub enseñe tal cual las rutas (C:\Windows) y no tome <id> por HTML.
-            $t = $t.Replace("\", "\\").Replace("<", "&lt;").Replace(">", "&gt;")
             if (-not $items.Contains($t)) { $items.Add($t) }
         }
     }
@@ -208,12 +206,48 @@ function Release-Items($name, $dir, $range) {
     return $items
 }
 
+# Que GitHub enseñe tal cual las rutas (C:\Windows) y no tome <id> por HTML.
+function Escape-Notes($t) {
+    return $t.Replace("\", "\\").Replace("<", "&lt;").Replace(">", "&gt;")
+}
+
+# Lo que trajo cada una de las últimas versiones, de la más nueva a la más vieja, para que
+# TurboSETUP lo enseñe sin salir. Es lo mismo que sale en sus Releases, sin escapar.
+function Version-News($e, $v, $built) {
+    $runs = @(Version-Runs $e.version | Where-Object { $_.version })
+    $i = -1
+    for ($k = 0; $k -lt $runs.Count; $k++) { if ($runs[$k].version -eq $v) { $i = $k; break } }
+    $news = @()
+    if ($built -or $i -lt 0) {
+        $range = Version-Range $e.version $v $e.id
+        $news += [ordered]@{ version = [string]$v; cambios = @(Release-Items $e.name $e.dir $range | ForEach-Object { [string]$_ }) }
+        $i++
+    }
+    for (; $i -lt $runs.Count -and $news.Count -lt 6; $i++) {
+        $range = [pscustomobject]@{
+            start = $(if ($i + 1 -lt $runs.Count) { Published-At $e.id $runs[$i + 1] })
+            end   = Published-At $e.id $runs[$i]
+        }
+        $news += [ordered]@{ version = [string]$runs[$i].version; cambios = @(Release-Items $e.name $e.dir $range | ForEach-Object { [string]$_ }) }
+    }
+    return , $news
+}
+
+# La versión a la que se puede volver desde TurboSETUP: la que había en el catálogo antes de
+# esta, si tiene su Release (de ahí se baja). Si la versión no cambia, la misma de antes.
+function Previous-Asset($p, $v) {
+    if (-not $p) { return $null }
+    $a = if ($p.version -eq $v) { $p.anterior } else { $p }
+    if (-not $a -or -not $a.release -or -not $a.sha256) { return $null }
+    return [ordered]@{ version = [string]$a.version; asset = [string]$a.asset; size = [long]$a.size; sha256 = [string]$a.sha256; release = [string]$a.release }
+}
+
 function Tool-Notes($e, $v, $asset, $sha, $relTag, $range) {
     $items = Release-Items $e.name $e.dir $range
     $l = @()
     if ($e.summary) { $l += "> $($e.summary)", "" }
     $l += "### Novedades"
-    $l += $items | ForEach-Object { "- $_" }
+    $l += $items | ForEach-Object { "- $(Escape-Notes $_)" }
     $l += "", "### Descargar"
     if ($e.id -eq "turbosetup") {
         $l += "Baja **$asset** aquí abajo, ábrelo y elige qué herramientas quieres. La última versión está siempre en [este enlace]($setupUrl)."
@@ -345,13 +379,28 @@ if ($uploads.Count -eq 0 -and -not $Force) {
     exit 0
 }
 
+# Lo que TurboSETUP enseña de cada versión y a cuál se puede volver. Los de antes no miran
+# estos campos, y si algo falla aquí se publica igual, sin ellos.
+try {
+    $new = @($uploads | Where-Object { $_.built } | ForEach-Object { $_.entry.id })
+    for ($k = 0; $k -lt $entries.Count; $k++) {
+        $e = $entries[$k]
+        $row = if ($k) { $tools[$k - 1] } else { $setup }
+        $before = if ($k) { Previous-Asset $e.prev $row.version }
+        if ($before) { $row.anterior = $before }
+        $row.novedades = Version-News $e $row.version ($new -contains $e.id)
+    }
+} catch {
+    Write-Host "::warning::El catálogo sale sin las novedades de cada versión: $($_.Exception.Message)"
+}
+
 $manifest = [ordered]@{
     updated = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     setup   = $setup
     tools   = $tools
 }
 $manifestPath = Join-Path $work "manifest.json"
-Write-Utf8 $manifestPath ($manifest | ConvertTo-Json -Depth 5)
+Write-Utf8 $manifestPath ($manifest | ConvertTo-Json -Depth 8)
 
 # Notas de "apps": la descarga de TurboSETUP y qué versión hay de cada cosa.
 function Version-Cell($a) {

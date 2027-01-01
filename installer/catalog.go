@@ -1,14 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -55,6 +57,15 @@ type Asset struct {
 	// el .exe con su nombre de siempre. Como esa Release no cambia nunca, lo que
 	// anuncia el catálogo siempre está entero aunque se esté publicando otra versión.
 	Release string `json:"release,omitempty"`
+	// Novedades: qué trae cada una de las últimas versiones, la más nueva primero. Los
+	// catálogos de antes no lo llevan: entonces se le pregunta a GitHub.
+	Novedades []Novedad `json:"novedades,omitempty"`
+}
+
+// Novedad: lo que trae una versión, contado para quien la usa.
+type Novedad struct {
+	Version string   `json:"version"`
+	Cambios []string `json:"cambios"`
 }
 
 // remoteName: el archivo que se pide.
@@ -92,6 +103,8 @@ type Tool struct {
 	// TurboMENU): se puede abrir desde aquí.
 	Open bool   `json:"open,omitempty"`
 	Dir  string `json:"dir"`
+	// Anterior: la versión de antes de esta, para poder volver a ella.
+	Anterior *Asset `json:"anterior,omitempty"`
 }
 
 type Manifest struct {
@@ -130,32 +143,76 @@ var httpClient = &http.Client{
 	},
 }
 
-func fetchManifest() (*Manifest, error) {
+var errNoEsCatalogo = errors.New("La lista de GitHub no se entiende. Prueba dentro de un rato.")
+
+// fetchManifest lee el catálogo de GitHub. Los errores ya vienen contados en llano.
+func fetchManifest(ctx context.Context) (*Manifest, error) { return pideManifest(ctx, 45*time.Second) }
+
+func pideManifest(ctx context.Context, plazo time.Duration) (*Manifest, error) {
 	// Con plazo: una conexión que se queda colgada no deja la ventana esperando.
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, plazo)
 	defer cancel()
-	req, err := httpNewRequest(ctx, downloadBase()+"/manifest.json")
-	if err != nil {
-		return nil, err
-	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("GitHub respondió %s", resp.Status)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := pide(ctx, downloadBase()+"/manifest.json", 4<<20)
 	if err != nil {
 		return nil, err
 	}
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("el catálogo no es válido: %w", err)
+		if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("<")) {
+			return nil, errPideEntrar // una página web: la del wifi de un hotel o un bar
+		}
+		return nil, claro(err, errNoEsCatalogo.Error())
 	}
 	m.clean()
 	return &m, nil
+}
+
+// pide lee una dirección entera (hasta tope bytes).
+func pide(ctx context.Context, url string, tope int64) ([]byte, error) {
+	req, err := httpNewRequest(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, explica(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, errServidor(resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, tope))
+	if err != nil {
+		return nil, explica(err)
+	}
+	return raw, nil
+}
+
+// ---------- el último catálogo leído ----------
+
+// catalogoGuardado se queda junto a las herramientas: sin internet, la lista sale igual,
+// con sus nombres y sus botones.
+type catalogoGuardado struct {
+	Leido    int64     `json:"leido"` // segundos
+	Catalogo *Manifest `json:"catalogo"`
+}
+
+func rutaCatalogo() string { return filepath.Join(rootDir(), "catalogo.json") }
+
+func guardaCatalogo(m *Manifest, leido time.Time) {
+	if _, err := os.Stat(rootDir()); err != nil {
+		return // sin nada instalado no se deja ni la carpeta
+	}
+	_ = guardaCache(rutaCatalogo(), catalogoGuardado{leido.Unix(), m})
+}
+
+func leeCatalogo() (*Manifest, time.Time) {
+	var g catalogoGuardado
+	if leeCache(rutaCatalogo(), &g) != nil || g.Catalogo == nil || len(g.Catalogo.Tools) == 0 {
+		return nil, time.Time{}
+	}
+	g.Catalogo.clean()
+	return g.Catalogo, time.Unix(g.Leido, 0)
 }
 
 // safeName: ids y nombres de archivo del catálogo acaban en rutas y en el
@@ -174,6 +231,13 @@ func (m *Manifest) clean() {
 		if safeName.MatchString(t.ID) && safeName.MatchString(t.Name) && safeName.MatchString(t.Asset.Asset) &&
 			!strings.Contains(t.Name, "..") && !strings.Contains(t.Asset.Asset, "..") {
 			t.Asset.cleanDownload()
+			// Volver atrás solo vale con una Release concreta y con el mismo programa.
+			if p := t.Anterior; p != nil {
+				p.cleanDownload()
+				if p.Release == "" || p.Asset != t.Asset.Asset || len(p.SHA256) != 64 || !newer(t.Version, p.Version) {
+					t.Anterior = nil
+				}
+			}
 			tools = append(tools, t)
 		}
 	}
@@ -224,29 +288,62 @@ type ToolView struct {
 	InstalledVersion string `json:"installedVersion"`
 	Update           bool   `json:"update"`
 	// Broken: está registrada pero falta su .exe (lo borraron a mano o un antivirus).
-	Broken bool   `json:"broken"`
-	URL    string `json:"url"`
+	Broken bool `json:"broken"`
+	// Half: se cortó mientras se instalaba. Hay que terminarla.
+	Half bool `json:"half"`
+	// Restart: sigue abierta la versión de antes de actualizar.
+	Restart bool `json:"restart"`
+	// Skipped: hay una versión nueva, pero se volvió a la de antes a propósito.
+	Skipped bool `json:"skipped"`
+	// Prev: la versión a la que se puede volver ("" si a ninguna).
+	Prev string `json:"prev"`
+	// Extension: además va en el navegador.
+	Extension bool `json:"extension"`
+	// Asks: al instalarse enseña una ventana suya y espera a que se conteste.
+	Asks bool `json:"asks"`
+	// Help: cómo se usa (su README).
+	Help string `json:"help"`
 	// Notes: la Release de la versión del catálogo, con sus novedades.
 	Notes string `json:"notes,omitempty"`
 }
 
 type CatalogView struct {
-	Tools       []ToolView `json:"tools"`
-	Error       string     `json:"error"`
-	Version     string     `json:"version"`
-	SetupLatest string     `json:"setupLatest"`
-	SetupUpdate bool       `json:"setupUpdate"`
-	Root        string     `json:"root"`
-	Repo        string     `json:"repo"`
+	Tools []ToolView `json:"tools"`
+	// Error: por qué no se ha podido mirar en GitHub. La lista sale igual, con lo último
+	// que se leyó.
+	Error string `json:"error"`
+	// Checked: cuándo se leyó de verdad el catálogo que se enseña (segundos; 0 = nunca).
+	Checked     int64  `json:"checked"`
+	Version     string `json:"version"`
+	SetupLatest string `json:"setupLatest"`
+	SetupUpdate bool   `json:"setupUpdate"`
+	Root        string `json:"root"`
+	Repo        string `json:"repo"`
 }
+
+// conVentana: las que se instalan solas y además se pueden abrir. Es para cuando no hay
+// ningún catálogo que lo diga (la primera vez sin internet).
+var conVentana = map[string]bool{"turbomenu": true, "turbovault": true, "turbocam": true, "turbomon": true}
+
+// preguntan: al instalarse enseñan sus pasos para el navegador o piden permiso de
+// administrador, así que se quedan esperando a que alguien conteste.
+var preguntan = map[string]bool{"turbodl": true, "turboblock": true, "turbovault": true, "turbocam": true, "turbomon": true}
 
 func buildView(m *Manifest, fetchErr error) *CatalogView {
 	v := &CatalogView{Tools: []ToolView{}, Version: version, Root: rootDir(), Repo: "https://github.com/" + repo}
 	if fetchErr != nil {
 		v.Error = fetchErr.Error()
 	}
-	installed := listInstalled()
-	seen := map[string]bool{}
+	puestas := entradas()
+	abiertas := ventanasTurbo()
+	pon := func(tv *ToolView, in Installed) {
+		tv.Installed, tv.InstalledVersion = true, in.Version
+		tv.Broken, tv.Half = in.Missing, in.AMedias != "" && !in.Missing
+		if in.Exe != "" {
+			tv.Restart = !tv.Broken && sigueLaVieja(abiertas, filepath.Dir(in.Exe))
+		}
+	}
+	vistas := map[string]bool{}
 	if m != nil {
 		v.SetupLatest = m.Setup.Version
 		v.SetupUpdate = m.Setup.Asset != "" && newer(m.Setup.Version, version)
@@ -254,53 +351,39 @@ func buildView(m *Manifest, fetchErr error) *CatalogView {
 			tv := ToolView{
 				ID: t.ID, Name: t.Name, Summary: t.Summary, Kind: t.Kind, Open: t.Open,
 				Version: t.Version, Size: t.Size, Available: true,
-				URL: "https://github.com/" + repo + "/tree/main/" + t.Dir,
+				Extension: extensiones[t.ID] != "", Asks: preguntan[t.ID],
+				Help: "https://github.com/" + repo + "/tree/main/" + t.Dir + "#readme",
 			}
 			if t.Release != "" {
 				tv.Notes = "https://github.com/" + repo + "/releases/tag/" + t.Release
 			}
-			if in, ok := installed[t.ID]; ok {
-				tv.Installed, tv.InstalledVersion = true, in.Version
-				tv.Update = newer(t.Version, in.Version)
+			if in, ok := puestas[t.ID]; ok {
+				pon(&tv, in)
+				if newer(t.Version, in.Version) {
+					tv.Skipped = in.Saltada != "" && !newer(t.Version, in.Saltada)
+					tv.Update = !tv.Skipped
+				}
+				if t.Anterior != nil && newer(in.Version, t.Anterior.Version) {
+					tv.Prev = t.Anterior.Version
+				}
 			}
-			seen[t.ID] = true
+			vistas[t.ID] = true
 			v.Tools = append(v.Tools, tv)
 		}
 	}
-	// Registradas a las que les falta el programa: se pueden reparar (volver a
-	// instalar) o desinstalar, que quita también lo que dejaron puesto.
-	for id, in := range brokenInstalls() {
-		if _, ok := installed[id]; ok {
+	// Las puestas que no están en el catálogo (o sin haberlo leído nunca), por nombre: que
+	// se puedan abrir, reparar y quitar.
+	var sueltas []ToolView
+	for id, in := range puestas {
+		if vistas[id] {
 			continue
 		}
-		found := false
-		for i := range v.Tools {
-			if v.Tools[i].ID == id {
-				v.Tools[i].Installed, v.Tools[i].Broken = true, true
-				v.Tools[i].InstalledVersion = in.Version
-				found = true
-			}
-		}
-		if !found {
-			name := in.Name
-			if name == "" {
-				name = id
-			}
-			v.Tools = append(v.Tools, ToolView{
-				ID: id, Name: name, Kind: in.Kind, Installed: true, Broken: true, InstalledVersion: in.Version,
-				URL: "https://github.com/" + repo,
-			})
-		}
-		seen[id] = true
+		tv := ToolView{ID: id, Name: in.nombre(id), Kind: in.Kind, Open: conVentana[id],
+			Extension: extensiones[id] != "", Asks: preguntan[id], Help: "https://github.com/" + repo + "#readme"}
+		pon(&tv, in)
+		sueltas = append(sueltas, tv)
 	}
-	// Instaladas que ya no están en el catálogo (o sin conexión): que se puedan abrir y quitar.
-	for id, in := range installed {
-		if !seen[id] {
-			v.Tools = append(v.Tools, ToolView{
-				ID: id, Name: in.Name, Kind: in.Kind, Installed: true, InstalledVersion: in.Version,
-				URL: "https://github.com/" + repo,
-			})
-		}
-	}
+	sort.Slice(sueltas, func(i, j int) bool { return sueltas[i].Name < sueltas[j].Name })
+	v.Tools = append(v.Tools, sueltas...)
 	return v
 }

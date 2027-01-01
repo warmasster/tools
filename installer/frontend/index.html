@@ -4,8 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TurboSETUP</title>
+<link rel="preload" href="hanken.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="tinta.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="aspecto.css">
 </head>
 <body>
 <div class="app">
@@ -15,69 +17,122 @@
       <img src="logo.svg" alt="" width="22" height="22">
       <span>Turbo<b>SETUP</b></span>
     </div>
+    <nav class="nav" aria-label="Pantallas">
+      <button data-ir="herramientas" class="on" aria-current="page">Herramientas</button>
+      <button data-ir="aspecto">Aspecto</button>
+    </nav>
     <span class="grow"></span>
     <div class="winbtns">
-      <button class="wb" id="wb-refresh" title="Buscar actualizaciones"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
-      <button class="wb" id="wb-folder" title="Abrir la carpeta de instalación"><svg viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2z"/></svg></button>
+      <button class="wb" id="wb-refresh" title="Buscar actualizaciones (F5)"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+      <button class="wb" id="wb-ajustes" title="Ajustes"><svg viewBox="0 0 24 24"><path d="M4 7h9"/><path d="M19 7h1"/><circle cx="16" cy="7" r="2.6"/><path d="M4 17h1"/><path d="M11 17h9"/><circle cx="8" cy="17" r="2.6"/></svg></button>
       <span class="wsep"></span>
       <button class="wb" id="wb-min" title="Minimizar"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
       <button class="wb close" id="wb-close" title="Cerrar"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
     </div>
   </header>
 
-  <main class="main">
+  <main class="main" id="v-herramientas">
     <div class="inner">
       <div class="hero">
         <h1>Herramientas Turbo</h1>
-        <p>Elige qué instalar. Se descargan de GitHub y se actualizan desde aquí.</p>
+        <p id="hero-sub">Elige qué instalar. Se descargan de GitHub y se actualizan desde aquí.</p>
+      </div>
+
+      <div class="banner err" id="err-banner" role="status" hidden>
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5v.01"/></svg>
+        <div><b id="err-title"></b><span id="err-text"></span></div>
+        <button class="btn ghost sm" id="err-retry">Reintentar</button>
       </div>
 
       <div class="banner self" id="self-banner" hidden>
         <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
         <div><b>Hay una versión nueva de TurboSETUP</b><span id="self-text"></span></div>
+        <button class="enl" id="self-que" aria-expanded="false">Qué trae</button>
         <button class="btn primary sm" id="self-go">Actualizar</button>
+        <div class="news" id="self-news" hidden></div>
       </div>
 
-      <div class="banner err" id="err-banner" hidden>
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5v.01"/></svg>
-        <div><b>No se pudo leer el catálogo de GitHub</b><span id="err-text"></span></div>
-        <button class="btn ghost sm" id="err-retry">Reintentar</button>
+      <div class="banner nuevas" id="nuevas" hidden>
+        <div><b id="nuevas-t"></b><span id="nuevas-cuales"></span></div>
+        <button class="btn amber sm" id="mias-go"></button>
       </div>
 
-      <div class="tools" id="tools"></div>
-
-      <div class="foot">
-        <label class="check"><input type="checkbox" id="desktop" checked><i></i>Crear acceso directo en el escritorio</label>
-        <span class="grow"></span>
-        <button class="btn primary" id="all" hidden></button>
+      <div class="banner ofrece" id="ofrece" hidden>
+        <div><b>¿Te aviso cuando salga una versión nueva?</b><span>Mira una vez al día, al encender el PC, y se cierra. Se quita en Ajustes.</span></div>
+        <button class="btn ghost sm" id="of-no">No, gracias</button>
+        <button class="btn primary sm" id="of-si">Sí, avísame</button>
       </div>
+
+      <section id="s-mias" hidden>
+        <div class="cab"><h2>Tus herramientas</h2></div>
+        <div class="tools" id="mias"></div>
+      </section>
+
+      <section id="s-otras">
+        <div class="cab" id="cab-otras">
+          <h2 id="otras-t">Para añadir</h2>
+          <span class="grow"></span>
+          <label class="check"><input type="checkbox" id="desktop" checked><i></i>Acceso directo en el escritorio</label>
+          <button class="enl" id="all" hidden></button>
+        </div>
+        <div class="tools" id="otras"></div>
+      </section>
     </div>
   </main>
 
+  <main class="main" id="v-aspecto" hidden>
+    <div class="asp">
+      <div class="asp-l" id="asp-l"></div>
+      <aside class="asp-r">
+        <div class="asp-pie">
+          <button class="ibtn" id="asp-des" title="Deshacer (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
+          <button class="ibtn" id="asp-reh" title="Rehacer (Ctrl+Y)"><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
+          <span class="grow"></span>
+          <button class="asp-fabrica" id="asp-fabrica" title="Deja el aspecto con el que vienen. Se puede deshacer.">Como al principio</button>
+        </div>
+        <div class="pv-caja" id="pv-caja"></div>
+        <p class="asp-pega" id="asp-pega" role="status" hidden></p>
+      </aside>
+    </div>
+  </main>
+
+  <div class="marcha" id="marcha" hidden>
+    <i class="gira" aria-hidden="true"></i>
+    <div role="status"><b id="marcha-t"></b><span id="marcha-sub"></span></div>
+    <button class="btn ghost sm" id="marcha-para">Parar</button>
+  </div>
+
   <footer class="status">
-    <span class="where" id="where" title="Abrir la carpeta"></span>
+    <button class="where" id="where" title="Abrir la carpeta donde se instalan"></button>
     <span class="grow"></span>
-    <a href="#" id="repo">Código en GitHub</a>
+    <span id="mirado" role="status"></span>
+    <button class="enl" id="repo">Código en GitHub</button>
     <span class="ver" id="ver"></span>
   </footer>
 
   <div class="toasts" id="toasts"></div>
 
-  <div class="modal" id="m-uninstall" hidden>
-    <div class="modal-card">
+  <div class="modal" id="m-texto" hidden>
+    <form class="modal-card" id="mt-form">
       <div class="modal-head">
-        <h2 id="un-title">¿Desinstalar?</h2>
-        <button class="wb" data-close title="Cerrar"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+        <h2 id="mt-titulo"></h2>
+        <button type="button" class="wb" data-cierra-texto title="Cerrar"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>
-      <div class="modal-body"><p id="un-text"></p></div>
+      <div class="modal-body"><p id="mt-sub"></p><input class="inp" id="mt-valor" autocomplete="off" spellcheck="false"><p class="mt-mal" id="mt-mal" role="alert" hidden></p></div>
       <div class="modal-foot">
-        <button class="btn ghost sm" data-close>Cancelar</button>
-        <button class="btn danger-solid sm" id="un-go">Desinstalar</button>
+        <button type="button" class="btn ghost sm" data-cierra-texto>Cancelar</button>
+        <button class="btn primary sm" id="mt-ok"></button>
       </div>
-    </div>
+    </form>
   </div>
 </div>
+<script src="mock.js"></script>
 <script src="comun.js"></script>
+<script src="paleta.js"></script>
+<script src="dialogos.js"></script>
 <script src="app.js"></script>
+<script src="extension.js"></script>
+<script src="ajustes.js"></script>
+<script src="aspecto-editor.js"></script>
 </body>
 </html>
