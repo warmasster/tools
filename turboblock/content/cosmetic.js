@@ -11,7 +11,8 @@
  */
 (() => {
   if (globalThis.__turboblockCosmetic) return;
-  globalThis.__turboblockCosmetic = true;
+  // Lo usan picker.js y ocultos.js para esconder o enseñar algo sin recargar.
+  const api = globalThis.__turboblockCosmetic = {};
 
   let host = location.hostname;
   if (!host) { try { host = new URL(origin).hostname; } catch {} }
@@ -42,7 +43,7 @@
 
   // ---------- hoja de estilos ----------
   const sheet = new CSSStyleSheet();
-  const added = new Set();
+  const added = new Map(); // selector o regla -> la regla puesta
   let attached = false;
   const attach = () => {
     const list = document.adoptedStyleSheets;
@@ -53,20 +54,37 @@
   };
   const hideRule = (sel) => {
     if (added.has(sel)) return;
-    added.add(sel);
-    try { sheet.insertRule(`${sel}{display:none!important}`, sheet.cssRules.length); } catch {}
+    let rule = null;
+    try { rule = sheet.cssRules[sheet.insertRule(`${sel}{display:none!important}`, sheet.cssRules.length)]; } catch {}
+    added.set(sel, rule);
   };
   const cssRule = (rule) => {
     if (added.has(rule)) return;
-    added.add(rule);
+    added.set(rule, null);
     try { sheet.insertRule(rule, sheet.cssRules.length); } catch {}
   };
 
   let unhide = new Set();
   let genericOn = true;
 
-  chrome.storage.local.get([...shardKeys, 'gb', 'cg'], (data) => {
-    if (chrome.runtime.lastError || !data) return;
+  api.hide = (sel) => { unhide.delete(sel); hideRule(sel); attach(); };
+  api.show = (sel) => {
+    unhide.add(sel);
+    const i = [...sheet.cssRules].indexOf(added.get(sel));
+    if (i >= 0) sheet.deleteRule(i);
+    added.delete(sel);
+  };
+
+  // Si la extensión se recarga, este guion se queda huérfano: lo ocultado sigue oculto y del
+  // resto se encarga el nuevo.
+  let orphan = false;
+  const read = (wanted, done) => {
+    try {
+      chrome.storage.local.get(wanted, (data) => { if (!chrome.runtime.lastError && data) done(data); });
+    } catch { orphan = true; }
+  };
+
+  read([...shardKeys, 'gb', 'cg'], (data) => {
     const hide = [], css = [], proc = [], sla = [];
     let noSpec = false;
     for (const k of keys) {
@@ -126,8 +144,7 @@
       if (!wanted.size) return;
       const req = new Map(wanted);
       wanted.clear();
-      chrome.storage.local.get([...req.keys()], (data) => {
-        if (chrome.runtime.lastError || !data) return;
+      read([...req.keys()], (data) => {
         for (const [sk, toks] of req) {
           const shard = data[sk];
           if (!shard) continue;
@@ -158,7 +175,8 @@
       (document.readyState === 'loading' ? setTimeout : requestAnimationFrame)(process, 0);
     };
     if (document.documentElement) { queue.push(document.documentElement); schedule(); }
-    new MutationObserver((muts) => {
+    new MutationObserver((muts, me) => {
+      if (orphan) { me.disconnect(); return; }
       for (const m of muts) for (const n of m.addedNodes) if (n.nodeType === 1) queue.push(n);
       if (queue.length) schedule();
     }).observe(document, { childList: true, subtree: true });

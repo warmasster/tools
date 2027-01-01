@@ -34,7 +34,7 @@ func setup() {
 	loaded := chromeExtensionPaths()
 	for _, p := range loaded {
 		if strings.EqualFold(filepath.Clean(p), filepath.Clean(extDir)) {
-			messageBox("TurboBLOCK", "TurboBLOCK actualizado.\n\nEn la página de extensiones del navegador (chrome://extensions, edge://extensions…) pulsa el botón de recargar (↻) de TurboBLOCK para usar la versión nueva.", false)
+			messageBox("TurboBLOCK", "TurboBLOCK actualizado.\n\nEn la página de extensiones del navegador (chrome://extensions, edge://extensions…) pulsa el botón de recargar (↻) de TurboBLOCK para usar la versión nueva. Si no lo haces, se pone sola en unos minutos.", false)
 			return
 		}
 	}
@@ -50,7 +50,7 @@ func setup() {
 La extensión está en:
 `+extDir+`
 
-El navegador no permite que un programa instale extensiones por su cuenta: este paso hay que darlo a mano una sola vez. Las listas de filtros se actualizan solas cada día.`, false)
+El navegador no permite que un programa instale extensiones por su cuenta: este paso hay que darlo a mano una sola vez. Las listas de filtros se actualizan solas cada 6 horas.`, false)
 }
 
 // Carpetas de perfiles de los navegadores basados en Chromium.

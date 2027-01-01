@@ -7,10 +7,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 type UpdateResult struct {
@@ -19,6 +22,12 @@ type UpdateResult struct {
 	Built   string   `json:"built,omitempty"`
 	Dirs    []string `json:"dirs,omitempty"`
 	Error   string   `json:"error,omitempty"`
+	// Stale: listas que no se han podido comprobar (sin Internet, servidor caído): se
+	// sigue con las guardadas. Why dice qué ha pasado con la primera y StaleSince, de
+	// cuándo es la más vieja de ellas.
+	Stale      []string `json:"stale,omitempty"`
+	Why        string   `json:"why,omitempty"`
+	StaleSince string   `json:"staleSince,omitempty"`
 }
 
 var updateMu sync.Mutex
@@ -42,6 +51,23 @@ func extensionDirs() []string {
 	return out
 }
 
+// plainError cuenta en llano por qué no se ha podido bajar una lista: «dial tcp: lookup
+// easylist.to: no such host» no le dice nada a nadie.
+func plainError(err error) string {
+	var dns *net.DNSError
+	var op *net.OpError
+	var ne net.Error
+	switch {
+	case errors.As(err, &dns), errors.As(err, &op) && op.Op == "dial":
+		return "no hay conexión a Internet"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
+		return "el servidor de las listas tarda demasiado en contestar"
+	case errors.Is(err, errNoList):
+		return "falta descargar las listas y no se ha podido"
+	}
+	return err.Error()
+}
+
 func updateAll(ctx context.Context, force bool, _ string) UpdateResult {
 	updateMu.Lock()
 	defer updateMu.Unlock()
@@ -51,17 +77,30 @@ func updateAll(ctx context.Context, force bool, _ string) UpdateResult {
 	}
 	o := CompileOptions{Fetch: FetchOptions{CacheDir: ListsDir(), Force: force}}
 	var res UpdateResult
+	var since time.Time
+	o.Stale = func(lt ListText) {
+		res.Stale = append(res.Stale, lt.Source.Title)
+		if res.Why == "" {
+			res.Why = plainError(lt.Stale)
+		}
+		if since.IsZero() || lt.Fetched.Before(since) {
+			since = lt.Fetched
+			res.StaleSince = since.UTC().Format("2006-01-02T15:04:05Z")
+		}
+	}
 	for _, d := range dirs {
 		meta, changed, err := compileTo(ctx, d, o)
 		if err != nil {
 			logf("actualizar %s: %v", d, err)
 			if res.Error == "" {
-				res.Error = err.Error()
+				res.Error = plainError(err)
 			}
+			res.Stale, res.Why, res.StaleSince, since = nil, "", "", time.Time{}
 			continue
 		}
 		// Ya descargado: el resto de carpetas solo recompilan.
 		o.Fetch.Offline = true
+		o.Stale = nil
 		res.Build = meta.Build
 		res.Built = meta.Built.Format("2006-01-02T15:04:05Z")
 		if changed {

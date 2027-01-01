@@ -6,14 +6,30 @@
 // las hojas de estilo y los scriptlets los inyecta él solo en las webs que tocan.
 // El service worker solo trabaja cuando cambia algo.
 
-import { getSettings } from './settings.js';
+import { getActive, wrongHosts, expired, getSettings, saveSettings, withoutAllow } from './settings.js';
 import { compileUserFilters, USER_RULE_BASE } from './userfilters.js';
-import { SPEC_SHARDS, GEN_SHARDS, specShard, genShard, makeBloom, matchPattern, fnv } from './util.js';
+import { SPEC_SHARDS, GEN_SHARDS, specShard, genShard, makeBloom, matchPattern, fnv, hostIn, hostOf } from './util.js';
 import { invalidateDynamic } from './stats.js';
+import * as sponsor from './patrocinios.js';
 
 export const ALL_CATS = ['base', 'ads', 'privacy', 'malware', 'cookies', 'annoyances'];
 const ALLOW_RULE_ID = 1; // regla dinámica de las webs permitidas
 const ALLOW_PRIORITY = 100;
+// Rastreadores apagados en una web. Los bloqueos de esa categoría tienen prioridad 9 (ver
+// prioTracker en native/dnr.go) y a igual prioridad gana el permiso: los anuncios (10) siguen.
+const TRACKER_RULE_ID = 2, TRACKER_PRIORITY = 9;
+// Las dos piezas de Google que las listas cambian por un sustituto con más prioridad.
+const TRACKER_KEY_RULE_ID = 3, TRACKER_KEY_PRIORITY = 36;
+const TRACKER_KEY_HOSTS = ['googletagmanager.com', 'google-analytics.com'];
+// Webs de la lista de peligrosas en las que se ha dicho «Permitir siempre».
+const ENTER_RULE_ID = 4, ENTER_PRIORITY = 50;
+const SUB_TYPES = ['sub_frame', 'stylesheet', 'script', 'image', 'font', 'object', 'xmlhttprequest', 'ping', 'csp_report', 'media', 'websocket', 'webtransport', 'webbundle', 'other'];
+export const ALL_TYPES = ['main_frame', ...SUB_TYPES];
+/** Deja pasar la web y lo suyo; lo que cargue de otras se sigue bloqueando. */
+const enterRules = (hosts) => [
+  { id: ENTER_RULE_ID, priority: ENTER_PRIORITY, action: { type: 'allow' }, condition: { requestDomains: hosts, resourceTypes: ['main_frame'] } },
+  { id: ENTER_RULE_ID + 1, priority: ENTER_PRIORITY, action: { type: 'allow' }, condition: { requestDomains: hosts, initiatorDomains: hosts, resourceTypes: SUB_TYPES } },
+];
 
 let metaCache = null;
 export async function getMeta() {
@@ -45,11 +61,14 @@ export function apply(reason = '') {
 
 async function applyNow(reason) {
   const t0 = performance.now();
-  const s = await getSettings();
+  // Webs en pausa a las que ya les ha llegado la hora: fuera de la lista.
+  const saved = await getSettings();
+  if (expired(saved).length) await saveSettings((x) => withoutAllow(x, expired(x)));
+  const s = await getActive();
   const meta = await getMeta();
   const cats = enabledCats(s);
   const user = compileUserFilters(s.enabled ? s.userFilters : '');
-  const errors = [];
+  const errors = wrongHosts(saved).map((h) => `«${h}» no es una web: no se tiene en cuenta`);
   let left = []; // categorías que Chrome no ha dejado activar (no caben)
 
   // 1. Rulesets estáticos.
@@ -76,7 +95,7 @@ async function applyNow(reason) {
   }
 
   // 2. Reglas dinámicas.
-  const allowHosts = s.allow.filter(Boolean);
+  const allowHosts = s.allow;
   const dyn = [];
   if (allowHosts.length) {
     dyn.push({
@@ -84,6 +103,12 @@ async function applyNow(reason) {
       condition: { requestDomains: allowHosts, resourceTypes: ['main_frame'] },
     });
   }
+  const tracked = without(s, 'rastreadores');
+  if (tracked.length && s.enabled) {
+    dyn.push({ id: TRACKER_RULE_ID, priority: TRACKER_PRIORITY, action: { type: 'allow' }, condition: { initiatorDomains: tracked } });
+    dyn.push({ id: TRACKER_KEY_RULE_ID, priority: TRACKER_KEY_PRIORITY, action: { type: 'allow' }, condition: { initiatorDomains: tracked, requestDomains: TRACKER_KEY_HOSTS } });
+  }
+  if (s.enterAnyway.length) dyn.push(...enterRules(s.enterAnyway));
   const userRules = [];
   for (const r of user.rules) {
     if (r.condition.regexFilter) {
@@ -143,6 +168,9 @@ async function applyNow(reason) {
     status: { applied: Date.now(), build: meta.build, cats, left, errors, userErrors: user.errors.slice(0, 200), ms: Math.round(performance.now() - t0), reason },
   });
 }
+
+/** Webs con una parte apagada («Esta web se ve mal»). */
+const without = (s, part) => Object.keys(s.siteOff).filter((h) => s.siteOff[h].includes(part));
 
 // Ids de prueba: muy por encima de los de «Mis filtros» (USER_RULE_BASE + n).
 const PROBE_BASE = 4_000_000;
@@ -241,20 +269,23 @@ async function writeCosmetics(meta, cats, user) {
 
 async function registerScripts(s, meta, cats) {
   const allowPatterns = s.allow.map(matchPattern);
+  const noHide = [...allowPatterns, ...without(s, 'ocultar').map(matchPattern)];
+  const noTrackers = [...allowPatterns, ...without(s, 'rastreadores').map(matchPattern)];
+  const notIn = (cat) => (cat === 'privacy' ? noTrackers : allowPatterns);
   const ghide = meta.ghide.map(matchPattern);
   const want = [];
   const base = { allFrames: true, runAt: 'document_start', persistAcrossSessions: true };
   if (cats.length) {
     // Cosmética específica, genérica por clases/ids y procedimental.
-    want.push({ ...base, id: 'cosmetic', js: ['content/cosmetic.js'], matches: ['<all_urls>'], matchOriginAsFallback: true, excludeMatches: allowPatterns });
+    want.push({ ...base, id: 'cosmetic', js: ['content/cosmetic.js'], matches: ['<all_urls>'], matchOriginAsFallback: true, excludeMatches: noHide });
     for (const cat of cats) {
       const cm = meta.categories[cat];
       if (cm.genericCss > 0) {
-        want.push({ ...base, id: `css-${cat}`, css: [`rules/${cat}.css`], matches: ['<all_urls>'], matchOriginAsFallback: true, excludeMatches: [...allowPatterns, ...ghide] });
+        want.push({ ...base, id: `css-${cat}`, css: [`rules/${cat}.css`], matches: ['<all_urls>'], matchOriginAsFallback: true, excludeMatches: [...noHide, ...ghide] });
       }
       cm.slBuckets.forEach((hosts, i) => {
         if (!hosts.length) return;
-        want.push({ ...base, id: `sl-${cat}-${i}`, js: [`rules/${cat}.sl${i}.js`], world: 'MAIN', matches: hosts.map(matchPattern), excludeMatches: allowPatterns });
+        want.push({ ...base, id: `sl-${cat}-${i}`, js: [`rules/${cat}.sl${i}.js`], world: 'MAIN', matches: hosts.map(matchPattern), excludeMatches: notIn(cat) });
       });
     }
     // Scriptlets de entidades ya visitadas (los aprende learnEntityHost).
@@ -262,14 +293,18 @@ async function registerScripts(s, meta, cats) {
     for (const [key, hosts] of Object.entries(learned)) {
       const [cat, i] = key.split(':');
       if (!cats.includes(cat) || i >= meta.categories[cat].slaBuckets || !hosts.length) continue;
-      want.push({ ...base, id: `sla-${cat}-${i}`, js: [`rules/${cat}.sla${i}.js`], world: 'MAIN', matches: hosts.map(matchPattern), excludeMatches: allowPatterns });
+      want.push({ ...base, id: `sla-${cat}-${i}`, js: [`rules/${cat}.sla${i}.js`], world: 'MAIN', matches: hosts.map(matchPattern), excludeMatches: notIn(cat) });
     }
   }
   if (s.enabled && s.noNotifications) {
     want.push({ ...base, allFrames: false, id: 'no-notifications', js: ['content/no-notifications.js'], world: 'MAIN', matches: ['<all_urls>'], excludeMatches: allowPatterns });
   }
   if (s.enabled && s.popups) {
-    want.push({ ...base, id: 'popups', js: ['content/popups.js'], matches: ['<all_urls>'], excludeMatches: [...allowPatterns, ...s.popupAllow.map(matchPattern)] });
+    want.push({ ...base, id: 'popups', js: ['content/popups.js'], matches: ['<all_urls>'], matchOriginAsFallback: true, excludeMatches: [...allowPatterns, ...s.popupAllow.map(matchPattern)] });
+  }
+
+  if (s.enabled && s.sponsor) {
+    want.push({ ...base, allFrames: false, id: 'sponsor', js: sponsor.FILES, matches: [sponsor.PAGES], excludeMatches: allowPatterns });
   }
 
   const sig = JSON.stringify(want);
@@ -287,6 +322,7 @@ async function registerScripts(s, meta, cats) {
     }
   }
   await chrome.storage.local.set({ scriptsSig: sig });
+  if ([...want, ...registered].some((x) => x.id === 'sponsor')) await sponsor.refreshTabs(s).catch(() => {});
 }
 
 // La primera visita a una web con comodín ("1337x.*"): se inyectan ya sus
@@ -294,7 +330,7 @@ async function registerScripts(s, meta, cats) {
 // tienen desde el primer instante.
 export async function learnEntityHost(host, list, tabId, frameId) {
   const meta = await getMeta();
-  const s = await getSettings();
+  const s = await getActive();
   const cats = enabledCats(s);
   const { learned = {} } = await chrome.storage.local.get('learned');
   let changed = false;
@@ -320,12 +356,34 @@ export async function learnEntityHost(host, list, tabId, frameId) {
 
 // ---------- icono ----------
 
+const OFF_TITLE = 'TurboBLOCK · desactivado en todas las webs';
 export async function updateBadge(s) {
-  s ||= await getSettings();
+  s ||= await getActive();
   await chrome.declarativeNetRequest.setExtensionActionOptions({ displayActionCountAsBadgeText: s.enabled }).catch(() => {});
   await chrome.action.setBadgeBackgroundColor({ color: s.enabled ? '#eef0f3' : '#5f6580' });
   if (chrome.action.setBadgeTextColor) await chrome.action.setBadgeTextColor({ color: s.enabled ? '#101216' : '#ffffff' });
   await chrome.action.setBadgeText({ text: s.enabled ? '' : 'OFF' });
+  await chrome.action.setTitle({ title: s.enabled ? 'TurboBLOCK' : OFF_TITLE });
+  for (const t of await chrome.tabs.query({})) if (t.id >= 0) markTab(t.id, t.url, s, true);
+}
+
+/**
+ * La marca de pausa en el icono de una pestaña. Chrome la quita solo al cambiar de página;
+ * reset es para cuando cambian los ajustes con la página ya abierta.
+ */
+export function markTab(tabId, url, s, reset = false) {
+  const quiet = (p) => p?.catch?.(() => {}); // la pestaña se puede cerrar entre medias
+  if (s.enabled && /^https?:/.test(url || '') && hostIn(hostOf(url), s.allow)) {
+    quiet(chrome.action.setBadgeText({ tabId, text: 'II' }));
+    quiet(chrome.action.setBadgeBackgroundColor({ tabId, color: '#5f6580' }));
+    quiet(chrome.action.setBadgeTextColor?.({ tabId, color: '#ffffff' }));
+    quiet(chrome.action.setTitle({ tabId, title: 'TurboBLOCK · en pausa en esta web' }));
+  } else if (reset) {
+    quiet(chrome.action.setBadgeText({ tabId, text: s.enabled ? null : 'OFF' }));
+    quiet(chrome.action.setBadgeBackgroundColor({ tabId, color: '#eef0f3' }));
+    quiet(chrome.action.setBadgeTextColor?.({ tabId, color: '#101216' }));
+    quiet(chrome.action.setTitle({ tabId, title: s.enabled ? 'TurboBLOCK' : OFF_TITLE }));
+  }
 }
 
 export { USER_RULE_BASE, SPEC_SHARDS, GEN_SHARDS };

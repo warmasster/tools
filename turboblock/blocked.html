@@ -3,29 +3,35 @@
 <head>
   <meta charset="utf-8">
   <title>Página bloqueada · TurboBLOCK</title>
+  <link rel="preload" href="ui/hanken.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="ui/tinta.css">
   <link rel="stylesheet" href="ui/theme.css">
   <style>
     body { min-height: 100vh; display: grid; place-items: center; padding: 20px;
       background: var(--bg); }
-    .box { max-width: 520px; display: grid; gap: 14px; text-align: center; justify-items: center; }
+    .box { width: min(520px, 100%); display: grid; gap: 14px; text-align: center; justify-items: center; }
     h1 { margin: 0; font-size: 22px; }
     p { margin: 0; color: var(--muted); }
-    .url { font: 13px var(--mono); color: var(--txt); background: var(--panel); border: 1px solid var(--brd); border-radius: 5px;
+    .url { font: 13px var(--mono); color: var(--txt); background: var(--panel); border: 1px solid var(--brd); border-radius: calc(5px * var(--curva));
       padding: 8px 12px; max-width: 100%; overflow-wrap: anywhere; }
     .btns { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+    .always { background: none; border: none; padding: 4px; color: var(--muted); cursor: pointer; font-size: 13px; text-decoration: underline; text-decoration-color: var(--brd2); text-underline-offset: 3px; }
+    .always:hover { color: var(--txt); }
+    #msg:empty { display: none; }
   </style>
+  <script src="ui/aspecto.js"></script>
 </head>
 <body>
   <div class="box">
     <img src="icons/icon128.png" alt="" width="72" height="72">
-    <h1>TurboBLOCK ha bloqueado esta página</h1>
-    <p>Está en las listas de filtros como peligrosa, de estafas o de publicidad. Lo más seguro es no entrar.</p>
+    <h1 id="title">TurboBLOCK ha bloqueado esta página</h1>
+    <p id="why">Está en una de sus listas. Si no la esperabas, lo mejor es volver atrás.</p>
     <div class="url" id="url">—</div>
     <div class="btns">
       <button class="btn primary" id="back">Volver atrás</button>
       <button class="btn" id="go">Entrar de todas formas</button>
     </div>
+    <button class="always" id="always">Permitir siempre esta web</button>
     <p id="msg" role="alert"></p>
   </div>
   <script src="ui/blocked.js"></script>

@@ -3,9 +3,11 @@
 <head>
   <meta charset="utf-8">
   <title>TurboBLOCK</title>
+  <link rel="preload" href="ui/hanken.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="ui/tinta.css">
   <link rel="stylesheet" href="ui/theme.css">
   <link rel="stylesheet" href="ui/popup.css">
+  <script src="ui/aspecto.js"></script>
 </head>
 <body>
 
@@ -24,52 +26,82 @@
     </label>
   </header>
 
-  <section class="site card" id="site">
-    <div class="site-head">
-      <img class="fav" id="fav" alt="">
-      <span class="host" id="host">—</span>
-    </div>
-    <div class="site-body">
-      <div class="ring" id="ring"></div>
-      <div class="ring-txt">
-        <span class="num grad-text" id="count">0</span>
-        <span class="cap" id="count-cap">bloqueados en esta página</span>
+  <div class="note" id="stale" role="status" hidden><span>Recarga la página para verlo</span><button class="btn small" id="stale-go">Recargar</button></div>
+  <div class="note" id="offer" hidden><span id="offer-txt"></span><button class="btn small" id="offer-no">No</button><button class="btn small primary" id="offer-yes">Recuperar</button></div>
+
+  <main id="v-main">
+    <section class="site card" id="site">
+      <div class="site-head">
+        <img class="fav" id="fav" alt="">
+        <span class="host" id="host">—</span>
+        <span class="pill" id="site-state" hidden></span>
       </div>
-    </div>
-    <div class="legend" id="legend"></div>
-    <button class="power" id="site-on" aria-pressed="true">
-      <svg viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>
-      <span id="site-on-txt">Activado en esta web</span>
+      <button class="site-body" id="who" title="Ver qué se ha bloqueado aquí">
+        <span class="ring" id="ring"></span>
+        <span class="ring-txt">
+          <span class="num grad-text" id="count">0</span>
+          <span class="cap" id="count-cap">bloqueados en esta página</span>
+        </span>
+        <svg class="go" id="who-go" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+      </button>
+      <div class="legend" id="legend"></div>
+      <button class="power" id="site-on">
+        <svg viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>
+        <span id="site-on-txt">Apagar en esta web</span>
+      </button>
+      <div class="pause" id="pause" hidden>
+        <div class="seg" id="pause-for" role="group" aria-label="Durante cuánto"><span>Durante:</span><button data-how="hour">1 hora</button><button data-how="today">Hoy</button><button data-how="always">Siempre</button></div>
+        <small id="pause-left"></small>
+      </div>
+      <div class="closed" id="closed" hidden>
+        <span id="closed-txt"></span>
+        <button class="link" id="closed-open">Abrir la última</button>
+        <button class="link" id="closed-allow">Permitir aquí</button>
+      </div>
+      <div class="actions">
+        <button class="btn" id="pick" title="Elegir algo de la página y que no vuelva a salir">
+          <svg viewBox="0 0 24 24"><path d="M3 3l7 17 2.5-7.5L20 10z"/></svg>Ocultar elemento
+        </button>
+        <button class="btn" id="reload" title="Recargar la página" aria-label="Recargar la página">
+          <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+      </div>
+      <div class="links" id="links">
+        <button class="link" id="fix">Esta web se ve mal</button>
+        <button class="link" id="hidden" hidden></button>
+      </div>
+    </section>
+
+    <button class="stats card" id="stats" title="Abrir las estadísticas">
+      <span class="stat"><span class="v" id="st-today">0</span><span class="k">hoy</span></span>
+      <span class="stat"><span class="v" id="st-total">0</span><span class="k">en total</span></span>
+      <span class="stat"><span class="v" id="st-saved">0 KB</span><span class="k">ahorrados ≈</span></span>
+      <svg class="spark" id="spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"></svg>
     </button>
-    <div class="actions">
-      <button class="btn" id="pick" title="Elegir un elemento de la página y ocultarlo siempre (Alt+Mayús+H)">
-        <svg viewBox="0 0 24 24"><path d="M3 3l7 17 2.5-7.5L20 10z"/></svg>Ocultar elemento
-      </button>
-      <button class="btn" id="reload" title="Recargar la página">
-        <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-      </button>
+
+    <button class="group" id="group"><span>Qué se bloquea</span><small id="group-txt"></small><svg class="go" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+  </main>
+
+  <!-- Lo que se abre desde la ficha de la web. Ocupa su sitio y se vuelve con la flecha. -->
+  <section class="view" id="v-sub" hidden>
+    <div class="view-head">
+      <button class="icon-btn" id="back" title="Volver" aria-label="Volver"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+      <h1 id="v-title"></h1>
     </div>
-  </section>
-
-  <section class="stats card" id="stats" title="Estadísticas: abre los ajustes para ver más">
-    <div class="stat"><span class="v" id="st-today">0</span><span class="k">hoy</span></div>
-    <div class="stat"><span class="v" id="st-total">0</span><span class="k">en total</span></div>
-    <div class="stat"><span class="v" id="st-saved">0 KB</span><span class="k">ahorrados ≈</span></div>
-    <svg class="spark" id="spark" viewBox="0 0 100 28" preserveAspectRatio="none"></svg>
-  </section>
-
-  <section class="group">
-    <div id="cats"></div>
-    <div class="row" id="popups-row">
-      <span class="cic" id="popups-ic"></span>
-      <div class="row-txt"><span>Ventanas emergentes</span><small id="strict-txt">Modo estricto</small></div>
-      <button class="mini" id="strict" title="Modo estricto: también cierra las que no están en las listas">estricto</button>
-      <label class="switch"><input id="popups" type="checkbox" aria-label="Bloquear ventanas emergentes"><span></span></label>
+    <p class="muted" id="v-text"></p>
+    <div id="v-body"></div>
+    <div id="v-cats" hidden>
+      <div id="cats"></div>
+      <div class="row" id="popups-row" title="Cierra las ventanas que se abren solas al pulsar en una página">
+        <span class="cic" id="popups-ic"></span>
+        <div class="row-txt"><span>Ventanas emergentes</span></div>
+        <label class="switch"><input id="popups" type="checkbox" aria-label="Bloquear ventanas emergentes"><span></span></label>
+      </div>
     </div>
   </section>
 
   <footer class="foot">
-    <span id="lists" class="lists">Listas: —</span>
+    <span id="lists" class="lists" role="status">—</span>
     <button class="btn ghost small" id="update" title="Buscar listas nuevas ahora">
       <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>Actualizar
     </button>

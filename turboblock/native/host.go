@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -18,19 +19,30 @@ import (
 )
 
 type hostRequest struct {
-	ID    int    `json:"id"`
-	Cmd   string `json:"cmd"`
-	Build string `json:"build"`
-	Force bool   `json:"force"`
+	ID    int             `json:"id"`
+	Cmd   string          `json:"cmd"`
+	Build string          `json:"build"`
+	Force bool            `json:"force"`
+	Data  json.RawMessage `json:"data"` // copia: los ajustes
+	Name  string          `json:"name"` // copia-lee: cuál
+	From  int             `json:"from"` // copia-lee: desde dónde
 }
+
+// maxRequest: lo más largo que puede mandar la extensión (una copia con muchos filtros).
+const maxRequest = 32 << 20
 
 var outMu sync.Mutex
 
 func send(v any) {
-	raw, err := json.Marshal(v)
-	if err != nil {
+	// Sin cambiar «<», «>» y «&» por \u003c: Chrome no admite respuestas de más de 1 MB, y en
+	// las copias hay filtros llenos de ellos.
+	var buf bytes.Buffer
+	e := json.NewEncoder(&buf)
+	e.SetEscapeHTML(false)
+	if e.Encode(v) != nil {
 		return
 	}
+	raw := buf.Bytes()
 	outMu.Lock()
 	defer outMu.Unlock()
 	var n [4]byte
@@ -50,7 +62,7 @@ func runHost() {
 			break // Chrome cerró el puerto
 		}
 		size := binary.LittleEndian.Uint32(n[:])
-		if size > 1<<20 {
+		if size > maxRequest {
 			break
 		}
 		buf := make([]byte, size)
@@ -64,6 +76,9 @@ func runHost() {
 		switch req.Cmd {
 		case "hello":
 			send(map[string]any{"id": req.ID, "ok": true, "version": version})
+		case "aspecto": // los colores elegidos en TurboSETUP
+			a, err := aspectoDe("turboblock")
+			send(map[string]any{"id": req.ID, "ok": err == nil, "css": a.css()})
 		case "update":
 			wg.Add(1)
 			go func() {
@@ -71,12 +86,27 @@ func runHost() {
 				res := updateAll(ctx, req.Force, req.Build)
 				send(map[string]any{"id": req.ID, "ok": res.Error == "", "result": res})
 			}()
+		case "copia": // guardar los ajustes en el PC (solo si han cambiado)
+			saved, err := saveCopia(CopiasDir(), req.Data, time.Now())
+			send(map[string]any{"id": req.ID, "ok": err == nil, "saved": saved, "error": errText(err)})
+		case "copias":
+			send(map[string]any{"id": req.ID, "ok": true, "copias": listCopias(CopiasDir()), "dir": CopiasDir()})
+		case "copia-lee":
+			text, next, err := copiaChunk(CopiasDir(), req.Name, req.From)
+			send(map[string]any{"id": req.ID, "ok": err == nil, "text": text, "next": next, "error": errText(err)})
 		default:
 			send(map[string]any{"id": req.ID, "ok": false, "error": "orden desconocida"})
 		}
 	}
 	cancel()
 	wg.Wait()
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // logf escribe en %LOCALAPPDATA%\TurboBLOCK\native.log (se recorta al pasar de 1 MB).

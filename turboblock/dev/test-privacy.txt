@@ -1,0 +1,2 @@
+! Rastreadores de prueba de dev/run-tests.js (se añaden a «Rastreadores» solo en las pruebas).
+||rastreo.test^

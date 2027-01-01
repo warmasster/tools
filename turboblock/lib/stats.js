@@ -4,7 +4,7 @@
 // se le pregunta qué reglas se han usado desde la última vez (getMatchedRules) y se
 // suman. Las excepciones (ids desde 500000, ver native/dnr.go) no cuentan.
 
-const ALARM = 'stats';
+export const ALARM = 'stats';
 const ALLOW_ID_BASE = 500000;
 const KEEP_DAYS = 90;
 export const KB_PER_BLOCK = 22; // tamaño medio aproximado de lo que no se descarga
@@ -68,8 +68,10 @@ async function doCollect() {
   return n;
 }
 
-/** Suma al día de hoy (y al total). */
-export async function addCounts(add, seen) {
+/** Suma al día de hoy (y al total). De una en una: dos a la vez se pisarían la cuenta. */
+let turn = Promise.resolve();
+export const addCounts = (add, seen) => (turn = turn.catch(() => {}).then(() => sum(add, seen)));
+async function sum(add, seen) {
   const { statsDays = {}, statsTotal = {} } = await chrome.storage.local.get(['statsDays', 'statsTotal']);
   const day = statsDays[today()] ||= {};
   for (const [k, v] of Object.entries(add)) {

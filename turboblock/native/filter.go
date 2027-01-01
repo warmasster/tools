@@ -269,10 +269,9 @@ func parseNetFilter(line string) *netFilter {
 	}
 	if strings.HasPrefix(pat, "/") && strings.HasSuffix(pat, "/") && len(pat) > 2 {
 		f.regex = true
+		// Tal cual: en una expresión regular \W y \w no son lo mismo. Que dé igual
+		// escribirla en mayúsculas o minúsculas ya lo hace Chrome.
 		f.pattern = pat[1 : len(pat)-1]
-		if !f.matchCase {
-			f.pattern = strings.ToLower(f.pattern)
-		}
 		if !validRegex(f.pattern) {
 			return nil
 		}

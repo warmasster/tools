@@ -178,6 +178,13 @@ func compileLists(lists map[string]*ListText, lib string) (*compiled, error) {
 	for _, in := range inputs {
 		c := in.cat
 		nr := buildDNR(in.net, bad, c.ID == "malware")
+		if c.ID == "privacy" {
+			for i := range nr.Rules {
+				if r := &nr.Rules[i]; r.Action.Type == "block" && r.Priority == prioBlock {
+					r.Priority = prioTracker
+				}
+			}
+		}
 		ghide = append(ghide, nr.Ghide...)
 
 		cf := cosmeticFile{Spec: map[string]*specEntry{}, Gen: map[string][]string{}, Gx: [][2]any{}, Sla: map[string]int{}, Popup: nr.PopupHosts, PopupAllow: nr.PopupAllow}
@@ -596,6 +603,8 @@ type CompileOptions struct {
 	Lists []string
 	// Extra: filtros que se añaden a las listas de verdad ("categoría=ruta").
 	Extra []string
+	// Stale: si no es nil, se llama con cada lista que no se ha podido comprobar.
+	Stale func(ListText)
 }
 
 // compileTo descarga lo que haga falta, compila y escribe en extDir/rules si algo
@@ -613,6 +622,15 @@ func compileTo(ctx context.Context, extDir string, o CompileOptions) (*Meta, boo
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	if o.Stale != nil {
+		for _, c := range categories {
+			for _, s := range c.Sources {
+				if lt := lists[s.ID]; lt != nil && lt.Stale != nil {
+					o.Stale(*lt)
+				}
+			}
+		}
 	}
 	extra, err := localLists(o.Extra)
 	if err != nil {

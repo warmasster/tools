@@ -81,12 +81,55 @@ export function hostIn(host, list) {
 // Patrones de coincidencia de Chrome para un dominio y sus subdominios.
 export const matchPattern = (h) => `*://*.${h}/*`;
 
-export function normalizeHost(s) {
-  s = String(s || '').trim().toLowerCase();
-  if (!s) return '';
-  if (s.includes('://')) s = hostOf(s);
-  s = s.replace(/^\*\./, '').replace(/^www\./, '').replace(/\/.*$/, '').replace(/:\d+$/, '');
-  return /^[a-z0-9.-]+$/.test(s) && s.includes('.') || /^localhost$/.test(s) ? s : '';
+const LABEL = /^(?!-)[\p{L}\p{N}_-]{1,63}$/u;
+
+/**
+ * El dominio de lo que haya escrito alguien (o de una dirección entera), o '' si no puede
+ * ser una web. Las eñes y las tildes pasan a la forma que usa Chrome por dentro. Un nombre
+ * suelto (el «nas» de casa) solo vale con http:// delante: a secas, casi siempre es que
+ * falta un trozo.
+ */
+export function cleanHost(s) {
+  s = String(s ?? '').trim().toLowerCase();
+  const url = s.includes('://');
+  s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/[/?#\\].*$/, '');
+  if (s.includes('@')) return '';
+  s = s.replace(/:\d+$/, '').replace(/^\*?\./, '').replace(/\.$/, '');
+  if (s.length > 253 || !s.split('.').every((l) => LABEL.test(l))) return '';
+  if (!s.includes('.') && !url && s !== 'localhost') return '';
+  if (/[^\x00-\x7f]/.test(s)) s = hostOf('http://' + s);
+  return s;
+}
+
+/** Igual, y sin el «www.»: así vale para la web entera. */
+export const normalizeHost = (s) => cleanHost(s).replace(/^www\.(?=.+\.)/, '');
+
+/** Una web como se lee: xn--maana-pta.es -> mañana.es. Por dentro se guarda siempre la otra forma. */
+export const showHost = (h) => h.split('.').map((x) => (x.startsWith('xn--') ? unpuny(x.slice(4)) ?? x : x)).join('.');
+
+/** Punycode (RFC 3492): Chrome lo hace por dentro, pero no lo deja usar. */
+function unpuny(s) {
+  const cut = s.lastIndexOf('-'), out = cut > 0 ? [...s.slice(0, cut)] : [];
+  let n = 128, i = 0, bias = 72, at = cut > 0 ? cut + 1 : 0;
+  while (at < s.length) {
+    const old = i;
+    for (let w = 1, k = 36; ; k += 36) {
+      const d = parseInt(s[at++], 36); // a-z valen 0-25 y las cifras 26-35
+      if (Number.isNaN(d)) return null;
+      const digit = d < 10 ? d + 26 : d - 10, t = Math.min(26, Math.max(1, k - bias));
+      i += digit * w;
+      if (digit < t) break;
+      w *= 36 - t;
+    }
+    let delta = Math.floor((i - old) / (old ? 2 : 700)), k = 0;
+    for (delta += Math.floor(delta / (out.length + 1)); delta > 455; k += 36) delta = Math.floor(delta / 35);
+    bias = k + Math.floor(36 * delta / (delta + 38));
+    n += Math.floor(i / (out.length + 1));
+    i %= out.length + 1;
+    if (n > 0x10ffff) return null;
+    out.splice(i++, 0, String.fromCodePoint(n));
+  }
+  return out.join('');
 }
 
 export function fmtNum(n) {
@@ -97,8 +140,16 @@ export function timeAgo(date) {
   if (!date) return 'nunca';
   const s = Math.max(0, (Date.now() - new Date(date).getTime()) / 1000);
   if (s < 60) return 'hace un momento';
-  if (s < 3600) return `hace ${Math.round(s / 60)} min`;
-  if (s < 86400) return `hace ${Math.round(s / 3600)} h`;
-  const d = Math.round(s / 86400);
-  return d === 1 ? 'hace 1 día' : `hace ${d} días`;
+  if (s < 3570) return `hace ${cuantos(Math.round(s / 60), 'minuto')}`;
+  if (s < 84600) return `hace ${cuantos(Math.round(s / 3600), 'hora')}`;
+  return `hace ${cuantos(Math.round(s / 86400), 'día')}`;
+}
+
+/** 1 hora, 3 horas, 1.200 filtros… */
+export const cuantos = (n, uno, varios = uno + 's') => `${fmtNum(n)} ${n === 1 ? uno : varios}`;
+
+/** Lo que falta para una hora: «50 minutos», «3 horas». */
+export function timeLeft(t) {
+  const min = Math.max(1, Math.round((t - Date.now()) / 60_000));
+  return min < 60 ? cuantos(min, 'minuto') : cuantos(Math.round(min / 60), 'hora');
 }

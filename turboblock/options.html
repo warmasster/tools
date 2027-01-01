@@ -5,9 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TurboBLOCK</title>
   <link rel="icon" href="icons/icon32.png">
+  <link rel="preload" href="ui/hanken.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="ui/tinta.css">
   <link rel="stylesheet" href="ui/theme.css">
   <link rel="stylesheet" href="ui/options.css">
+  <script src="ui/aspecto.js"></script>
 </head>
 <body>
   <div class="app">
@@ -25,7 +27,7 @@
         <a href="#copia" data-ico="save">Copia de seguridad</a>
         <a href="#acerca" data-ico="info">Acerca de</a>
       </nav>
-      <div class="side-state" id="side-state"><i></i><span>—</span></div>
+      <label class="side-state" id="side-state" title="Encender o apagar TurboBLOCK en todas las webs"><span>—</span><span class="switch"><input type="checkbox" id="enabled" aria-label="TurboBLOCK activado"><span></span></span></label>
     </aside>
 
     <main>
@@ -54,16 +56,18 @@
         <div class="card list" id="cats"></div>
         <h2 class="sec">Ventanas emergentes</h2>
         <div class="card list">
-          <label class="opt"><span class="cic" data-ico="popups"></span><div><b>Bloquear ventanas emergentes</b><small>Cierra las que se abren al hacer clic en cualquier parte de la página (popunder).</small></div><span class="switch"><input type="checkbox" id="popups"><span></span></span></label>
+          <label class="opt"><span class="cic" data-ico="popups"></span><div><b>Bloquear ventanas emergentes</b><small>Cierra las que se abren solas al pulsar en cualquier parte de una página.</small></div><span class="switch"><input type="checkbox" id="popups"><span></span></span></label>
           <label class="opt"><span class="cic" data-ico="bolt"></span><div><b>Modo estricto</b><small>También las que no están en las listas: cualquier ventana a otra web que no venga de un enlace o un botón.</small></div><span class="switch"><input type="checkbox" id="strict"><span></span></span></label>
-          <label class="opt"><span class="cic" data-ico="bell"></span><div><b>Avisar en la página</b><small>Muestra «Ventana emergente bloqueada» con Abrir y Permitir en esta web.</small></div><span class="switch"><input type="checkbox" id="toasts"><span></span></span></label>
+          <label class="opt"><span class="cic" data-ico="bell"></span><div><b>Avisar en la página</b><small>Sale «Ventana emergente bloqueada», con «Abrir» y «Permitir en esta web».</small></div><span class="switch"><input type="checkbox" id="toasts"><span></span></span></label>
         </div>
         <h2 class="sec">Más</h2>
         <div class="card list">
           <label class="opt"><span class="cic" data-ico="belloff"></span><div><b>Bloquear peticiones de notificaciones</b><small>Las webs que preguntan «¿Permitir notificaciones?» reciben un no sin que salga la pregunta. Las que ya tienen permiso siguen igual.</small></div><span class="switch"><input type="checkbox" id="nonotif"><span></span></span></label>
+          <label class="opt"><span class="cic" data-ico="skip"></span><div><b>Saltar los patrocinios de YouTube</b><small>Pasa de largo el «este vídeo está patrocinado por…». Pregunta a SponsorBlock, un servicio gratuito de otros: le manda solo el principio de una huella del vídeo, no qué vídeo es.</small></div><span class="switch"><input type="checkbox" id="sponsor"><span></span></span></label>
           <label class="opt"><span class="cic" data-ico="refresh"></span><div><b>Actualizar las listas solas</b><small>Cada 6 horas, con TurboBLOCK.exe. Solo se descarga lo que ha cambiado.</small></div><span class="switch"><input type="checkbox" id="auto"><span></span></span></label>
         </div>
-        <p class="muted small">Atajos: <kbd>Alt</kbd>+<kbd>Mayús</kbd>+<kbd>B</kbd> activa o desactiva en la web actual · <kbd>Alt</kbd>+<kbd>Mayús</kbd>+<kbd>H</kbd> ocultar elemento. Se cambian en <a href="#" id="shortcuts">chrome://extensions/shortcuts</a>.</p>
+        <h2 class="sec">Atajos</h2>
+        <div class="card keys"><dl id="keys"></dl><button class="btn" id="shortcuts">Cambiar los atajos</button></div>
       </section>
 
       <!-- Webs -->
@@ -72,7 +76,7 @@
         <div class="grid2">
           <div class="card">
             <h2>Sin bloqueo</h2>
-            <p class="muted">En estas webs TurboBLOCK no bloquea ni oculta nada.</p>
+            <p class="muted">Aquí TurboBLOCK no bloquea ni oculta nada.</p>
             <div class="add"><input id="allow-in" placeholder="ejemplo.com" spellcheck="false"><button class="btn primary" id="allow-add">Añadir</button></div>
             <ul class="hosts" id="allow-list"></ul>
           </div>
@@ -82,6 +86,16 @@
             <div class="add"><input id="pop-in" placeholder="banco.es" spellcheck="false"><button class="btn primary" id="pop-add">Añadir</button></div>
             <ul class="hosts" id="pop-list"></ul>
           </div>
+          <div class="card" id="off-card" hidden>
+            <h2>Con una parte apagada</h2>
+            <p class="muted">Lo que se dejó así con «Esta web se ve mal». Lo demás se sigue bloqueando.</p>
+            <ul class="hosts" id="off-list"></ul>
+          </div>
+          <div class="card" id="enter-card" hidden>
+            <h2>Peligrosas permitidas</h2>
+            <p class="muted">Están en las listas de webs peligrosas y has dicho que entren siempre.</p>
+            <ul class="hosts" id="enter-list"></ul>
+          </div>
         </div>
       </section>
 
@@ -89,7 +103,7 @@
       <section class="page" id="p-filtros">
         <h1>Mis filtros</h1>
         <div class="card">
-          <p class="muted">Misma sintaxis que las listas. Lo que ocultas con «Ocultar elemento» se guarda aquí.</p>
+          <p class="muted">Lo que ocultas con «Ocultar elemento» se guarda aquí. También puedes escribir filtros como los de EasyList o uBlock Origin, uno por línea.</p>
           <div class="examples">
             <code>||anuncios.com^</code><span>bloquea un dominio</span>
             <code>||web.com/banner/*$image</code><span>con opciones</span>
@@ -100,7 +114,7 @@
           </div>
           <textarea id="filters" rows="16" spellcheck="false" class="mono" placeholder="! Comentario&#10;||anuncios.com^"></textarea>
           <div class="errors" id="errors"></div>
-          <div class="row-btns"><span class="muted small" id="filters-count"></span><button class="btn primary" id="save-filters">Aplicar filtros</button></div>
+          <div class="row-btns"><span class="muted"><span id="filters-count"></span><b class="dirty" id="dirty" hidden> · sin aplicar</b></span><button class="btn ghost" id="undo-filters" hidden>Descartar cambios</button><button class="btn primary" id="save-filters" title="Ctrl+S">Aplicar filtros</button></div>
         </div>
       </section>
 
@@ -112,24 +126,31 @@
             <p class="muted" id="update-state">—</p>
             <button class="btn primary" id="update"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>Buscar listas nuevas</button>
           </div>
-          <table class="lists"><thead><tr><th>Lista</th><th>Categoría</th><th>Versión</th></tr></thead><tbody id="lists"></tbody></table>
+          <div class="note" id="pending" hidden><span>Ya están descargadas. Se ponen solas al cerrar esta página.</span><button class="btn" id="pending-go">Ponerlas ahora</button></div>
+          <table class="lists"><thead><tr><th>Lista</th><th>Categoría</th><th>Del día</th></tr></thead><tbody id="lists"></tbody></table>
         </div>
-        <p class="muted small">Las listas son de sus autores (EasyList, uBlock Origin, Peter Lowe, URLhaus) y se usan con sus licencias. TurboBLOCK las convierte a reglas que Chrome aplica por dentro.</p>
+        <p class="muted small">Las listas son de sus autores (EasyList, uBlock Origin, Peter Lowe, URLhaus) y se usan con sus licencias. TurboBLOCK las adapta para que las aplique Chrome.</p>
       </section>
 
       <!-- Copia -->
       <section class="page" id="p-copia">
         <h1>Copia de seguridad</h1>
-        <div class="card">
-          <p class="muted">Guarda en un archivo tus ajustes, webs y filtros, o recupéralos (por ejemplo en otro ordenador).</p>
+        <div class="card" id="drop">
+          <h2>En un archivo</h2>
+          <p class="muted">Tus ajustes, webs, filtros y estadísticas, para guardarlos donde quieras o llevarlos a otro ordenador. Para recuperarlos también puedes soltar el archivo aquí.</p>
           <div class="row-btns">
             <button class="btn primary" id="export"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>Guardar copia</button>
-            <label class="btn" for="import-file"><svg viewBox="0 0 24 24"><path d="M12 19V7"/><path d="m7 12 5-5 5 5"/><path d="M5 21h14"/></svg>Recuperar copia</label>
+            <button class="btn" id="import"><svg viewBox="0 0 24 24"><path d="M12 19V7"/><path d="m7 12 5-5 5 5"/><path d="M5 21h14"/></svg>Recuperar copia</button>
             <input type="file" id="import-file" accept=".json,application/json" hidden>
-            <button class="btn ghost danger" id="reset-stats">Poner las estadísticas a cero</button>
           </div>
-          <p class="muted small" id="copy-msg"></p>
+          <p class="muted" id="copy-msg" role="status"></p>
         </div>
+        <div class="card">
+          <label class="opt flat"><div><b>Copias automáticas</b><small>TurboBLOCK.exe guarda una en este PC cuando cambian tus webs o tus filtros. Sigue ahí aunque quites la extensión, y no sale de tu ordenador.</small></div><span class="switch"><input type="checkbox" id="autocopy"><span></span></span></label>
+          <ul class="hosts copies" id="copies"></ul>
+          <p class="muted small" id="copies-dir"></p>
+        </div>
+        <div class="row-btns end"><button class="btn ghost danger" id="reset-stats">Poner las estadísticas a cero</button></div>
       </section>
 
       <!-- Acerca de -->
@@ -139,14 +160,15 @@
           <img src="icons/icon128.png" alt="" width="72" height="72">
           <div>
             <h2>Turbo<b class="grad-text">BLOCK</b> <span class="muted" id="ver2"></span></h2>
-            <p class="muted">Bloqueador de anuncios, rastreadores, malware y ventanas emergentes. El filtrado lo hace Chrome por dentro (declarativeNetRequest): la extensión no mira cada petición y no gasta nada mientras navegas.</p>
+            <p class="muted">Quita anuncios, rastreadores, webs peligrosas y ventanas que se abren solas. TurboBLOCK le da a Chrome la lista de lo que no tiene que cargar y es Chrome quien lo para: por eso no lo notas mientras navegas.</p>
             <ul class="feats">
-              <li>Reglas agrupadas: miles de dominios en una sola regla.</li>
-              <li>Ocultación genérica solo para las clases que hay en la página.</li>
-              <li>Scriptlets de uBlock Origin solo en las webs que los necesitan.</li>
-              <li>Anuncios de vídeo: YouTube, Twitch y reproductores con Google IMA o VAST.</li>
-              <li>Listas al día cada 6 horas con TurboBLOCK.exe.</li>
+              <li>Lo que se bloquea ni se descarga: las páginas cargan antes y gastan menos datos.</li>
+              <li>Quita los anuncios de vídeo de YouTube, Twitch y muchos reproductores.</li>
+              <li>Esconde los huecos que dejan los anuncios y los avisos de cookies.</li>
+              <li>TurboBLOCK.exe busca listas nuevas cada 6 horas.</li>
+              <li>Nada de lo que haces sale de tu ordenador.</li>
             </ul>
+            <p class="muted small">Lo único que pregunta fuera son los patrocinios de YouTube, si los activas: salen de los datos de SponsorBlock (<a href="https://sponsor.ajay.app/" id="sponsor-web">sponsor.ajay.app</a>), con licencia CC BY-NC-SA 4.0.</p>
           </div>
         </div>
       </section>

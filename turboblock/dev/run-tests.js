@@ -7,7 +7,7 @@
 //   node dev/run-tests.js [--headed] [--only red,popups] [--keep]
 //   CHROME=ruta\chrome.exe para usar otro Chrome.
 
-import { cpSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -59,6 +59,25 @@ const handler = (req, res) => {
         // popunder pegada a un enlace normal: el enlace va a la misma pestaña y además se abre otra web
         document.getElementById('link-pop').addEventListener('click', (e) => { e.preventDefault(); window.open('http://otro.test:${PORT}/popunder2'); });
       </script>`);
+  }
+  if (host === 'rastreo.test') { res.writeHead(200, { 'Content-Type': 'text/javascript' }); return res.end('window.trackRan = 1;'); }
+  if (host === 'site.test' && req.url === '/partes') {
+    return html(`<title>partes</title><script src="http://anuncios.test:${PORT}/ad.js"></script><script src="http://rastreo.test:${PORT}/t.js"></script><div class="tb-especifico" id="esp">específico</div>`);
+  }
+  // Avisos de cookies: window.dice apunta los botones que se han pulsado.
+  const boton = (cls, texto) => `<button class="${cls}" onclick="dice.push('${cls}')">${texto}</button>`;
+  if (host === 'cookies.test') return html(`<title>cookies</title><script>window.dice = [];</script><div id="aviso">Usamos cookies ${boton('aceptar', 'Aceptar todo')}${boton('rechazar', 'Rechazar todo')}</div>`);
+  const ACEPTAR = { 'todo.test': 'Aceptar todas las cookies', 'aceptar.test': 'Aceptar y continuar', 'necesarias.test': 'Aceptar solo las necesarias' }[host];
+  if (ACEPTAR) return html(`<title>solo aceptar</title><script>window.dice = [];</script><div id="aviso">Usamos cookies ${boton('aceptar', ACEPTAR)}</div>`);
+  if (host === 'pasos.test') {
+    return html(`<title>pasos</title><script>window.dice = [];</script><div id="aviso"></div><script>
+      setTimeout(() => { document.getElementById('aviso').innerHTML = '<button class="ajustes">Configurar</button>';
+        document.querySelector('.ajustes').onclick = () => { dice.push('ajustes'); setTimeout(() => { document.getElementById('aviso').innerHTML = '<button class="guardar">Guardar mi elección</button>'; document.querySelector('.guardar').onclick = () => dice.push('guardar'); }, 200); }; }, 300);
+      </script>`);
+  }
+  if (host === 'componente.test') {
+    return html(`<title>componente</title><script>window.dice = [];
+      customElements.define('caja-cookies', class extends HTMLElement { connectedCallback() { const r = this.attachShadow({ mode: 'open' }); r.innerHTML = '<button class="no">No, gracias</button>'; r.querySelector('button').onclick = () => { dice.push('no'); document.cookie = 'respuesta=no; path=/'; }; } });</script><caja-cookies></caja-cookies>`);
   }
   if (host === 'video.test' && req.url === '/') {
     return html(`<title>video</title>
@@ -168,10 +187,13 @@ const pages = async (b, part) => (await b.send('Target.getTargets')).targetInfos
   for (const f of ['manifest.json', 'background.js', 'popup.html', 'options.html', 'blocked.html', 'lib', 'content', 'ui', 'icons', 'resources', 'filters']) {
     cpSync(join(EXT_DIR, f), join(ext, f), { recursive: true });
   }
+  // Sin hablar con el TurboBLOCK.exe instalado en este PC: guardaría copias de los ajustes de prueba.
+  const updater = join(ext, 'lib', 'updater.js');
+  writeFileSync(updater, readFileSync(updater, 'utf8').replace(`'com.turboblock.native'`, `'com.turboblock.pruebas'`));
   const cache = resolve(EXT_DIR, 'native', '.cache');
   log('Compilando listas…');
   const out = execFileSync('go', ['run', '.', 'compile', '--ext', ext, '--cache', cache, '--offline',
-    '--extra', `ads=${join(EXT_DIR, 'dev', 'test-filters.txt')}`, '--extra', `malware=${join(EXT_DIR, 'dev', 'test-malware.txt')}`],
+    ...['ads=test-filters', 'malware=test-malware', 'privacy=test-privacy', 'cookies=test-cookies'].flatMap((x) => { const [cat, f] = x.split('='); return ['--extra', `${cat}=${join(EXT_DIR, 'dev', f + '.txt')}`]; })],
   { cwd: join(EXT_DIR, 'native'), encoding: 'utf8' });
   process.stdout.write(out);
 
@@ -335,6 +357,35 @@ const pages = async (b, part) => (await b.send('Target.getTargets')).targetInfos
       const rules = await b.evalSW('chrome.declarativeNetRequest.getDynamicRules()');
       assert(rules.some((r) => r.condition.urlFilter === '||otro.test^'), 'regla de red propia');
       await p.close();
+    });
+
+    await test('cookies', async () => {
+      await b.evalSW(`turboblock.saveSettings({ cats: { cookies: true } }).then(() => turboblock.apply('cookies'))`);
+      await waitFor(async () => (await b.evalSW('chrome.scripting.getRegisteredContentScripts()')).some((x) => x.id.startsWith('sl-cookies-')), 'guiones de cookies');
+      const says = async (host, wait) => { const p = await Page.open(b, `http://${host}:${PORT}/`); await sleep(wait); const r = await p.eval('dice.join()'); await p.close(); return r; };
+      assert((await says('cookies.test', 800)) === 'rechazar', 'no pulsa «Rechazar todo»');
+      assert((await says('pasos.test', 2500)) === 'ajustes,guardar', 'no sigue los dos pasos');
+      assert((await says('componente.test', 800)) === 'no', 'no llega al botón de dentro de un componente');
+      assert((await says('componente.test', 800)) === '', 'vuelve a pulsar aunque ya haya contestado');
+      assert((await says('todo.test', 1500)) === '', '«Aceptar todas» no se pulsa nunca');
+      assert((await says('aceptar.test', 1500)) === '', 'un «Aceptar» a secas es lo mismo: tampoco');
+      assert((await says('necesarias.test', 800)) === 'aceptar', 'no acepta solo las necesarias');
+      const p = await Page.open(b, `http://guarda.test:${PORT}/`);
+      assert((await p.eval('document.cookie')).includes('cookies_ok=no'), 'no guarda la respuesta');
+      await p.close();
+      await b.evalSW(`turboblock.saveSettings({ cats: { cookies: false } }).then(() => turboblock.apply('cookies'))`);
+    });
+
+    await test('partes', async () => {
+      const see = async () => { const p = await Page.open(b, `http://site.test:${PORT}/partes`); await sleep(500); const r = await p.eval('[!!window.adRan, !!window.trackRan]'); r.push(await p.hidden('#esp')); await p.close(); return r.join(); };
+      const put = (siteOff) => b.evalSW(`turboblock.saveSettings({ siteOff: ${JSON.stringify(siteOff)} }).then(() => turboblock.apply('partes'))`);
+      assert((await see()) === 'false,false,true', `de partida (anuncio, rastreador, escondido): ${await see()}`);
+      await put({ 'site.test': ['rastreadores'] });
+      assert((await see()) === 'false,true,true', `sin rastreadores solo cambia eso: ${await see()}`);
+      await put({ 'site.test': ['ocultar'] });
+      assert((await see()) === 'false,false,false', `sin esconder solo cambia eso: ${await see()}`);
+      await put({});
+      assert((await see()) === 'false,false,true', `al quitarlo vuelve todo: ${await see()}`);
     });
 
     await test('desactivar', async () => {

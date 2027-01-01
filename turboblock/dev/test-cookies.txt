@@ -1,0 +1,8 @@
+! Avisos de cookies de prueba de dev/run-tests.js (se añaden a «Avisos de cookies» solo en las pruebas).
+cookies.test##+js(trusted-click-element, #aviso .rechazar)
+pasos.test##+js(trusted-click-element, 'button.ajustes, 50, button.guardar', , 100)
+componente.test##+js(trusted-click-element, caja-cookies >>> button.no, !cookie:respuesta)
+todo.test##+js(trusted-click-element, #aviso .aceptar)
+aceptar.test##+js(trusted-click-element, #aviso .aceptar)
+necesarias.test##+js(trusted-click-element, #aviso .aceptar)
+guarda.test##+js(set-cookie, cookies_ok, no)

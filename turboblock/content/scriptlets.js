@@ -959,25 +959,51 @@ R['window-close-if'] = function (needle) {
 //# end
 
 //# trusted-click-element
+// Lo usa sobre todo la lista de cookies, para pulsar «Rechazar» por ti.
 R['trusted-click-element'] = function (selectors, extraMatch, delay) {
   if (!selectors) return;
+  // "cookie:nombre=valor, !localStorage:clave": solo si (o solo si no) está ya guardado.
+  const saved = {
+    cookie: () => { try { return document.cookie.split(/\s*;\s*/); } catch { return []; } },
+    localStorage: () => { try { return Object.entries(W.localStorage).map(([k, v]) => k + '=' + v); } catch { return []; } },
+  };
+  for (const cond of (extraMatch || '').split(',')) {
+    const m = /^\s*(!?)(cookie|localStorage):\s*(.+?)\s*$/.exec(cond);
+    if (!m) continue;
+    const re = /^\/.+\/i?$/.test(m[3]) ? toRegex(m[3]) : null;
+    const start = m[3].includes('=') ? m[3] : m[3] + '=';
+    if (saved[m[2]]().some((x) => (re ? re.test(x) : x.startsWith(start))) === !!m[1]) return;
+  }
+  // "caja >>> botón": el botón está dentro de un componente de la página.
+  const find = (sel) => sel.split(/\s+>>>\s+/).reduce((from, s, n) => (n ? from?.shadowRoot : from)?.querySelector(s), document);
+  // Dar permiso en tu nombre, nunca: ni «Aceptar todo» ni un «Aceptar» a secas, que es lo mismo.
+  // Ese aviso se queda para que contestes tú. Sí vale «Aceptar solo las necesarias» o lo elegido.
+  const yes = /(?:^|[^\p{L}])(?:acept|accept|allow|permit|agree|consent|akzept|zulass|zustimm|ich stimme|einverstand|accett|aceit|autori[sz]|de acuerdo|d.accord|akkoord|toestaan|akcept|zgadzam|souhlas|povol|godk[aä]nn|godta|till[aå]t|hyväks|elfogad|kabul)/iu;
+  const someOrNone = /rechaz|reject|refus|den(y|eg)|declin|ablehn|rifiut|recus|necesari|necess|esencial|essen[tz]|without|sin |sans |ohne |senza |(?:^|[^\p{L}])(?:no|not|non|nicht|nein|don.?t|nur|only|solo|sólo|seule)(?![\p{L}])|selec|sélec|auswahl|scelt|elecci|elegid|choice|chosen|opcion|option|prefer|préfér|config|ajust|setting|manage|gestion/iu;
+  const accepts = (el) => { const s = el.innerText || el.value || el.getAttribute('aria-label') || ''; return yes.test(s) && !someOrNone.test(s); };
   const list = selectors.split(/\s*,\s*(?![^[(]*[\])])/).filter(Boolean);
   const wait = Math.max(parseInt(delay || '1', 10) || 1, 1);
-  const deadline = Date.now() + 10000;
-  let i = 0;
+  // Un número suelto entre los botones es una espera: "#ajustes, 500, #guardar".
+  const waits = list.reduce((t, x) => t + (/^\d+$/.test(x) ? +x : 0), 0);
+  const deadline = Date.now() + 10000 + waits;
+  let i = 0, busy = false;
   const step = () => {
     if (i >= list.length || Date.now() > deadline) { mo.disconnect(); return; }
+    if (busy) return;
+    if (/^\d+$/.test(list[i])) { busy = true; setTimeout(() => { busy = false; step(); }, +list[i++]); return; }
     let el = null;
-    try { el = document.querySelector(list[i]); } catch { i = list.length; }
+    try { el = find(list[i]); } catch { i = list.length; }
     if (!el) return;
+    if (accepts(el)) { i = list.length; return; }
     i++;
-    setTimeout(() => { try { el.click(); } catch {} step(); }, wait);
+    busy = true;
+    setTimeout(() => { busy = false; try { el.click(); } catch {} step(); }, wait);
   };
   const mo = new MutationObserver(step);
   whenReady(() => {
     mo.observe(document, { childList: true, subtree: true });
     step();
-    setTimeout(() => mo.disconnect(), 10000);
+    setTimeout(() => mo.disconnect(), 10000 + waits);
   }, 'interactive');
 };
 //# end

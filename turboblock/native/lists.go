@@ -44,6 +44,9 @@ type Source struct {
 	// HostsOnly: solo los filtros de dominio entero. La lista de URLhaus tiene
 	// decenas de miles de URLs sueltas que gastarían el cupo de reglas de Chrome.
 	HostsOnly bool
+	// Optional: lista añadida al catálogo cuando ya había gente usando las demás. Mientras
+	// no se haya podido bajar ni una vez se compila sin ella, en vez de parar las otras.
+	Optional bool
 }
 
 var categories = []Category{
@@ -68,6 +71,8 @@ var categories = []Category{
 	}},
 	{ID: "cookies", Name: "Avisos de cookies", Default: false, Sources: []Source{
 		{ID: "easylist-cookie", Title: "EasyList Cookie", URL: "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt"},
+		// La que contesta que no: pulsa «Rechazar» o guarda la respuesta por ti.
+		{ID: "ubo-cookies", Title: "uBlock filters – Cookie notices", URL: "https://ublockorigin.github.io/uAssets/filters/annoyances-cookies.txt", Trusted: true, Optional: true},
 	}},
 	{ID: "annoyances", Name: "Molestias", Default: false, DedupeAgainst: "cookies", Sources: []Source{
 		{ID: "fanboy-annoyance", Title: "Fanboy's Annoyance List", URL: "https://easylist.to/easylist/fanboy-annoyance.txt"},
@@ -90,6 +95,7 @@ type ListText struct {
 	Text    string
 	Version string    // "! Version:" o "! Last modified:" de la cabecera
 	Fetched time.Time // última vez que se comprobó en el servidor
+	Stale   error     // por qué no se ha podido comprobar esta vez (se usa la guardada)
 }
 
 // cacheMeta se guarda junto a cada archivo de la caché.
@@ -121,7 +127,18 @@ type FetchOptions struct {
 	CacheDir string
 	Force    bool // pedirlas aunque no hayan caducado (sigue siendo condicional)
 	Offline  bool // solo caché
+
+	stale *error // aquí se deja el motivo cuando se sigue con la guardada
 }
+
+func (o FetchOptions) keep(err error) {
+	if o.stale != nil && *o.stale == nil {
+		*o.stale = err
+	}
+}
+
+// errNoList: no hay copia guardada de la lista y no se ha podido bajar.
+var errNoList = errors.New("no está en la caché y no se puede descargar")
 
 // fetchAll descarga (o lee de la caché) todas las listas. changed dice si alguna
 // ha cambiado respecto a la caché. Si alguna lista no está disponible devuelve
@@ -140,6 +157,9 @@ func fetchAll(ctx context.Context, o FetchOptions, extDir string) (map[string]*L
 				continue
 			}
 			lt, ch, err := fetchList(ctx, o, s)
+			if err != nil && s.Optional && ctx.Err() == nil {
+				continue
+			}
 			if err != nil {
 				return nil, false, fmt.Errorf("%s: %w", s.Title, err)
 			}
@@ -151,11 +171,13 @@ func fetchAll(ctx context.Context, o FetchOptions, extDir string) (map[string]*L
 }
 
 func fetchList(ctx context.Context, o FetchOptions, s Source) (*ListText, bool, error) {
+	var stale error
+	o.stale = &stale
 	text, fetched, changed, err := fetchCached(ctx, o, s.ID, s.URL, 0)
 	if err != nil {
 		return nil, false, err
 	}
-	lt := &ListText{Source: s, Text: text, Version: listVersion(text), Fetched: fetched}
+	lt := &ListText{Source: s, Text: text, Version: listVersion(text), Fetched: fetched, Stale: stale}
 	return lt, changed, nil
 }
 
@@ -196,7 +218,8 @@ func fetchCached(ctx context.Context, o FetchOptions, id, rawURL string, depth i
 		}
 		switch {
 		case err != nil && hasCache:
-			// Sin red: se sigue con lo que hay.
+			// Sin red: se sigue con lo que hay, y se dice.
+			o.keep(err)
 		case err != nil:
 			return "", time.Time{}, false, err
 		case notModified:
@@ -205,6 +228,7 @@ func fetchCached(ctx context.Context, o FetchOptions, id, rawURL string, depth i
 		case bad != nil && hasCache:
 			// Vacía, cortada o mucho más pequeña que la anterior: casi seguro un error
 			// del servidor. Se sigue con la buena (y se vuelve a pedir la próxima vez).
+			o.keep(bad)
 		case bad != nil:
 			return "", time.Time{}, false, bad
 		default:
@@ -222,7 +246,7 @@ func fetchCached(ctx context.Context, o FetchOptions, id, rawURL string, depth i
 		}
 	}
 	if !hasCache {
-		return "", time.Time{}, false, errors.New("no está en la caché y no se puede descargar")
+		return "", time.Time{}, false, errNoList
 	}
 
 	text := string(cached)
@@ -247,6 +271,9 @@ func fetchCached(ctx context.Context, o FetchOptions, id, rawURL string, depth i
 			u.Path = path.Join(path.Dir(base.Path), name)
 			u.RawQuery = ""
 			sub, _, ch, err := fetchCached(ctx, o, id+"~"+strings.TrimSuffix(name, ".txt"), u.String(), depth+1)
+			if gone(err) {
+				return "" // anunciada pero sin publicar (la del año que empieza): las demás, sí
+			}
 			if err != nil {
 				if firstErr == nil {
 					firstErr = fmt.Errorf("%s: %w", name, err)
@@ -312,6 +339,20 @@ var titleRe = regexp.MustCompile(`(?mi)^! *Title: *\S`)
 // maxListBytes: tope de tamaño de una lista descargada.
 const maxListBytes = 64 << 20
 
+// httpError: el servidor contesta, pero no con la lista.
+type httpError struct {
+	code   int
+	status string
+}
+
+func (e httpError) Error() string { return "el servidor respondió " + e.status }
+
+// gone: el servidor dice que ese archivo no existe, que no es lo mismo que estar caído.
+func gone(err error) bool {
+	var h httpError
+	return errors.As(err, &h) && (h.code == http.StatusNotFound || h.code == http.StatusGone)
+}
+
 func httpGet(ctx context.Context, rawURL string, prev cacheMeta, conditional bool) (string, cacheMeta, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {
@@ -335,7 +376,7 @@ func httpGet(ctx context.Context, rawURL string, prev cacheMeta, conditional boo
 		return "", cacheMeta{}, true, nil
 	}
 	if resp.StatusCode != 200 {
-		return "", cacheMeta{}, false, fmt.Errorf("el servidor respondió %s", resp.Status)
+		return "", cacheMeta{}, false, httpError{resp.StatusCode, resp.Status}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxListBytes))
 	if err != nil {

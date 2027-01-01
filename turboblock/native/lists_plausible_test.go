@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +48,11 @@ func TestNewPartWithoutRules(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if code, ok := strings.CutPrefix(files[r.URL.Path], "código "); ok {
+			n, _ := strconv.Atoi(code)
+			w.WriteHeader(n)
+			return
+		}
 		w.Write([]byte(files[r.URL.Path]))
 	}))
 	defer srv.Close()
@@ -77,6 +83,16 @@ func TestNewPartWithoutRules(t *testing.T) {
 			t.Errorf("%q no es una lista nueva: debería fallar", body)
 		}
 	}
+	// Una parte anunciada que aún no existe (404) no para las demás; si el servidor está
+	// caído, sí: compilar sin ella quitaría reglas.
+	for code, ok := range map[int]bool{http.StatusNotFound: true, http.StatusServiceUnavailable: false} {
+		set("/f/filters-2027.txt", "código "+strconv.Itoa(code))
+		o.CacheDir = t.TempDir()
+		if text, err := get(); (err == nil) != ok || ok && strings.Count(text, "||uno.example^") != 1 {
+			t.Errorf("con un %d en una parte: %v", code, err)
+		}
+	}
+	set("/f/filters-2027.txt", head)
 	// Y la lista principal sin filtros tampoco vale, aunque traiga su cabecera.
 	set("/f/filters.txt", "! Title: x\n")
 	o.CacheDir = t.TempDir()

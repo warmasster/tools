@@ -82,8 +82,12 @@ func uninstall() (string, error) {
 	if err := os.Remove(filepath.Join(dir, "turboblock-native.exe")); err != nil && !os.IsNotExist(err) {
 		return "Registro borrado. El programa sigue en uso; bórralo a mano de " + dir + " al cerrar Chrome.", nil
 	}
-	os.Remove(dir)
-	return "TurboBLOCK desinstalado. Quita también la extensión en la página de extensiones del navegador (chrome://extensions, edge://extensions…).", nil
+	os.Remove(dir) // solo se va si está vacía: las copias de tus webs y filtros se quedan
+	msg := "TurboBLOCK desinstalado. Quita también la extensión en la página de extensiones del navegador (chrome://extensions, edge://extensions…)."
+	if len(copiaNames(CopiasDir())) > 0 {
+		msg += "\nLas copias de tus webs y filtros siguen en " + CopiasDir() + ", por si vuelves. Si no las quieres, borra esa carpeta."
+	}
+	return msg, nil
 }
 
 // removeOld borra los .old que dejaron actualizaciones con el host abierto.

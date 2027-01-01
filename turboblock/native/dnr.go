@@ -15,6 +15,9 @@ import (
 
 const (
 	prioRemoveParam = 5
+	// Los rastreadores, un punto por debajo del resto: así la extensión puede dejarlos
+	// pasar en una sola web («Esta web se ve mal») sin dejar pasar también los anuncios.
+	prioTracker     = 9
 	prioBlock       = 10
 	prioRedirect    = 15 // un filtro $redirect gana a un bloqueo normal
 	prioAllow       = 20 // una excepción gana a ambos
