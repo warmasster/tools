@@ -9,7 +9,7 @@ import (
 
 // turboVersion lee la versión instalada de una herramienta Turbo ("" si no se sabe).
 func turboVersion(id string) string {
-	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\Turbo.`+id, registry.QUERY_VALUE)
+	k, err := registry.OpenKey(raizTurbo, `Software\Microsoft\Windows\CurrentVersion\Uninstall\Turbo.`+id, registry.QUERY_VALUE)
 	if err != nil {
 		return ""
 	}

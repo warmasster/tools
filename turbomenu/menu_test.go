@@ -33,8 +33,20 @@ func registroDePrueba(t *testing.T) {
 	if r != 0 {
 		t.Fatalf("RegLoadAppKey: %v", syscall.Errno(r))
 	}
-	raizMenu = k
-	t.Cleanup(func() { k.Close(); raizMenu = registry.CURRENT_USER })
+	raizMenu, raizTurbo = k, k
+	t.Cleanup(func() { k.Close(); raizMenu, raizTurbo = registry.CURRENT_USER, registry.CURRENT_USER })
+}
+
+// ponTurboSEND hace como si TurboSEND estuviera instalado, en el registro de la prueba.
+func ponTurboSEND(t *testing.T) {
+	t.Helper()
+	k, _, err := registry.CreateKey(raizTurbo, `Software\Microsoft\Windows\CurrentVersion\Uninstall\Turbo.turbosend`, registry.SET_VALUE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	k.SetStringValue("DisplayIcon", escribe(t, filepath.Join(t.TempDir(), "TurboSEND.exe"), []byte("x")))
+	k.SetStringValue("DisplayVersion", "2.3.0")
 }
 
 // menuDePrueba deja menu.json como lo habría dejado el usuario.
@@ -161,7 +173,18 @@ func loQueEnseñaElNuevo(s win11menu.Selection) []string {
 }
 
 func TestLosDosMenusEnseñanLoMismo(t *testing.T) {
+	t.Run("con TurboSEND", func(t *testing.T) { losDosMenus(t, true) })
+	t.Run("sin TurboSEND", func(t *testing.T) { losDosMenus(t, false) })
+}
+
+func losDosMenus(t *testing.T, send bool) {
 	registroDePrueba(t)
+	if send {
+		ponTurboSEND(t)
+	}
+	if hay := detectDeps().TurboSEND != ""; hay != send {
+		t.Fatalf("TurboSEND: %v", hay)
+	}
 	d := t.TempDir()
 	rutas := map[string]string{}
 	for _, n := range []string{"foto.jpg", "nota.txt", "peli.mp4", "hoja.xlsx", "escaneado.pdf", "sin extension"} {
@@ -169,9 +192,15 @@ func TestLosDosMenusEnseñanLoMismo(t *testing.T) {
 	}
 	rutas["carpeta"] = d
 	rutas["unidad"] = filepath.VolumeName(d) + `\`
-	send := detectDeps().TurboSEND != ""
 	sinSend := func(ls ...string) []string {
 		return slices.DeleteFunc(ls, func(s string) bool { return !send && s == "Enviar con TurboSEND" })
+	}
+	// «Enviar con TurboSEND» entre otros grupos los mezcla, y entonces no hay líneas. Sin él, van seguidos y sí.
+	mezclado := func(con, sin []string) []string {
+		if send {
+			return con
+		}
+		return sin
 	}
 	casos := []struct {
 		nombre string
@@ -191,8 +220,10 @@ func TestLosDosMenusEnseñanLoMismo(t *testing.T) {
 		}},
 		{"a su manera", menuPrefs{Orden: []string{"qr", "text", "reduce", "send", "safe", "origin", "lock", "rename", "folder", "convert", "paste", "receive"}, Fuera: []string{"convert", "lock"}},
 			map[string][]string{
-				"foto.jpg": sinSend("Pasar al móvil", "Copiar el texto", "Reducir tamaño", "Enviar con TurboSEND", "¿Es seguro?", "¿De dónde salió?", "Cambiar nombres", "Nueva carpeta con esto"),
-				"nota.txt": sinSend("Pasar al móvil", "Reducir tamaño", "Enviar con TurboSEND", "¿Es seguro?", "¿De dónde salió?", "Cambiar nombres", "Nueva carpeta con esto"),
+				"foto.jpg": mezclado([]string{"Pasar al móvil", "Copiar el texto", "Reducir tamaño", "Enviar con TurboSEND", "¿Es seguro?", "¿De dónde salió?", "Cambiar nombres", "Nueva carpeta con esto"},
+					[]string{"Pasar al móvil", "—", "Copiar el texto", "Reducir tamaño", "—", "¿Es seguro?", "¿De dónde salió?", "—", "Cambiar nombres", "Nueva carpeta con esto"}),
+				"nota.txt": mezclado([]string{"Pasar al móvil", "Reducir tamaño", "Enviar con TurboSEND", "¿Es seguro?", "¿De dónde salió?", "Cambiar nombres", "Nueva carpeta con esto"},
+					[]string{"Pasar al móvil", "—", "Reducir tamaño", "—", "¿Es seguro?", "¿De dónde salió?", "—", "Cambiar nombres", "Nueva carpeta con esto"}),
 				"unidad":   nil,
 			}},
 		{"sin lo primero ni lo que hace de borde", menuPrefs{Orden: []string{}, Fuera: []string{"reduce", "qr", "send", "lock", "safe"}}, map[string][]string{

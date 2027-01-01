@@ -44,10 +44,13 @@ func turboRoot() string {
 	return filepath.Join(base, "Programs", "Turbo")
 }
 
+// raizTurbo es donde TurboSETUP apunta lo que instala; en las pruebas, un registro propio.
+var raizTurbo = registry.CURRENT_USER
+
 // turboTool busca una herramienta Turbo instalada por TurboSETUP (su entrada de
 // desinstalación) o, si no, en su carpeta de siempre.
 func turboTool(id, name string) string {
-	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Uninstall\Turbo.`+id, registry.QUERY_VALUE)
+	k, err := registry.OpenKey(raizTurbo, `Software\Microsoft\Windows\CurrentVersion\Uninstall\Turbo.`+id, registry.QUERY_VALUE)
 	if err == nil {
 		exe, _, _ := k.GetStringValue("DisplayIcon")
 		k.Close()
