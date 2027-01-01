@@ -1,20 +1,19 @@
-// Revisa las interfaces con Chrome invisible.  node qa/interfaz.mjs [herramienta…] [--rapido] [--nulos]
+// Revisa las interfaces con Chrome invisible.  node qa/interfaz.mjs [herramienta…] [--rapido] [--nulos] [--aspecto=papel]
 import os from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { INTERFACES } from './herramientas.mjs';
+import { conAspecto } from './lib/aspectos.mjs';
 import { Explorador } from './lib/explorar.mjs';
 import { Informe } from './lib/informe.mjs';
 import { Navegador } from './lib/navegador.mjs';
-import { arrancar } from './lib/puente.mjs';
-import { servir } from './lib/servidor.mjs';
 
 // Pestañas a la vez: un tercio de los hilos (dibujar gasta bastante),
 // para que el PC se pueda seguir usando.
 const OBREROS = Math.max(2, Math.min(10, Math.floor(os.cpus().length / 3)));
 export const RAIZ = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-export async function interfaces(informe, ids = [], { rapido = false, nulos = false, obreros = OBREROS } = {}) {
+export async function interfaces(informe, ids = [], { rapido = false, nulos = false, obreros = OBREROS, aspecto = '' } = {}) {
   const lista = INTERFACES.filter((h) => !ids.length || ids.includes(h.id));
   const nav = await new Navegador().abrir();
   try {
@@ -23,7 +22,7 @@ export async function interfaces(informe, ids = [], { rapido = false, nulos = fa
       const t0 = Date.now();
       let srv;
       try {
-        srv = h.puente ? await arrancar(h.id, h.carpeta) : await servir(join(RAIZ, h.carpeta));
+        srv = await conAspecto(h, aspecto);
         const e = new Explorador(nav, { aislada: true, ...h, url: srv.url }, informe, obreros);
         await e.explorar();
         await e.menus();
@@ -44,8 +43,8 @@ export async function interfaces(informe, ids = [], { rapido = false, nulos = fa
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const a = process.argv.slice(2);
   const inf = new Informe(join(RAIZ, 'qa', 'informe', a.find((x) => !x.startsWith('--')) || 'todo'));
-  await interfaces(inf, a.filter((x) => !x.startsWith('--')), { rapido: a.includes('--rapido'), nulos: a.includes('--nulos') });
+  await interfaces(inf, a.filter((x) => !x.startsWith('--')), { rapido: a.includes('--rapido'), nulos: a.includes('--nulos'), aspecto: (a.find((x) => x.startsWith('--aspecto=')) || '').slice(10) });
   inf.escribir();
   inf.imprimir();
-  process.exit(inf.lista().some((f) => f.nivel === 'grave') ? 1 : 0);
+  process.exit(inf.salida());
 }

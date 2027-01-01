@@ -2,7 +2,7 @@
 // Va con pocas cosas a la vez, para poder seguir usando el PC. Sin prioridad baja: Windows
 // la arrincona en los núcleos pequeños y, si están ocupados, no arranca ni Chrome.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -34,6 +34,10 @@ if (!sinGo) {
 for (const h of INTERFACES) tareas.push({ id: h.id, de: h.id, nombre: `Ventana de ${h.id}`, orden: nodo('interfaz.mjs', h.id, ...(rapido ? ['--rapido'] : [])), informe: h.id, pesa: 2 });
 for (const e of ['turbodl', 'turboblock', 'turbovault']) tareas.push({ id: 'ext-' + e, de: e, nombre: `Extensión de ${e}`, orden: nodo('extensiones.mjs', e), informe: 'extensiones-' + e, pesa: 2 });
 for (const [m, de] of [['turbosend-web', 'turbosend'], ['turbocam-movil', 'turbocam'], ['turbomenu-movil', 'turbomenu']]) tareas.push({ id: m, de, nombre: `Página ${m}`, orden: nodo('moviles.mjs', m), informe: m, pesa: 1 });
+
+// Cada botón, uno a uno; y los aspectos de TurboSETUP en cada herramienta.
+for (const f of readdirSync(join(RAIZ, 'qa/botones')).filter((x) => /^[a-z].*\.mjs$/.test(x))) tareas.push({ id: 'botones-' + f.slice(0, -4), de: f.split(/[-.]/)[0], nombre: `Botones de ${f.slice(0, -4)}`, orden: nodo('botones/' + f), pesa: 1 });
+for (const id of [...INTERFACES.map((h) => h.id), 'turbodl', 'turboblock']) tareas.push({ id: 'aspectos-' + id, de: id, nombre: `Aspectos de ${id}`, orden: nodo('aspectos.mjs', id), pesa: 1 });
 
 function corre([prog, a, cwd]) {
   return new Promise((ok) => {

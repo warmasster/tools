@@ -14,10 +14,12 @@ export function envuelve(js) {
     .replace(/(window\.runtime\s*\|\|\s*)(mockRuntime\(\)|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})/g, '$1window.__qa.envolverRuntime($2)');
 }
 
-export async function servir(carpeta) {
+/** aspecto: los colores de /aspecto.css, como los que manda cada programa cuando se eligen en TurboSETUP. */
+export async function servir(carpeta, { aspecto = '' } = {}) {
   const raiz = resolve(carpeta);
   const srv = createServer(async (q, r) => {
     let p = decodeURIComponent(new URL(q.url, 'http://x').pathname);
+    if (aspecto && p === '/aspecto.css') { r.writeHead(200, { 'content-type': TIPOS['.css'], 'cache-control': 'no-store' }).end(aspecto); return; }
     if (p.endsWith('/')) p += 'index.html';
     const f = normalize(join(raiz, p));
     if (!f.startsWith(raiz)) { r.writeHead(403).end(); return; }

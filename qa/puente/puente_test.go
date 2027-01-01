@@ -243,7 +243,7 @@ func TestPuenteQA(t *testing.T) {
 			}
 		}
 	})
-	est := http.FileServer(http.FS(raiz))
+	est := aspectoServir(os.Getenv("TURBOQA_ID"))(http.FileServer(http.FS(raiz)))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		p := strings.TrimPrefix(r.URL.Path, "/")
@@ -334,11 +334,14 @@ func llamaQA(obj reflect.Value, vetados map[string]any, v *ventanaQA, n string, 
 		}
 	}()
 	out := m.Call(in)
+	esError := func(o reflect.Value) bool { return o.Type().Implements(reflect.TypeOf((*error)(nil)).Elem()) }
+	for _, o := range out { // si hay error, a la ventana le llega solo el error
+		if esError(o) && !o.IsNil() {
+			return nil, o.Interface().(error)
+		}
+	}
 	for i, o := range out {
-		if o.Type().Implements(reflect.TypeOf((*error)(nil)).Elem()) {
-			if !o.IsNil() {
-				return nil, o.Interface().(error)
-			}
+		if esError(o) {
 			continue
 		}
 		if i == 0 {

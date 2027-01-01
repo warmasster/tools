@@ -9,6 +9,7 @@
   ];
   const responde = (m) => {
     switch (m.type) {
+      case 'aspecto': return globalThis.__qaAspecto || '';
       case 'popup:info': return { state: st, host: 'tienda.example', matches: st.unlocked && como === 'abierta' ? cuentas : [], code: '482 913' };
       case 'popup:search': return cuentas;
       case 'popup:copy': case 'popup:copyText': return { clearIn: 20 };

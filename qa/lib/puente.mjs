@@ -63,7 +63,7 @@ export async function arrancar(id, carpeta, env = {}) {
   const exe = await compilar(id, carpeta);
   const base = mkdtempSync(join(tmpdir(), 'turboqa-datos-'));
   const extra = MUESTRAS[id]?.(base) || {};
-  return lanza(id, exe, base, 'TestPuenteQA', { TURBOQA_PUENTEJS: join(QA, 'puente', 'puente.js'), ...extra, ...env });
+  return lanza(id, exe, base, 'TestPuenteQA', { TURBOQA_ID: id, TURBOQA_PUENTEJS: join(QA, 'puente', 'puente.js'), ...extra, ...env });
 }
 
 /** Una prueba de la propia herramienta (más un archivo de qa/puente) que se queda sirviendo. */
@@ -87,7 +87,7 @@ async function lanza(id, original, base, prueba, env) {
     const lee = (d) => { out += d; const m = /PUENTE (\S+)/.exec(out); if (m) ok(m[1]); };
     p.stdout.on('data', lee); p.stderr.on('data', lee);
     p.on('exit', () => no(new Error(`El puente de ${id} se ha cerrado:\n${out.slice(-3000)}`)));
-    setTimeout(() => no(new Error(`El puente de ${id} no arranca:\n${out.slice(-3000)}`)), 60_000);
+    setTimeout(() => no(new Error(`El puente de ${id} no arranca:\n${out.slice(-3000)}`)), 60_000).unref(); // que no haga esperar a quien ya ha acabado
   });
   return {
     url, base, salida: () => out,

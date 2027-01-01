@@ -16,10 +16,10 @@ import { espera, Navegador } from './lib/navegador.mjs';
 import { servir } from './lib/servidor.mjs';
 
 const FUERA = /[\\/](dev|native|_metadata|\.git)([\\/]|$)|\.exe$|README/;
-const lee = (f) => readFileSync(join(RAIZ, 'qa', 'extensiones', f), 'utf8');
+export const lee = (f) => readFileSync(join(RAIZ, 'qa', 'extensiones', f), 'utf8');
 
 /** Copia la extensión y le mete delante el programa de mentira. */
-function copia(carpeta, falso) {
+export function copia(carpeta, falso) {
   const dir = mkdtempSync(join(tmpdir(), 'turboqa-ext-'));
   const de = join(RAIZ, carpeta);
   cpSync(de, dir, { recursive: true, filter: (f) => !FUERA.test(f.slice(de.length)) });
@@ -33,7 +33,7 @@ function copia(carpeta, falso) {
 }
 
 /** Servidor de archivos de muestra: dice cuánto pesan, pero no hay nada que bajar. */
-function archivos() {
+export function archivos() {
   const srv = createServer((req, res) => {
     const total = 734003200;
     res.writeHead(206, { 'content-type': 'application/octet-stream', 'accept-ranges': 'bytes', 'content-range': `bytes 0-0/${total}`, 'content-length': 1, etag: '"muestra"' });
@@ -44,7 +44,7 @@ function archivos() {
 
 const VENTANITA = { normal: [380, 600], min: null, grande: null };
 const PAGINA = { min: [760, 560], normal: [1200, 800], grande: [1920, 1040] };
-const LISTA = [
+export const EXTENSIONES = [
   { id: 'turbodl-ventanita', de: 'turbodl', falso: 'turbodl.js', ...VENTANITA, navegadores: 3, inicios: [{ nombre: 'Ventanita', url: 'popup.html', preparar: siembra }] },
   { id: 'turbodl-gestor', de: 'turbodl', falso: 'turbodl.js', ...PAGINA, navegadores: 2, pagina: true, inicios: [{ nombre: 'Gestor', url: 'manager.html', preparar: siembra }] },
   { id: 'turboblock-ventanita', de: 'turboblock', falso: 'turboblock.js', ...VENTANITA, inicios: [{ nombre: 'Ventanita', url: 'popup.html', preparar: siembra }] },
@@ -95,7 +95,7 @@ async function una(h, informe, servidor) {
 
 export async function extensiones(informe, ids = []) {
   const s = await archivos();
-  try { await Promise.all(LISTA.filter((h) => !ids.length || ids.some((i) => h.id.startsWith(i))).map((h) => una(h, informe, s))); } finally { s.close(); s.closeAllConnections(); }
+  try { await Promise.all(EXTENSIONES.filter((h) => !ids.length || ids.some((i) => h.id.startsWith(i))).map((h) => una(h, informe, s))); } finally { s.close(); s.closeAllConnections(); }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -103,5 +103,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   await extensiones(inf, process.argv.slice(2));
   inf.escribir();
   inf.imprimir();
-  process.exit(inf.lista().some((f) => f.nivel === 'grave') ? 1 : 0);
+  process.exit(inf.salida());
 }

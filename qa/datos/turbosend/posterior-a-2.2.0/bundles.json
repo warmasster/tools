@@ -1,0 +1,22 @@
+[
+  {
+    "id": "I7dBS2tgeRYCeaCX",
+    "name": "vídeo.mp4",
+    "kind": "file",
+    "files": [
+      {
+        "path": "C:\\Ejemplo\\vídeo.mp4",
+        "rel": "vídeo.mp4",
+        "size": 4,
+        "modTime": 1797893359
+      }
+    ],
+    "total": 4,
+    "created": 1797893359,
+    "downloads": 0,
+    "sources": [
+      "C:\\Ejemplo\\vídeo.mp4"
+    ],
+    "roomId": "ZQUO10cVHikIJnsD"
+  }
+]

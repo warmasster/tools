@@ -28,6 +28,8 @@ export class Informe {
   }
   nota(id, t) { if (process.env.QA_VER) console.log('nota:', id, t); this.notas.push({ id, t }); }
   paso(nombre, ok, detalle = '', ms = 0) { this.pasos.push({ nombre, ok, detalle, ms }); }
+  /** Falla si hay algo grave o si una pantalla no llegó ni a abrirse. */
+  salida() { return this.pasos.some((p) => !p.ok) || this.lista().some((f) => f.nivel === 'grave') ? 1 : 0; }
   lista(id) { return [...this.fallos.values()].filter((f) => !id || f.herramienta === id).sort((a, b) => PESO[a.nivel] - PESO[b.nivel] || a.tipo.localeCompare(b.tipo)); }
   cuenta(id) { const c = { grave: 0, medio: 0, leve: 0 }; for (const f of this.lista(id)) c[f.nivel]++; return c; }
 

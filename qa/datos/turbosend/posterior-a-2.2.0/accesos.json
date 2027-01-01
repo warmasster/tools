@@ -1,0 +1,26 @@
+{
+ "secreto": "0C52-SC8-hXMLcxgLX0F4LOJzMUoKgm_vbO6l0k2YNE",
+ "chats": {
+  "ZQUO10cVHikIJnsD": {
+   "code": "codigoNuevo12345",
+   "antes": [
+    "codigoDeAntes123"
+   ],
+   "clave": {
+    "sal": "FlKAG/sYRra5HYf90Zk5Cg==",
+    "llave": "JyvZ/eSXkkBM+3nvPmtiLYvDnkfoN2/psZC8UOrY3So=",
+    "vueltas": 60000
+   },
+   "hasta": 4102444800000,
+   "fuera": [
+    {
+     "pid": "PabloFuera",
+     "midHash": "0c2455656bd5fed502d98e722fb4f56f",
+     "name": "Pablo",
+     "color": 1
+    }
+   ],
+   "entro": "https://de-muestra.trycloudflare.com"
+  }
+ }
+}

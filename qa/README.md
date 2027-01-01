@@ -29,6 +29,8 @@ con una foto de cada fallo. Acaba con error si algo falla, así que vale para no
 | `interfaz.mjs` | Abre cada ventana en un Chrome invisible y **pulsa todo** lo que encuentra, con clics de verdad, en tres tamaños y con datos normales, textos larguísimos, sin datos y con todo fallando. |
 | `extensiones.mjs` | Lo mismo con las extensiones de TurboDL, TurboBLOCK y TurboVAULT, con un programa de mentira detrás. |
 | `moviles.mjs` | Lo mismo con las páginas que se abren en el móvil o en otro PC: el chat de TurboSEND, la cámara de TurboCAM y el QR de TurboMENU. |
+| `aspectos.mjs` | Pone cada estilo de TurboSETUP, y dos difíciles a propósito, en todas las ventanas y extensiones, y mide que cada texto se lea. |
+| `botones/` | Una prueba por botón: lo pulsa y comprueba que hace lo que dice. También arrastra, suelta archivos y usa el teclado. |
 | `autoprueba.mjs` | Una página con fallos puestos a propósito: si el QA deja de ver alguno, lo dice. |
 | Pruebas de Go | `go vet` y `go test -short` de cada carpeta. |
 
@@ -49,13 +51,16 @@ Los fallos son **graves** (algo no funciona, está tapado o no se puede alcanzar
   se abren con `guardado`: si no, solo se mira la primera.
 
 Para ver paso a paso qué pulsa: `$env:QA_VER = "1"` antes de `node qa\interfaz.mjs turbocut`.
+Un solo grupo de botones: `node qa\botones\turbosetup-aspecto.mjs --solo=Deshacer`. Para mirar a fondo una ventana
+con un estilo: `node qa\interfaz.mjs turbocut --rapido --aspecto=papel`.
 Con `--nulos` cambia además cada lista por `null`, para buscar ventanas que no lo aguanten.
 
 ## Herramienta nueva
 
 Añadirla en `herramientas.mjs` (y en `GO` dentro de `qa.mjs`), copiar en ella `guardado.go`,
-`frontend/comun.js`, `frontend/tinta.css` (los colores y la letra de todas) y
-`frontend/hanken.woff2` de cualquiera de las otras, y si guarda algo que no se pueda perder,
+`aspecto.go`, `aspecto_ventana.go`, `frontend/comun.js`, `frontend/aspecto.css`, `frontend/tinta.css`
+(los colores y la letra de todas) y `frontend/hanken.woff2` de cualquiera de las otras, y ponerla en
+`NOMBRES` de `installer/frontend/aspecto-editor.js`; y si guarda algo que no se pueda perder,
 dejar una muestra en `datos/` con cada versión que cambie el formato.
 
 ## Lo que no hace

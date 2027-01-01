@@ -3,15 +3,20 @@
   chrome.runtime.connectNative = () => {
     const oye = [];
     return {
-      postMessage: (m) => setTimeout(() => oye.forEach((f) => f({ id: m.id, ok: true, result: { build: m.build } })), 30),
+      postMessage: (m) => setTimeout(() => oye.forEach((f) => f({ id: m.id, ok: true, result: { build: m.build }, css: globalThis.__qaAspecto || '' })), 30),
       disconnect() { }, onMessage: { addListener: (f) => oye.push(f) }, onDisconnect: { addListener() { } },
     };
   };
+  // Las órdenes de verdad de Chrome, para las pruebas que usan una pestaña de verdad.
+  const de = (o, k) => o[k].bind(o);
+  globalThis.__qaDeVerdad = { get: de(chrome.tabs, 'get'), reload: de(chrome.tabs, 'reload'), create: de(chrome.tabs, 'create'), mete: de(chrome.scripting, 'executeScript') };
   const web = { id: 1, url: 'https://www.periodico.example/noticia/un-titulo-largo', title: 'Una noticia', index: 0, active: true };
   chrome.tabs.get = async () => web;
   chrome.tabs.reload = async () => { };
   chrome.tabs.create = async () => web;
-  chrome.scripting.executeScript = async () => [];
+  // Los guiones que la extensión vuelve a poner en las pestañas abiertas, sí; el panel de ocultar, no.
+  const { mete } = globalThis.__qaDeVerdad;
+  chrome.scripting.executeScript = async (o) => (o.files && !o.files.some((f) => /picker|aviso|ocultos/.test(f)) ? mete(o) : []);
   chrome.declarativeNetRequest.getMatchedRules = async () => ({ rulesMatchedInfo: Array.from({ length: 23 }, (_, i) => ({ tabId: 1, timeStamp: Date.now(), rule: { ruleId: 1 + i, rulesetId: i % 3 ? 'ads' : 'privacy' } })) });
   // Los ajustes y las cuentas, como al principio.
   chrome.runtime.onMessage.addListener((m, _s, responde) => {

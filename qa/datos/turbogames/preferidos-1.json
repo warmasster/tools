@@ -1,0 +1,5 @@
+{
+  "cuentaDeJuego": {"294100": "ana_juega", "108600": "segunda"},
+  "orden": ["segunda", "ana_juega"],
+  "partidas": {"294100": [1790000000, 1789900000], "730": [1789000000]}
+}

@@ -266,7 +266,11 @@
   Q.alcance = alcance;
 
   // ----- colores -----
-  const rgba = (s) => { const m = /rgba?\(([^)]+)\)/.exec(s); if (!m) return null; const v = m[1].split(/[\s,/]+/).map(parseFloat); return [v[0], v[1], v[2], v[3] === undefined || isNaN(v[3]) ? 1 : v[3]]; };
+  const rgba = (s) => { // también «color(srgb .9 .7 .2 / .85)», que es como queda un color-mix()
+    const m = /rgba?\(([^)]+)\)|color\(srgb ([^)]+)\)/.exec(s); if (!m) return null;
+    const v = (m[1] || m[2]).split(/[\s,/]+/).map(parseFloat), k = m[1] ? 1 : 255;
+    return [v[0] * k, v[1] * k, v[2] * k, v[3] === undefined || isNaN(v[3]) ? 1 : v[3]];
+  };
   const mezcla = (a, b) => { const k = a[3]; return [a[0] * k + b[0] * (1 - k), a[1] * k + b[1] * (1 - k), a[2] * k + b[2] * (1 - k), 1]; };
   const lum = (c) => { const f = (v) => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }; return .2126 * f(c[0]) + .7152 * f(c[1]) + .0722 * f(c[2]); };
   function fondo(e) {
@@ -274,7 +278,7 @@
     for (let p = e; p; p = p.parentElement) {
       const c = cs(p);
       if (c.backgroundImage !== 'none') {
-        const cols = (c.backgroundImage.match(/rgba?\([^)]+\)/g) || []).map(rgba).filter(Boolean);
+        const cols = (c.backgroundImage.match(/rgba?\([^)]+\)|color\(srgb [^)]+\)/g) || []).map(rgba).filter(Boolean);
         if (!cols.length || /url\(/.test(c.backgroundImage)) return null;
         // degradado: el tono medio (para no quejarse de más)
         const m = cols.reduce((a, x) => [a[0] + x[0], a[1] + x[1], a[2] + x[2], a[3] + x[3]], [0, 0, 0, 0]).map((v) => v / cols.length);
@@ -418,7 +422,7 @@
     const ids = {};
     for (const e of document.querySelectorAll('[id]')) (ids[e.id] = ids[e.id] || []).push(e);
     for (const k in ids) if (ids[k].length > 1 && !ids[k][0].closest('svg')) pon('id-repetido', 'medio', ids[k][1], `Hay ${ids[k].length} con el id «${k}»`);
-    for (const i of document.images) if (visible(i) && i.complete && !i.naturalWidth && !/^https?:\/\/(?!127\.0\.0\.1)/.test(i.src)) pon('imagen-rota', 'medio', i, i.src.slice(0, 100));
+    for (const i of document.images) if (visible(i) && i.getAttribute('src') && i.complete && !i.naturalWidth && !/^https?:\/\/(?!127\.0\.0\.1)/.test(i.src)) pon('imagen-rota', 'medio', i, i.src.slice(0, 100));
     return fallos;
   };
 

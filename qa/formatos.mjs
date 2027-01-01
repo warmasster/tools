@@ -13,6 +13,8 @@ const CARPETAS = ['turbosend', 'turbocut', 'turbogames', 'turbomenu', 'turbovaul
 const VALE = [
   /turbomenu qrUpload$/, // subidas en marcha: solo en memoria
   /turbomenu PlanOpt\.color$/, // color de una opción en la ventana: el plan se calcula cada vez
+  /installer ToolView\.url$/, // lo que se enseña de cada herramienta: se calcula al abrir
+  /turbomenu Settings\.lastVideo$/, // solo qué botón salía elegido; ahora lo último de cada tipo va en reducir.json
   /turbomon\/internal\/checks (Monitor|DIMM)$/, // piezas del PC: se miran cada vez (ahora en internal/parts)
 ];
 

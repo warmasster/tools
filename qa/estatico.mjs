@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { P as PALETA } from './lib/aspectos.mjs';
 
 const RAIZ = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const lee = (f) => readFileSync(join(RAIZ, f), 'utf8');
@@ -78,10 +79,34 @@ export function estatico() {
   for (const f of todos.filter((x) => x.endsWith('.json'))) try { JSON.parse(lee(f).replace(/^\uFEFF/, '')); } catch (e) { nota(`${f}: JSON roto (${e.message})`); }
 
   // copias que tienen que ser iguales
-  for (const n of ['guardado.go', 'comun.js', 'tinta.css', 'hanken.woff2']) {
+  for (const n of ['guardado.go', 'comun.js', 'tinta.css', 'hanken.woff2', 'aspecto.go', 'aspecto_ventana.go', 'aspecto.css', 'aspecto.js', 'memoria.go']) {
     const l = todos.filter((f) => basename(f) === n), s = l.map((f) => n.endsWith('.woff2') ? readFileSync(join(RAIZ, f), 'latin1') : lee(f).replace(/\r/g, ''));
     for (let i = 1; i < l.length; i++) if (s[i] !== s[0]) nota(`${l[i]} no es igual que ${l[0]}: es el mismo archivo copiado, cámbialo en todas`);
   }
+
+  // el aspecto que se elige en TurboSETUP
+  const P = PALETA, tinta = Object.fromEntries([...lee('installer/frontend/tinta.css').replace(/^[^]*?:root/, '').split('}')[0].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+  const valor = (n) => { let v = tinta[n]; for (let m; (m = /^var\((--[\w-]+)\)$/.exec(v || '')); ) v = tinta[m[1]]; return (v || '').replace(/^#(\w)(\w)(\w)$/, '#$1$1$2$2$3$3'); };
+  for (const [n, v] of Object.entries(P.FABRICA)) if (valor(n) !== v) nota(`installer/frontend/paleta.js: ${n} es ${v} y en tinta.css es ${valor(n) || 'nada'}`);
+  const ago = lee('installer/aspecto.go').replace(/\r/g, '');
+  for (const n of Object.keys(P.FABRICA)) if (!new RegExp(`[" ]${n.slice(2)}[" ]`).test(ago)) nota(`installer/aspecto.go: no conoce ${n} y TurboSETUP lo guarda`);
+  for (const x of [1, 2]) if (!ago.includes(P.variables({ sombra: x })['--sombra'])) nota(`installer/aspecto.go: la sombra ${x} no es la de paleta.js`);
+  if (!ago.includes(P.css({ quieto: true }).trim())) nota('installer/aspecto.go: lo de quitar las animaciones no es lo mismo que en paleta.js');
+  for (const t of APPS) {
+    const id = t === 'installer' ? 'turbosetup' : t, go = de(t, /^[^/]+\/[^/]+\.go$/).map(lee).join('\n'), h = lee(`${t}/frontend/index.html`);
+    if (!go.includes(`aspectoServir("${id}")`) || !go.includes(`aspectoAplicar("${id}"`)) nota(`${t}: no usa el aspecto elegido en TurboSETUP`);
+    if (!(h.indexOf('href="aspecto.css"') > h.indexOf('href="style.css"') && h.includes('href="style.css"'))) nota(`${t}/frontend/index.html: aspecto.css tiene que ir detrás de style.css`);
+  }
+  // la letra se pide a la vez que el resto: si no, el texto se coloca dos veces y da un saltito
+  for (const f of todos.filter((x) => /(frontend\/index|^turbodl\/\w+|^turboblock\/\w+|turbovault\/extension\/\w+)\.html$/.test(x))) {
+    const m = lee(f).match(/<link rel="stylesheet" href="(ui\/)?tinta\.css">/);
+    if (m && !lee(f).slice(0, m.index).includes(`<link rel="preload" href="${m[1] || ''}hanken.woff2" as="font" type="font/woff2" crossorigin>`)) nota(`${f}: falta el preload de hanken.woff2 antes de tinta.css`);
+  }
+  // un color escrito a mano no cambia con el aspecto
+  for (const f of todos.filter((x) => /(frontend|turbodl\/ui|turboblock\/ui|turbovault\/extension)\/(style|theme|manager|popup|options)\.css$/.test(x))) lee(f).split('\n').forEach((l, i) => {
+    if (/--txt: #eef0f3|background: #fff;|asp-fabrica/.test(l)) return; // encima de una imagen, el papel de un QR y el botón que se tiene que ver siempre
+    for (const m of l.matchAll(/(?<![-\w])(?:color|background(?:-color)?|border(?:-\w+)*|fill|stroke):[^;}]*?(#(?:101216|13151a|171a20|1e222a|262b34|2c313b|414856|b3b8c2|8d94a1|62d49c|f0b849|ff8f85)\b)/gi)) nota(`${f}:${i + 1}: ${m[1]} escrito a mano; hay que usar la variable de tinta.css`);
+  });
 
   // D2: guardar siempre con escribeSeguro. Lo que hay aquí no son datos del usuario (se dice qué es).
   for (const f of todos.filter((x) => x.endsWith('.go') && !x.endsWith('_test.go') && !/(^|\/)dev\//.test(x))) {

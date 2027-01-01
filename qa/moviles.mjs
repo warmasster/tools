@@ -35,12 +35,13 @@ const QR = `{
     u = String(u);
     if (/\\/info$/.test(u)) return como === 'cerrado' ? new Response('', { status: 404 }) : Response.json(info);
     if (/\\/dl\\//.test(u)) { n++; return Response.json({ started: true, done: n > 3, bytes: Math.min(info.total, n * info.total / 4), total: info.total, speed: 9e6 }); }
+    if (/\\/t(\\?|$)/.test(u)) return Response.json(o && o.method === 'POST' ? { ok: true } : { n: 1, texts: /n=0/.test(u) ? [{ id: 'a', text: 'La clave del wifi: playa2026', url: '' }] : [] });
     return real(u, o);
   };
   HTMLAnchorElement.prototype.click = function () { window.__qa && window.__qa.anota('descarga', this.href); };
 }`;
 
-const LISTA = [
+export const MOVILES = [
   {
     id: 'turbosend-web', ...NAVEGADOR, pagina: true, subdominios: true, obreros: 3,
     async abre() {
@@ -85,12 +86,12 @@ async function una(h, informe) {
   } finally { await nav?.cerrar(); await srv?.cerrar(); }
 }
 
-export async function moviles(informe, ids = []) { await Promise.all(LISTA.filter((h) => !ids.length || ids.includes(h.id)).map((h) => una(h, informe))); }
+export async function moviles(informe, ids = []) { await Promise.all(MOVILES.filter((h) => !ids.length || ids.includes(h.id)).map((h) => una(h, informe))); }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const inf = new Informe(join(RAIZ, 'qa', 'informe', process.argv[2] || 'moviles'));
   await moviles(inf, process.argv.slice(2));
   inf.escribir();
   inf.imprimir();
-  process.exit(inf.lista().some((f) => f.nivel === 'grave') ? 1 : 0);
+  process.exit(inf.salida());
 }
