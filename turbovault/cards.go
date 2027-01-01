@@ -296,11 +296,9 @@ func (a *Agent) answerCard(nonce string, approve bool, master string) error {
 		a.finishCard(req, false)
 		return nil
 	}
-	if err := a.masterTry(func() error { return a.v.VerifyMaster(master) }); err != nil {
+	if err := a.verifyMaster(master); err != nil {
 		return err
 	}
-	// Como al abrir la bóveda: acertar borra los fallos de antes.
-	updateSettings(func(s *Settings) { s.Fails, s.WaitUntil = 0, 0 })
 	if !a.finishCard(req, true) {
 		return errCode("notfound", "Ya no hay ninguna tarjeta esperando confirmación.")
 	}

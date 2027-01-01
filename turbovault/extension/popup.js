@@ -24,12 +24,12 @@
 
   let info = null;
   let toastT = 0;
-  function toast(t) {
+  function toast(t, ms = 2600) {
     const el = $('#toast');
     el.textContent = t;
     el.hidden = false;
     clearTimeout(toastT);
-    toastT = setTimeout(() => (el.hidden = true), 2600);
+    toastT = setTimeout(() => (el.hidden = true), ms);
   }
 
   async function load() {
@@ -112,8 +112,9 @@
   }
 
   function row(m, canFill) {
+    const sub = m.where ? m.where[0].toUpperCase() + m.where.slice(1) : m.username || m.host || ''; // «Encontrado en las notas»
     return `<div class="item"><div class="av" style="--c2:${colorOf(m.host || m.title)}">${esc((m.title || '?').charAt(0))}</div>
-      <div class="tx"><b title="${esc(m.title)}">${esc(m.title)}</b><span title="${esc(m.username || m.host || '')}">${esc(m.username || m.host || '')}</span></div>
+      <div class="tx"><b title="${esc(m.title)}">${esc(m.title)}</b><span title="${esc(sub)}">${esc(sub)}</span></div>
       <div class="acts">
         ${m.username ? `<button class="ib" data-c="username" data-id="${esc(m.id)}" title="Copiar usuario">${ic('user')}</button>` : ''}
         ${m.hasPassword ? `<button class="ib" data-c="password" data-id="${esc(m.id)}" title="Copiar contraseña">${ic('key')}</button>` : ''}
@@ -130,9 +131,25 @@
         toast(r && r.clearIn ? `Copiado · se borra en ${r.clearIn} s` : 'Copiado');
       } catch (e) { toast(e.message); }
     }));
-    el.querySelectorAll('[data-fill]').forEach((b) => (b.onclick = async () => {
-      try { await bg({ type: 'popup:fill', id: b.dataset.fill }); window.close(); } catch (e) { toast(e.message); }
-    }));
+    el.querySelectorAll('[data-fill]').forEach((b) => (b.onclick = () => fill(b)));
+  }
+
+  // Solo se cierra si ha rellenado: si no, dice por qué.
+  async function fill(b, sure = false) {
+    b.disabled = true;
+    try {
+      const r = await bg({ type: 'popup:fill', id: b.dataset.fill, ...(sure ? { sure } : {}) });
+      if (r && r.insecure) { askInsecure(b); return; }
+      window.close();
+    } catch (e) { toast(e.message, 5000); } finally { b.disabled = false; }
+  }
+  function askInsecure(b) {
+    document.querySelectorAll('.risk').forEach((x) => x.remove());
+    const box = document.createElement('div');
+    box.className = 'risk';
+    box.innerHTML = '<b>Esta web no usa https</b>Lo que rellenes viaja sin cifrar: cualquiera en tu misma red podría verlo.<button class="btn ghost">Rellenar igualmente</button>';
+    box.querySelector('button').onclick = () => fill(b, true);
+    b.closest('.item').after(box);
   }
 
   let cur = '';

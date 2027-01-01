@@ -1,8 +1,8 @@
 package main
 
-// Copias de seguridad automáticas: cada vez que cambia la bóveda (y cada
-// minuto, por si se acaba de conectar el disco) se deja una copia del archivo
-// cifrado en las carpetas elegidas. El archivo ya va cifrado: la copia sirve sin
+// Copias de seguridad automáticas: cada vez que cambia el contenido de la bóveda
+// (no con usarla) se deja una copia del archivo cifrado en las carpetas elegidas;
+// cada minuto se mira si se acaba de conectar un disco que la esperaba. El archivo ya va cifrado: la copia sirve sin
 // TurboVAULT abierto y no enseña nada sin la contraseña maestra.
 //
 // Las carpetas de discos externos se recuerdan por el número de serie del
@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,9 +24,42 @@ import (
 	"turbovault/internal/vault"
 )
 
-const backupPrefix = "TurboVAULT-"
+const (
+	backupPrefix    = "TurboVAULT-"
+	backupExt       = ".tvault"
+	errNotConnected = "no conectado"
+)
+
+// autoSuffix acaba el nombre de las copias automáticas de este PC. Al limpiar solo
+// se miran esas: ni las hechas a mano ni las de otro PC en el mismo USB.
+func autoSuffix() string {
+	id := getSettings().BackupID
+	if id == "" {
+		id = updateSettings(func(s *Settings) {
+			if s.BackupID == "" {
+				s.BackupID = vault.NewID()[:6]
+			}
+		}).BackupID
+	}
+	return "_auto-" + id + backupExt
+}
+
+func hasBackup(dir string) bool {
+	es, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	suf := autoSuffix()
+	for _, e := range es {
+		if strings.HasPrefix(e.Name(), backupPrefix) && strings.HasSuffix(e.Name(), suf) {
+			return true
+		}
+	}
+	return false
+}
 
 func (a *Agent) requestBackup() {
+	a.noteRev() // con la bóveda cerrada también hay que saber por qué versión va
 	select {
 	case a.backupCh <- struct{}{}:
 	default:
@@ -53,6 +87,16 @@ func fileHash(b []byte) string {
 	return hex.EncodeToString(h[:8])
 }
 
+// contentMark cambia solo si cambia lo guardado (o la contraseña maestra), no con
+// cada uso ni con el registro de actividad: así diez usos no son diez copias.
+func (a *Agent) contentMark() string {
+	rev := a.v.Rev()
+	if rev == 0 { // cerrada: la última que se vio
+		rev = getSettings().MaxRev
+	}
+	return fmt.Sprintf("%s-r%d", a.v.KeyMark(), rev)
+}
+
 // runBackups copia la bóveda a cada destino que no tenga ya la última versión.
 func (a *Agent) runBackups(force bool) {
 	s := getSettings()
@@ -63,19 +107,30 @@ func (a *Agent) runBackups(force bool) {
 	if err != nil {
 		return
 	}
-	hash := fileHash(raw)
+	mark := a.contentMark()
+	changed := false
 	for _, t := range s.Backups {
-		if !force && t.LastError == "" && t.LastHash == hash {
+		if !force && t.LastError == "" && t.LastHash == mark {
 			continue
 		}
 		dir, ok := resolveTarget(t)
 		if !ok {
-			if t.LastError != "no conectado" {
-				updateTarget(t.ID, func(b *BackupTarget) { b.LastError = "no conectado" })
+			if t.LastError != errNotConnected {
+				updateTarget(t.ID, func(b *BackupTarget) { b.LastError = errNotConnected })
+				changed = true
 			}
 			continue
 		}
+		// El disco ha vuelto y su última copia sigue siendo la buena: no hace falta otra.
+		if !force && t.LastHash == mark && hasBackup(dir) {
+			updateTarget(t.ID, func(b *BackupTarget) { b.LastError = "" })
+			changed = true
+			continue
+		}
 		_, err := a.writeBackup(dir, raw, t.Keep)
+		if err == nil || err.Error() != t.LastError {
+			changed = true
+		}
 		updateTarget(t.ID, func(b *BackupTarget) {
 			if err != nil {
 				b.LastError = err.Error()
@@ -83,13 +138,15 @@ func (a *Agent) runBackups(force bool) {
 			}
 			b.LastError = ""
 			b.LastCopy = time.Now().UnixMilli()
-			b.LastHash = hash
+			b.LastHash = mark
 		})
 		if err == nil {
 			logf("copia en %s", dir)
 		}
 	}
-	a.broadcast()
+	if changed { // sin nada nuevo que contar no se avisa: esto pasa cada minuto
+		a.broadcast()
+	}
 }
 
 func updateTarget(id string, fn func(*BackupTarget)) {
@@ -102,12 +159,17 @@ func updateTarget(id string, fn func(*BackupTarget)) {
 	})
 }
 
-// writeBackup deja una copia con la fecha y borra las más viejas (keep>0).
+// writeBackup deja una copia con la fecha. Con keep>0 es una automática: lleva el
+// nombre de este PC y después se limpian las viejas. Con 0 es una hecha a mano y no
+// se borra nunca sola.
 func (a *Agent) writeBackup(dir string, raw []byte, keep int) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	name := backupPrefix + time.Now().Format("2006-01-02_15-04-05") + ".tvault"
+	name := backupPrefix + time.Now().Format(backupTime) + backupExt
+	if keep > 0 {
+		name = strings.TrimSuffix(name, backupExt) + autoSuffix()
+	}
 	path := filepath.Join(dir, name)
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
@@ -136,23 +198,62 @@ func (a *Agent) writeBackup(dir string, raw []byte, keep int) (string, error) {
 	return path, nil
 }
 
+const backupTime = "2006-01-02_15-04-05"
+
+// Además de las últimas, se guarda una de cada semana y una de cada mes: si se borra
+// algo sin querer, sigue estando en alguna aunque hayan pasado semanas.
+const (
+	keepWeeks  = 8
+	keepMonths = 12
+)
+
 func pruneBackups(dir string, keep int) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
+	suf := autoSuffix()
 	var names []string
 	for _, e := range entries {
-		n := e.Name()
-		if !e.IsDir() && strings.HasPrefix(n, backupPrefix) && strings.HasSuffix(n, ".tvault") {
+		if n := e.Name(); !e.IsDir() && strings.HasPrefix(n, backupPrefix) && strings.HasSuffix(n, suf) {
 			names = append(names, n)
 		}
 	}
-	sort.Strings(names) // la fecha va en el nombre: orden alfabético = cronológico
-	for len(names) > keep {
-		os.Remove(filepath.Join(dir, names[0]))
-		names = names[1:]
+	for _, n := range oldBackups(names, keep) {
+		os.Remove(filepath.Join(dir, n))
 	}
+}
+
+// oldBackups dice cuáles sobran: todas menos las keep últimas, la última de cada una
+// de las semanas pasadas y la última de cada uno de los meses pasados.
+func oldBackups(names []string, keep int) []string {
+	names = append([]string(nil), names...)
+	sort.Sort(sort.Reverse(sort.StringSlice(names))) // la fecha va en el nombre: la más nueva, primero
+	weeks, months := map[string]bool{}, map[string]bool{}
+	var out []string
+	for i, n := range names {
+		s := strings.TrimPrefix(n, backupPrefix)
+		if len(s) < len(backupTime) {
+			continue
+		}
+		t, err := time.Parse(backupTime, s[:len(backupTime)])
+		if err != nil {
+			continue // no es un nombre nuestro: no se toca
+		}
+		y, w := t.ISOWeek()
+		week, month := fmt.Sprintf("%d-%d", y, w), t.Format("2006-01")
+		stay := i < keep
+		if !weeks[week] && len(weeks) < keepWeeks {
+			weeks[week], stay = true, true
+		}
+		if !months[month] && len(months) < keepMonths {
+			months[month], stay = true, true
+		}
+		if !stay {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // backupTo hace una copia puntual en una carpeta.
@@ -241,6 +342,15 @@ func (a *Agent) addBackupTarget(path string, keep int) (any, error) {
 		keep = 10
 	}
 	_, serial, label, _ := volumeOf(path)
+	for _, b := range getSettings().Backups {
+		same := strings.EqualFold(filepath.Clean(b.Path), path)
+		if now, ok := resolveTarget(b); ok && strings.EqualFold(filepath.Clean(now), path) {
+			same = true // el mismo USB con otra letra
+		}
+		if same {
+			return nil, errCode("dupe", "Esa carpeta ya está en la lista.")
+		}
+	}
 	t := BackupTarget{ID: vault.NewID()[:8], Path: path, Label: label, Serial: serial, Keep: keep}
 	if k := driveKind(path); k != "usb" && k != "disco" {
 		t.Serial = 0 // solo los discos que pueden cambiar de letra se buscan por número de serie
@@ -267,7 +377,7 @@ func (a *Agent) backupStatus() []TargetStatus {
 			ts.Connected, ts.Current = true, dir
 			if es, err := os.ReadDir(dir); err == nil {
 				for _, e := range es {
-					if strings.HasPrefix(e.Name(), backupPrefix) && strings.HasSuffix(e.Name(), ".tvault") {
+					if strings.HasPrefix(e.Name(), backupPrefix) && strings.HasSuffix(e.Name(), backupExt) {
 						ts.Copies++
 					}
 				}

@@ -150,6 +150,7 @@ type tray struct {
 	mu         sync.Mutex
 	notes      []string // título\x00texto
 	added      bool
+	want       hotkey      // el atajo que hay que poner (applyHotkey)
 	closing    atomic.Bool // solo el agente puede cerrar esta ventana
 }
 
@@ -442,6 +443,12 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	case msgNotify:
 		t.showNotes()
 		return 0
+	case msgHotkey:
+		return t.applyHotkey()
+	case wmHotkey:
+		w := realDesktop{t}.Front() // ahora mismo: en un momento la de delante será la nuestra
+		go t.a.quickOpen(w)
+		return 0
 	case wmWTSSessionChange:
 		switch wparam {
 		case wtsLock, wtsLogoff, wtsConsoleDisc, wtsRemoteDisc:
@@ -474,6 +481,7 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		d := t.baseData()
 		procShellNotifyIcon.Call(nimDelete, uintptr(unsafe.Pointer(&d)))
 		procWTSUnregister.Call(hwnd)
+		procUnregisterHotKey.Call(hwnd, quickHotID)
 		procDestroyIcon.Call(t.iconOpen)
 		procDestroyIcon.Call(t.iconLocked)
 		procPostQuitMessage.Call(0)

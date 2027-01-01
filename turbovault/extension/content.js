@@ -257,45 +257,46 @@
   const LOGO_OFF = logo(true);
   const CSS = `
     :host { all: initial; }
+    .menu, .bar { --panel: #171a20; --panel2: #1e222a; --alto: #262b34; --bg: #101216; --brd: #2c313b; --brd2: #414856; --txt: #eef0f3; --muted: #b3b8c2; --acento: #eef0f3; --sobre: #101216; --vivo: #fff; --ok: #62d49c; --warn: #f0b849; --bad: #ff8f85; --curva: 1; --sombra: 0 0 0 transparent; box-shadow: var(--sombra); }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
     .ic { position: fixed; top: 0; left: 0; width: 22px; height: 22px; padding: 0; margin: 0; border: 0; border-radius: 4px; background: transparent; cursor: pointer; display: none; z-index: 2147483646; }
     .ic:hover { box-shadow: 0 0 0 3px rgba(120,125,135,.35); }
     .ic.off:hover { box-shadow: 0 0 0 3px rgba(140,140,150,.3); }
     .ic svg { width: 100%; height: 100%; display: block; }
-    .menu { position: fixed; top: 0; left: 0; z-index: 2147483647; width: 320px; max-height: 360px; overflow: auto; display: none; padding: 6px; border-radius: 5px; background: #171a20; color: #eef0f3; border: 1px solid #414856; font-size: 13px; line-height: 1.4; }
-    .hd { display: flex; align-items: center; gap: 8px; padding: 6px 8px 8px; font-size: 11.5px; color: #b3b8c2; }
+    .menu { position: fixed; top: 0; left: 0; z-index: 2147483647; width: 320px; max-height: 360px; overflow: auto; display: none; padding: 6px; border-radius: calc(5px * var(--curva)); background: var(--panel); color: var(--txt); border: 1px solid var(--brd2); font-size: 13px; line-height: 1.4; }
+    .hd { display: flex; align-items: center; gap: 8px; padding: 6px 8px 8px; font-size: 11.5px; color: var(--muted); }
     .hd svg { width: 16px; height: 16px; flex: none; }
-    .hd b { color: #eef0f3; font-weight: 700; }
-    .it { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px; border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; text-align: left; font-size: 13px; }
-    .it:hover, .it:focus-visible { background: #262b34; outline: none; }
-    .av { width: 30px; height: 30px; border-radius: 4px; flex: none; display: grid; place-items: center; font-weight: 700; font-size: 13px; color: #eef0f3; background: var(--c, #343b47); text-transform: uppercase; }
+    .hd b { color: var(--txt); font-weight: 700; }
+    .it { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px; border: 0; border-radius: calc(4px * var(--curva)); background: transparent; color: inherit; cursor: pointer; text-align: left; font-size: 13px; }
+    .it:hover, .it:focus-visible { background: var(--alto); outline: none; }
+    .av { width: 30px; height: 30px; border-radius: calc(4px * var(--curva)); flex: none; display: grid; place-items: center; font-weight: 700; font-size: 13px; color: #eef0f3; background: var(--c, #343b47); text-transform: uppercase; }
     .tx { min-width: 0; flex: 1; }
     .tx b { display: block; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .tx span { display: block; font-size: 12px; color: #b3b8c2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .msg { padding: 8px 10px 10px; color: #b3b8c2; font-size: 12.5px; }
-    .msg b { color: #eef0f3; display: block; font-size: 13.5px; margin-bottom: 2px; }
-    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; border-radius: 5px; padding: 8px 14px; font-weight: 600; font-size: 13px; cursor: pointer; color: #101216; background: #eef0f3; }
-    .btn.ghost { background: #1e222a; color: #eef0f3; border: 1px solid #2c313b; }
+    .tx span { display: block; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .msg { padding: 8px 10px 10px; color: var(--muted); font-size: 12.5px; }
+    .msg b { color: var(--txt); display: block; font-size: 13.5px; margin-bottom: 2px; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; border-radius: calc(5px * var(--curva)); padding: 8px 14px; font-weight: 600; font-size: 13px; cursor: pointer; color: var(--sobre); background: var(--acento); }
+    .btn.ghost { background: var(--panel2); color: var(--txt); border: 1px solid var(--brd); }
     .row { display: flex; gap: 6px; padding: 2px 8px 8px; flex-wrap: wrap; }
-    hr { border: 0; border-top: 1px solid #2c313b; margin: 4px 4px; }
-    .ft { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 8px; border: 0; border-radius: 4px; background: transparent; color: #b3b8c2; cursor: pointer; font-size: 12.5px; }
-    .ft:hover { background: #1e222a; color: #eef0f3; }
-    .gen .av { background: #eef0f3; color: #101216; }
-    .code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 26px; font-weight: 700; letter-spacing: 4px; color: #eef0f3; padding: 4px 10px 6px; }
-    .bar { position: fixed; top: 16px; right: 16px; z-index: 2147483647; width: 340px; display: none; padding: 14px; border-radius: 5px; background: #171a20; color: #eef0f3; border: 1px solid #414856; font-size: 13px; }
+    hr { border: 0; border-top: 1px solid var(--brd); margin: 4px 4px; }
+    .ft { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 8px; border: 0; border-radius: calc(4px * var(--curva)); background: transparent; color: var(--muted); cursor: pointer; font-size: 12.5px; }
+    .ft:hover { background: var(--panel2); color: var(--txt); }
+    .gen .av { background: var(--acento); color: var(--sobre); }
+    .code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 26px; font-weight: 700; letter-spacing: 4px; color: var(--txt); padding: 4px 10px 6px; }
+    .bar { position: fixed; top: 16px; right: 16px; z-index: 2147483647; width: 340px; display: none; padding: 14px; border-radius: calc(5px * var(--curva)); background: var(--panel); color: var(--txt); border: 1px solid var(--brd2); font-size: 13px; }
     .bar .top { display: flex; align-items: flex-start; gap: 10px; }
     .bar .top svg { width: 30px; height: 30px; flex: none; }
     .bar .tt { flex: 1; min-width: 0; }
     .bar .tt b { display: block; font-size: 14px; font-weight: 700; }
-    .bar .tt span { display: block; color: #b3b8c2; font-size: 12.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .bar .x { border: 0; background: transparent; color: #b3b8c2; cursor: pointer; font-size: 18px; line-height: 1; padding: 2px 4px; border-radius: 4px; }
-    .bar .x:hover { color: #fff; background: #262b34; }
+    .bar .tt span { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar .x { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 18px; line-height: 1; padding: 2px 4px; border-radius: calc(4px * var(--curva)); }
+    .bar .x:hover { color: var(--vivo); background: var(--alto); }
     .bar .acts { display: flex; gap: 6px; margin-top: 12px; justify-content: flex-end; }
-    .ok { color: #62d49c; }
-    .hd .x { margin-left: auto; border: 0; background: transparent; color: #b3b8c2; cursor: pointer; font-size: 17px; line-height: 1; padding: 2px 5px; border-radius: 4px; }
-    .hd .x:hover { color: #fff; background: #262b34; }
+    .ok { color: var(--ok); }
+    .hd .x { margin-left: auto; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 17px; line-height: 1; padding: 2px 5px; border-radius: calc(4px * var(--curva)); }
+    .hd .x:hover { color: var(--vivo); background: var(--alto); }
     .av svg.cc { width: 18px; height: 18px; }
-    .tx span.old { color: #ff8f85; }
+    .tx span.old { color: var(--bad); }
   `;
   const COLORS = ['#2a303a', '#343b47', '#3f4754', '#4a5362', '#565f70'];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -306,13 +307,18 @@
   const brandName = (b) => (BRANDS[b] ? BRANDS[b][0] : 'Tarjeta');
 
   let root = null, hostEl = null, menuEl, barEl;
+  // Los colores elegidos en TurboSETUP (los guarda background.js). Van en las piezas y no en :host para que la web no los pueda cambiar.
+  function ponAspecto() {
+    chrome.storage.local.get('aspecto').then(({ aspecto }) => { root.getElementById('asp').textContent = (aspecto || '').replace(':root', '.menu, .bar'); }, () => {});
+  }
   function ui() {
     if (root) return;
     hostEl = document.createElement('turbovault-ui');
     hostEl.style.cssText = 'all: initial !important; display: block !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; overflow: visible !important; z-index: 2147483647 !important;';
     document.documentElement.appendChild(hostEl);
     root = hostEl.attachShadow({ mode: 'closed' });
-    root.innerHTML = `<style>${CSS}</style><div class="menu" role="menu"></div><div class="bar" role="dialog"></div>`;
+    root.innerHTML = `<style>${CSS}</style><style id="asp"></style><div class="menu" role="menu"></div><div class="bar" role="dialog"></div>`;
+    ponAspecto();
     menuEl = root.querySelector('.menu');
     barEl = root.querySelector('.bar');
     menuEl.addEventListener('mousedown', (e) => e.preventDefault()); // que el campo no pierda el foco
@@ -620,11 +626,11 @@
     const list = (res.matches || []).filter((m) => currentKind !== 'otp' || m.hasTotp);
     const host = res.host || pageHost();
     const cards = isCard(currentKind);
-    let h = `<div class="hd">${LOGO}<span><b>TurboVAULT</b>${cards ? ' · Tarjetas' : ''} · ${esc(host)}${insecure ? ' · <b style="color:#f0b849">sin https</b>' : ''}</span>${panel ? '<button class="x" data-a="close" title="Cerrar">×</button>' : ''}</div>`;
+    let h = `<div class="hd">${LOGO}<span><b>TurboVAULT</b>${cards ? ' · Tarjetas' : ''} · ${esc(host)}${insecure ? ' · <b style="color:var(--warn)">sin https</b>' : ''}</span>${panel ? '<button class="x" data-a="close" title="Cerrar">×</button>' : ''}</div>`;
     if (!st.agent) {
       h += `<div class="msg"><b>TurboVAULT no responde</b>${esc(st.error || 'Comprueba que está instalado.')}</div>`;
     } else if (!st.exists) {
-      h += '<div class="msg"><b>Aún no tienes bóveda</b>Ábre TurboVAULT para crearla.</div><div class="row"><button class="btn" data-a="open">Abrir TurboVAULT</button></div>';
+      h += '<div class="msg"><b>Aún no tienes bóveda</b>Abre TurboVAULT para crearla.</div><div class="row"><button class="btn" data-a="open">Abrir TurboVAULT</button></div>';
     } else if (!st.unlocked) {
       h += '<div class="msg"><b>La bóveda está cerrada</b>Se abrirá TurboVAULT para que escribas tu contraseña maestra (nunca en esta página).</div><div class="row"><button class="btn" data-a="unlock">Abrir la bóveda</button></div>';
     } else if (!st.paired) {
@@ -942,7 +948,16 @@
   }
 
   // ---------- mensajes del fondo ----------
-  const onBgMessage = (msg) => {
+  // Dónde rellenar cuando se pide desde la ventanita. Solo si esta parte y todas las que la
+  // contienen son de la misma web.
+  function fillTarget(msg) {
+    if (msg.origin !== location.origin || [...(location.ancestorOrigins || [])].some((o) => o !== location.origin)) return null;
+    const a = document.activeElement;
+    if (a && ['password', 'username', 'newpassword', 'otp'].includes(kindOf(a))) return a;
+    return pwFields(document)[0] || [...document.querySelectorAll('input')].find((x) => visible(x) && kindOf(x) === 'username') || null;
+  }
+
+  const onBgMessage = (msg, sender, reply) => {
     if (dead) return;
     if (msg.type === 'state') {
       if (!msg.state) return;
@@ -963,14 +978,15 @@
       } else if (menuOpen() && (current || panel)) {
         renderMenu({ state: pageState, matches: matches || [], cards: cardsCache || [], host: pageHost() });
       }
+    } else if (msg.type === 'canFill') {
+      reply(!!fillTarget(msg));
     } else if (msg.type === 'fillNow') {
-      if (!isTop || msg.origin !== location.origin) return;
-      let target = document.activeElement && kindOf(document.activeElement) ? document.activeElement : null;
-      if (!target) target = pwFields(document)[0] || [...document.querySelectorAll('input')].find((x) => visible(x) && kindOf(x) === 'username') || null;
+      const target = fillTarget(msg);
       if (target) {
         filling = true;
         try { applyFill(msg.data, target, kindOf(target)); } finally { filling = false; }
       }
+      reply(!!target);
     } else if (msg.type === 'openMenu') {
       if (!document.hasFocus()) return;
       let el = document.activeElement && kindOf(document.activeElement) ? document.activeElement : null;

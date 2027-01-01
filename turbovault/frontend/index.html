@@ -5,8 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>TurboVAULT</title>
+<link rel="preload" href="hanken.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="tinta.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="aspecto.css">
 </head>
 <body>
 <div class="app" id="app">
@@ -51,6 +53,7 @@
           <span class="fstat" id="count"></span>
           <button class="btn primary sm" id="add" title="Nueva entrada (Ctrl+N)"><svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg><span>Nueva</span></button>
         </div>
+        <div class="sel-bar" id="sel-bar" hidden></div>
         <div id="banners"></div>
         <div class="scroller" id="list-scroll"><div class="list" id="list"></div></div>
       </section>
@@ -61,13 +64,21 @@
     <main class="view" id="v-health"><div class="page"><div class="page-in" id="health"></div></div></main>
     <main class="view" id="v-activity"><div class="page"><div class="page-in" id="activity"></div></div></main>
     <main class="view" id="v-backup"><div class="page"><div class="page-in" id="backup"></div></div></main>
+    <main class="view" id="v-io"><div class="page"><div class="page-in" id="io"></div></div></main>
     <main class="view" id="v-settings"><div class="page"><div class="page-in" id="settings"></div></div></main>
   </div>
 
+  <!-- buscador rápido (ventanita propia) -->
+  <div class="rapido" id="rapido" hidden>
+    <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="rp-q" placeholder="¿Qué contraseña buscas?" spellcheck="false" autocomplete="off"></div>
+    <div class="rp-l" id="rp-l"></div>
+    <div class="rp-pie" id="rp-pie"></div>
+  </div>
   <div class="lock" id="lock" hidden></div>
   <div class="agent-down" id="agent-down" hidden></div>
   <div class="toasts" id="toasts"></div>
 </div>
+<div class="hoja" id="hoja"></div>
 <script src="comun.js"></script>
 <script src="mock.js"></script>
 <script src="app.js"></script>

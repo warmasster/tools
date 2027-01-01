@@ -98,6 +98,39 @@ func Host(raw string) string {
 	return s.Host
 }
 
+// Valid dice si lo escrito es una web que algún día puede casar con una página: un
+// dominio (o *.dominio), una IP o el nombre de un aparato de casa escrito con http://.
+func Valid(raw string) bool {
+	s, wild, ok := parse(raw)
+	if !ok {
+		return false
+	}
+	ip := net.ParseIP(strings.Trim(s.Host, "[]")) != nil
+	if wild {
+		ps, _ := publicsuffix.PublicSuffix(s.Host)
+		return !ip && strings.Contains(s.Host, ".") && ps != s.Host
+	}
+	return ip || isLocal(s.Host) || strings.Contains(strings.Trim(s.Host, "."), ".") || strings.Contains(raw, "://")
+}
+
+// Home dice si es una dirección de casa (el router, una cámara, otro PC de la red): por
+// ahí no pasa nadie de fuera, y esos aparatos casi nunca tienen https.
+func Home(raw string) bool {
+	h := strings.Trim(Host(raw), "[]")
+	if h == "" {
+		return false
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()
+	}
+	for _, s := range []string{".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost"} {
+		if strings.HasSuffix(h, s) {
+			return true
+		}
+	}
+	return !strings.Contains(h, ".") // «http://router», «localhost»
+}
+
 func isLocal(h string) bool {
 	return h == "localhost" || strings.HasSuffix(h, ".localhost") || h == "127.0.0.1" || h == "::1" || h == "[::1]"
 }

@@ -127,12 +127,15 @@ func lastSecretSeq() uint32 { return lastSecret.Load() }
 
 // clearClipboardIf vacía el portapapeles si nadie ha copiado nada después.
 func clearClipboardIf(seq uint32) {
-	if seq == 0 || clipboardSeq() != seq {
+	// Si otro programa lo tiene cogido se insiste un par de segundos: no se puede quedar ahí.
+	for i := 0; i < 4 && seq != 0 && clipboardSeq() == seq; i++ {
+		if openClipboard() != nil {
+			continue
+		}
+		if clipboardSeq() == seq {
+			procEmptyClipboard.Call()
+		}
+		procCloseClipboard.Call()
 		return
 	}
-	if openClipboard() != nil {
-		return
-	}
-	procEmptyClipboard.Call()
-	procCloseClipboard.Call()
 }

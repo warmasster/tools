@@ -71,6 +71,7 @@ function connect(user = false) {
       nextTry = 0;
       setState(Object.assign({ agent: true, error: '' }, st));
       checkVersion(st && st.extVersion);
+      aspecto().catch(() => {});
     } catch (e) {
       // El puente contesta pero sin TurboVAULT detrás: se cierra y se espera.
       if (port === p) { try { p.disconnect(); } catch { /* ya cerrado */ } dropPort(e.message); }
@@ -87,6 +88,15 @@ function dropPort(error) {
   waiting.clear();
   failed();
   setState({ agent: false, unlocked: false, paired: false, error });
+}
+
+// Los colores elegidos en TurboSETUP, para la ventanita y los menús que salen dentro de las webs.
+async function aspecto() {
+  if (!port) await connect(true);
+  const css = await send('aspecto', {}, 3000);
+  if (typeof css !== 'string') return null;
+  if (((await chrome.storage.local.get('aspecto')).aspecto || '') !== css) await chrome.storage.local.set({ aspecto: css });
+  return css;
 }
 
 // TurboVAULT trae una versión nueva de la extensión (se actualizó): Chrome no
@@ -247,6 +257,7 @@ async function handle(msg, sender) {
   // Solo las páginas de la propia extensión tienen esta dirección (las webs no pueden cargarlas).
   const fromPopup = sender.id === chrome.runtime.id && !!sender.url && sender.url.startsWith(`chrome-extension://${chrome.runtime.id}/`);
   switch (msg.type) {
+    case 'aspecto': return aspecto();
     case 'state':
       if (!port) await connect(!!msg.user);
       else if (helloDone) await helloDone;
@@ -363,9 +374,14 @@ async function handle(msg, sender) {
       if (!fromPopup) throw new Error('No permitido');
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab || !originOf(tab.url)) throw new Error('Esta página no admite rellenar.');
+      const origin = originOf(tab.url);
+      if (!msg.sure && insecure(tab.url)) return { insecure: true };
+      // Primero se busca dónde ponerla; solo entonces se pide la contraseña.
+      const frameId = await fillFrame(tab.id, origin);
+      if (frameId < 0) throw new Error('No he encontrado dónde rellenar en esta página. Abre el inicio de sesión y vuelve a probar.');
       const data = await call('fill', { id: msg.id, url: tab.url });
-      await chrome.tabs.sendMessage(tab.id, { type: 'fillNow', data, origin: originOf(tab.url) }, { frameId: 0 });
-      return true;
+      if (!(await chrome.tabs.sendMessage(tab.id, { type: 'fillNow', data, origin }, { frameId }))) throw new Error('El formulario ha desaparecido: vuelve a probar.');
+      return { filled: true };
     }
     case 'popup:generate':
       if (!fromPopup) throw new Error('No permitido');
@@ -377,6 +393,24 @@ async function handle(msg, sender) {
       return call('copyText', { password: msg.text });
   }
   throw new Error('Mensaje desconocido');
+}
+
+// ---------- rellenar desde la ventanita ----------
+
+// Web sin https (salvo las de este PC): lo que se rellena viaja sin cifrar.
+function insecure(url) {
+  try { const u = new URL(url); return u.protocol === 'http:' && !/^(localhost|127\.0\.0\.1|\[::1\])$|\.localhost$/.test(u.hostname); } catch { return false; }
+}
+
+// En qué parte de la página hay un formulario: la principal o un marco de la misma web
+// (nunca uno de otra). -1 si no hay ninguno.
+async function fillFrame(tabId, origin) {
+  let frames = [];
+  try { frames = (await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => location.origin })).filter((r) => r.result === origin).map((r) => r.frameId); } catch { /* solo la principal */ }
+  for (const frameId of [0, ...frames.filter((f) => f)]) {
+    try { if (await chrome.tabs.sendMessage(tabId, { type: 'canFill', origin }, { frameId })) return frameId; } catch { /* ahí no está la extensión */ }
+  }
+  return -1;
 }
 
 // ---------- guardar contraseñas nuevas ----------

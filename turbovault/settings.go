@@ -49,7 +49,7 @@ type BackupTarget struct {
 	Serial    uint32 `json:"serial"` // número de serie del volumen, para encontrarlo aunque cambie de letra
 	Keep      int    `json:"keep"`   // cuántas copias guardar
 	LastCopy  int64  `json:"lastCopy"`
-	LastHash  string `json:"lastHash"`
+	LastHash  string `json:"lastHash"` // qué contenido tenía la bóveda en la última copia (contentMark)
 	LastError string `json:"lastError,omitempty"`
 }
 
@@ -61,8 +61,9 @@ type Settings struct {
 	NotifyFill   bool           `json:"notifyFill"`   // aviso en la bandeja al rellenar
 	Autostart    bool           `json:"autostart"`    // arrancar con Windows
 	HideCapture  bool           `json:"hideCapture"`  // ventana fuera de capturas
-	Gen          gen.Options    `json:"gen"`          // últimas opciones del generador
+	Gen          gen.Options    `json:"gen"`          // cómo se generan las contraseñas nuevas (nunca un PIN)
 	Backups      []BackupTarget `json:"backups"`      // copias automáticas
+	BackupID     string         `json:"backupId"`     // va en el nombre de las copias automáticas de este PC
 	Fails        int            `json:"fails"`        // intentos fallidos seguidos
 	WaitUntil    int64          `json:"waitUntil"`    // no aceptar otro intento hasta (ms)
 	BreachCheck  bool           `json:"breachCheck"`  // se ha aceptado consultar filtraciones
@@ -75,16 +76,32 @@ type Settings struct {
 	Cards        bool           `json:"cards"`        // rellenar tarjetas en el navegador
 	CardAsk      bool           `json:"cardAsk"`      // pedir la contraseña maestra para rellenar una tarjeta
 	CardMask     bool           `json:"cardMask"`     // tapar en la página los datos de la tarjeta rellenados
+	SessionFixed bool           `json:"sessionFixed"` // cerrar siempre a su hora, sin ofrecer seguir abierta
+	SortBy       string         `json:"sortBy"`       // orden de la lista
+	BackupQuiet  int64          `json:"backupQuiet"`  // no avisar de que faltan copias hasta (ms)
+	QuickKey     string         `json:"quickKey"`     // atajo del buscador rápido ("ctrl+shift+space"); vacío, apagado
 }
 
 func defaultSettings() Settings {
 	return Settings{SessionMin: 10, ClipSeconds: 20, Autostart: true, HideCapture: true, RevealSec: 30, Gen: gen.Default(),
-		Cards: true, CardAsk: true, CardMask: true}
+		Cards: true, CardAsk: true, CardMask: true, SortBy: "name", QuickKey: defaultQuickKey}
 }
 
 // Minutos que puede durar la sesión (hasta 8 h). Se cierra antes igualmente al
 // bloquear Windows, suspender el PC o cerrar sesión.
 var allowedSessions = []int{1, 2, 5, 10, 15, 30, 60, 120, 240, 480}
+
+// usableGen dice si unas opciones del generador valen para las contraseñas de las
+// webs: un PIN no, ni las que no dejan ningún tipo de letra.
+func usableGen(o gen.Options) bool {
+	switch o.Mode {
+	case "words":
+		return true
+	case "random":
+		return o.Lower || o.Upper || o.Digits || o.Symbols
+	}
+	return false
+}
 
 func (s *Settings) sanitize() {
 	ok := false
@@ -104,7 +121,17 @@ func (s *Settings) sanitize() {
 	default:
 		s.RevealSec = 30
 	}
-	if s.Gen.Mode == "" {
+	switch s.SortBy {
+	case "name", "used", "updated", "weak":
+	default:
+		s.SortBy = "name"
+	}
+	if s.QuickKey != "" {
+		if _, err := parseHotkey(s.QuickKey); err != nil {
+			s.QuickKey = defaultQuickKey
+		}
+	}
+	if !usableGen(s.Gen) {
 		s.Gen = gen.Default()
 	}
 	if s.Fails < 0 {

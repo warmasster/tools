@@ -9,7 +9,7 @@ import (
 // Las celdas que Excel tomaría por fórmulas salen con un apóstrofo; al volver a
 // importar el CSV se quita. La contraseña no se toca.
 func TestFormulaGuard(t *testing.T) {
-	recs := []Record{{Title: `=HYPERLINK("http://x","clic")`, URL: "https://web.es", Username: "+34 600 111 222", Password: "=secreta", Notes: "@SUM(1)"}, {Title: "-2+3", Username: "-5"}}
+	recs := []Record{{Title: `=HYPERLINK("http://x","clic")`, URLs: []string{"https://web.es"}, Username: "+34 600 111 222", Password: "=secreta", Notes: "@SUM(1)"}, {Title: "-2+3", Username: "-5"}}
 	var b bytes.Buffer
 	if err := Write(&b, recs); err != nil {
 		t.Fatal(err)

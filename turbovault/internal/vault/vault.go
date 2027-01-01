@@ -24,6 +24,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -39,7 +40,6 @@ import (
 
 	"golang.org/x/crypto/argon2"
 
-	"turbovault/internal/card"
 	"turbovault/internal/secmem"
 )
 
@@ -81,6 +81,13 @@ var newParams = DefaultParams
 
 // SetParamsForTests pone costes bajos (solo para pruebas).
 func SetParamsForTests() { newParams = Params{Time: 1, Memory: 8 * 1024, Threads: 1} }
+
+// SetNowForTests cambia el reloj (solo para pruebas).
+func (v *Vault) SetNowForTests(now func() time.Time) {
+	v.mu.Lock()
+	v.now = now
+	v.mu.Unlock()
+}
 
 type kdfInfo struct {
 	Alg  string `json:"alg"`
@@ -133,6 +140,8 @@ type Item struct {
 	Brand string `json:"brand,omitempty"` // visa, mastercard…
 	Last4 string `json:"last4,omitempty"` // cuatro últimas cifras
 	Exp   string `json:"exp,omitempty"`   // caducidad, "2028-08"
+	// Avisos de Salud que se ha pedido no volver a ver en esta entrada (ver Ignore…).
+	Ignore []string `json:"ignore,omitempty"`
 }
 
 // Field es un campo extra (por ejemplo un PIN o una pregunta de seguridad).
@@ -166,6 +175,9 @@ type Secret struct {
 	Fields   []Field       `json:"fields,omitempty"`
 	History  []OldPassword `json:"history,omitempty"`
 	Card     *Card         `json:"card,omitempty"`
+	// Códigos de recuperación de la cuenta. En el archivo van dentro de Fields: ver
+	// recovery.go.
+	Recovery []RecoveryCode `json:"recovery,omitempty"`
 }
 
 func (s *Secret) wipe() {
@@ -214,6 +226,7 @@ type Vault struct {
 	data *payload
 	err  error
 	now  func() time.Time
+	ro   bool // es la bóveda de otro archivo, abierta solo para mirarla (OpenCopy)
 }
 
 // Open prepara la bóveda del archivo dado. No pide la contraseña: solo mira si
@@ -305,6 +318,18 @@ func (v *Vault) Rev() int64 {
 		return 0
 	}
 	return v.data.Rev
+}
+
+// KeyMark identifica la bóveda y su contraseña maestra (cambia al cambiarla o al
+// restaurar otra). No dice nada de la contraseña: sale de la sal, que va en claro.
+func (v *Vault) KeyMark() string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.file == nil {
+		return ""
+	}
+	h := sha256.Sum256(v.file.KDF.Salt)
+	return hex.EncodeToString(h[:4])
 }
 
 func kdfAAD(k kdfInfo) []byte {
@@ -517,6 +542,9 @@ func (v *Vault) Lock() {
 // temporal que se fuerza a disco, después se cambia por el bueno. La versión
 // anterior queda en .bak por si acaso.
 func (v *Vault) write(dek *secmem.Key, f *fileData, data *payload) error {
+	if v.ro {
+		return errors.New("esta copia está abierta solo para mirarla")
+	}
 	plain, err := json.Marshal(data)
 	if err != nil {
 		return err
@@ -629,6 +657,7 @@ func (v *Vault) purgeTrash() bool {
 func cloneItem(it Item) Item {
 	it.URLs = append([]string(nil), it.URLs...)
 	it.Tags = append([]string(nil), it.Tags...)
+	it.Ignore = append([]string(nil), it.Ignore...)
 	return it
 }
 
@@ -674,17 +703,23 @@ func (v *Vault) decryptSecret(r *record) (Secret, error) {
 	if err := json.Unmarshal(plain, &s); err != nil {
 		return s, ErrCorrupted
 	}
+	s.unpack()
 	return s, nil
 }
 
 func (v *Vault) encryptSecret(id string, s *Secret) (box, error) {
-	plain, err := json.Marshal(s)
+	return sealSecret(v.key, id, s)
+}
+
+func sealSecret(key *secmem.Key, id string, s *Secret) (box, error) {
+	packed := s.packed()
+	plain, err := json.Marshal(&packed)
 	if err != nil {
 		return box{}, err
 	}
 	defer secmem.Wipe(plain)
 	var b box
-	err = v.key.Use(func(k []byte) error {
+	err = key.Use(func(k []byte) error {
 		var e error
 		b, e = seal(k, plain, itemAAD(id))
 		return e
@@ -755,6 +790,7 @@ func (v *Vault) PutMany(entries []Entry) ([]Item, error) {
 			// Lo que no decide quien llama se conserva.
 			it.Created, it.Used, it.Uses, it.Deleted = old.Created, old.Used, old.Uses, old.Deleted
 			it.PwChanged = old.PwChanged
+			it.Ignore = append([]string(nil), old.Ignore...)
 		}
 		it.Updated = now
 		var secBox box
@@ -768,17 +804,6 @@ func (v *Vault) PutMany(entries []Entry) ([]Item, error) {
 			it.Brand, it.Last4, it.Exp = old.Brand, old.Last4, old.Exp
 		} else {
 			s := *e.Secret
-			it.Brand, it.Last4, it.Exp = "", "", ""
-			if it.Type != TypeCard {
-				s.Card = nil
-			} else if s.Card != nil {
-				c := *s.Card
-				s.Card = &c
-				it.Brand, it.Last4 = card.Brand(c.Number), card.Last4(c.Number)
-				if c.ExpYear != "" && c.ExpMonth != "" {
-					it.Exp = c.ExpYear + "-" + c.ExpMonth
-				}
-			}
 			if old != nil {
 				prev, err := v.decryptSecret(old)
 				if err != nil {
@@ -793,15 +818,9 @@ func (v *Vault) PutMany(entries []Entry) ([]Item, error) {
 			} else if s.Password != "" && it.PwChanged == 0 {
 				it.PwChanged = now
 			}
-			if len(s.History) > maxPwHist {
-				s.History = s.History[:maxPwHist]
-			}
-			it.HasPassword = s.Password != ""
-			it.HasTOTP = s.TOTP != ""
-			it.HasNotes = s.Notes != ""
-			it.Fields = len(s.Fields)
-			if !it.HasPassword {
-				it.Score = -1
+			summarize(&it, &s)
+			if old != nil {
+				it.forgetIgnored(&old.Item)
 			}
 			b, err := v.encryptSecret(it.ID, &s)
 			s.wipe()
@@ -836,7 +855,11 @@ func (v *Vault) mutate(id string, content bool, fn func(r *record)) error {
 // Delete manda una entrada a la papelera.
 func (v *Vault) Delete(id string) error {
 	now := v.now().Unix()
-	return v.mutate(id, true, func(r *record) { r.Deleted = now })
+	return v.mutate(id, true, func(r *record) {
+		if r.Deleted == 0 { // si ya estaba en la papelera, sus 30 días no vuelven a empezar
+			r.Deleted = now
+		}
+	})
 }
 
 // Restore saca una entrada de la papelera.
@@ -1116,15 +1139,8 @@ func (v *Vault) ChangeMaster(old, newMaster string) error {
 			newKey.Destroy()
 			return err
 		}
-		plain, _ := json.Marshal(&s)
+		b, err := sealSecret(newKey, id, &s)
 		s.wipe()
-		var b box
-		err = newKey.Use(func(key []byte) error {
-			var e error
-			b, e = seal(key, plain, itemAAD(id))
-			return e
-		})
-		secmem.Wipe(plain)
 		if err != nil {
 			newKey.Destroy()
 			return err
@@ -1220,14 +1236,17 @@ func (v *Vault) ReplaceWith(path, master string) (string, error) {
 	defer v.mu.Unlock()
 	saved := ""
 	if _, err := os.Stat(v.path); err == nil {
-		saved = strings.TrimSuffix(v.path, filepath.Ext(v.path)) + ".anterior-" + v.now().Format("20060102-150405") + filepath.Ext(v.path)
-		if err := os.Rename(v.path, saved); err != nil {
+		if saved, err = v.keepOld(); err != nil {
 			return "", err
 		}
 	}
 	if err := writeAtomic(v.path, raw, nil); err != nil {
 		if saved != "" {
-			os.Rename(saved, v.path)
+			if _, e := os.Stat(v.path); e != nil {
+				os.Rename(saved, v.path)
+			} else {
+				os.Remove(saved)
+			}
 		}
 		return "", err
 	}
@@ -1237,6 +1256,17 @@ func (v *Vault) ReplaceWith(path, master string) (string, error) {
 	v.key, v.data = nil, nil
 	v.reload()
 	return saved, v.err
+}
+
+// keepOld guarda al lado la bóveda que va a dejar de serlo. Se copia en vez de moverla: si se
+// va la luz a mitad, la de siempre sigue en su sitio. Una que no se deja leer sí se mueve.
+func (v *Vault) keepOld() (string, error) {
+	path := v.beside("anterior")
+	raw, err := os.ReadFile(v.path)
+	if err != nil {
+		return path, os.Rename(v.path, path)
+	}
+	return path, writeChecked(path, raw)
 }
 
 // Destroy borra la bóveda entera (pide la contraseña maestra).

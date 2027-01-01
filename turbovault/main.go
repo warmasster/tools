@@ -6,6 +6,7 @@
 //	TurboVAULT.exe --unlock        ventana pequeña para abrir la bóveda
 //	TurboVAULT.exe --pair          ventana para vincular un navegador
 //	TurboVAULT.exe --window --card ventana para confirmar una tarjeta (solo la abre el agente)
+//	TurboVAULT.exe --window --quick buscador rápido (solo lo abre el agente, con el atajo)
 //	TurboVAULT.exe setup|uninstall lo que usa TurboSETUP
 //	TurboVAULT.exe chrome-extension://…  puente de la extensión (lo lanza Chrome)
 package main

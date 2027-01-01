@@ -71,6 +71,7 @@ func runHost(origin string) int {
 		logf("puente con la entrada o la salida de otro proceso (%d, %d; navegador %d)", in, out, bpid)
 		return 1
 	}
+	go sueltaMemoria()
 	in := bufio.NewReader(os.Stdin)
 	conn, other, err := connectAgent(8 * time.Second)
 	if err != nil {

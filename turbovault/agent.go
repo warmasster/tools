@@ -15,8 +15,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +41,7 @@ type peer struct {
 	PID      uint32
 	UserData string // carpeta de perfiles del navegador si no es la normal
 	LoadExt  bool   // el navegador carga extensiones por línea de órdenes
+	Quick    bool   // la ventanita del buscador rápido
 }
 
 type connState struct {
@@ -92,6 +95,8 @@ type State struct {
 	WaitUntil  int64     `json:"waitUntil,omitempty"`
 	Fails      int       `json:"fails,omitempty"`
 	Count      int       `json:"count"`
+	Rev        int64     `json:"rev,omitempty"`      // versión del contenido: si cambia, la ventana vuelve a leer lo que enseña
+	Breached   int       `json:"breached,omitempty"` // cuántas se sabe que están filtradas
 	Version    string    `json:"version"`
 	Paired     bool      `json:"paired"`
 	ExtBad     string    `json:"extBad,omitempty"`     // la extensión cargada no es la original
@@ -144,6 +149,11 @@ type Agent struct {
 	breachAt  int64
 	masterAt  time.Time    // última vez que se escribió bien la contraseña maestra
 	cardReq   *cardRequest // tarjeta esperando a que se confirme con la contraseña maestra
+
+	desk      desktop     // atajo de teclado y escribir en otras ventanas (quick.go)
+	quickBusy bool        // el atajo lo tiene otro programa
+	quickWin  frontWindow // la ventana que estaba delante al pulsarlo
+	quickN    int
 
 	winMu   sync.Mutex
 	windows map[uint32]bool // ventanas lanzadas por el agente y aún vivas
@@ -202,10 +212,12 @@ func runAgent() int {
 	a.srv = srv
 	logf("agente %s en marcha", version)
 	a.tray = startTray(a)
+	a.startQuick(realDesktop{a.tray})
 	ctx, fin := context.WithCancel(context.Background())
 	defer fin()
 	go vigilaAvisos(ctx, func(t string) { a.tray.notify("TurboVAULT: tus ajustes", t) })
 	go a.backupLoop()
+	go sueltaMemoria()
 	a.requestBackup()
 	<-a.quit
 	a.lockNow("salir")
@@ -285,14 +297,14 @@ func (a *Agent) checkClient(pid uint32) (any, error) {
 	// La ventana: solo la que lanzó este agente (protegida desde que nació).
 	if len(args) >= 2 && args[1] == "--window" {
 		for _, x := range args[2:] {
-			if x != "--unlock" && x != "--pair" && x != "--card" {
+			if x != "--unlock" && x != "--pair" && x != "--card" && x != "--quick" {
 				return nil, errors.New("ventana con argumentos raros")
 			}
 		}
 		if !a.isWindow(pid) {
 			return nil, errors.New("ventana que no ha abierto el agente")
 		}
-		return peer{Role: roleApp, PID: pid}, nil
+		return peer{Role: roleApp, PID: pid, Quick: slices.Contains(args, "--quick")}, nil
 	}
 	// Cualquier otra copia del programa solo puede pedir que se abra la ventana.
 	for _, x := range args[1:] {
@@ -398,10 +410,20 @@ func (a *Agent) stateFor(cs *connState) State {
 		a.pending, pend = nil, nil
 	}
 	creq := a.cardReq
+	breached := maps.Clone(a.breached)
 	a.mu.Unlock()
 	if st.Unlocked {
+		n := 0
 		if items, err := a.v.Items(false); err == nil {
 			st.Count = len(items)
+			for i := range items {
+				if breached[items[i].ID] > 0 && !items[i].Ignores(vault.IgnoreBreached) {
+					n++
+				}
+			}
+		}
+		if cs == nil || cs.peer.Role == roleApp {
+			st.Rev, st.Breached = a.v.Rev(), n
 		}
 	}
 	if cs == nil || cs.peer.Role == roleApp {
@@ -489,6 +511,23 @@ func (a *Agent) masterTry(fn func() error) error {
 		a.broadcast()
 	}
 	return err
+}
+
+// verifyMaster comprueba la contraseña maestra de esta bóveda. Si es buena, se olvidan
+// los fallos de antes. (No vale para la de otra copia: quien tuviera una suya podría ir
+// poniendo a cero los intentos de esta.)
+func (a *Agent) verifyMaster(master string) error {
+	err := a.masterTry(func() error { return a.v.VerifyMaster(master) })
+	if err == nil {
+		a.forgetFails()
+	}
+	return err
+}
+
+func (a *Agent) forgetFails() {
+	if s := getSettings(); s.Fails > 0 || s.WaitUntil > 0 {
+		updateSettings(func(s *Settings) { s.Fails, s.WaitUntil = 0, 0 })
+	}
 }
 
 // testAfterUnlock deja a las pruebas simular algo justo después de Argon2id.
@@ -585,12 +624,19 @@ func (a *Agent) lockNow(reason string) {
 	if creq != nil {
 		creq.done <- false // la tarjeta que esperaba ya no se rellena
 	}
-	clipClear(seq)
+	// A la vez: ni un portapapeles ocupado retrasa que las ventanas dejen de enseñar lo que
+	// había, ni una ventana colgada retrasa que se vacíe.
+	clean := make(chan struct{})
+	go func() {
+		clipClear(seq)
+		close(clean)
+	}()
+	a.broadcast()
+	<-clean
 	if wasOpen {
 		logf("bóveda cerrada: %s", reason)
 		debug.FreeOSMemory()
 	}
-	a.broadcast()
 }
 
 func lockReason(r string) string {

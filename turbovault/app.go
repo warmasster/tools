@@ -23,6 +23,7 @@ import (
 	xwin "golang.org/x/sys/windows"
 
 	"turbovault/internal/ipc"
+	"turbovault/internal/match"
 	"turbovault/internal/winsec"
 )
 
@@ -35,6 +36,8 @@ type App struct {
 	cl    *ipc.Client
 	other *otherAgent
 	state json.RawMessage
+	shown bool        // solo el buscador rápido: está a la vista
+	idle  *time.Timer // y cuánto espera escondido antes de cerrarse
 }
 
 // Resp es la respuesta de Call para la interfaz.
@@ -60,12 +63,13 @@ func runUI(mode string) {
 		MinHeight:        minH,
 		Frameless:        true,
 		BackgroundColour: &options.RGBA{R: 16, G: 18, B: 22, A: 255},
-		AssetServer:      &assetserver.Options{Assets: assets},
+		AssetServer:      &assetserver.Options{Middleware: aspectoServir("turbovault"), Assets: assets},
 		OnStartup:        app.startup,
 		OnDomReady:       app.domReady,
 		Bind:             []interface{}{app},
-		// Soltar un archivo o un enlace en la ventana no la lleva a otra página.
-		DragAndDrop: &options.DragAndDrop{DisableWebViewDrop: true},
+		// Se puede soltar un archivo para importarlo. Que un enlace o una página soltados no
+		// se lleven la ventana a otro sitio lo impide app.js.
+		DragAndDrop: &options.DragAndDrop{EnableFileDrop: true},
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "turbovault-ui-3f9c2a71" + testEnv("TURBOVAULT_PIPE"),
 			OnSecondInstanceLaunch: func(d options.SecondInstanceData) {
@@ -90,8 +94,14 @@ func runUI(mode string) {
 			WindowClassName:     windowClass,
 		},
 	}
+	if mode == "quick" {
+		// Aparte de la ventana normal: si no, la segunda en abrirse se quedaría en la primera.
+		opts.AlwaysOnTop = true
+		opts.SingleInstanceLock.UniqueId = "turbovault-rapido-3f9c2a71" + testEnv("TURBOVAULT_PIPE")
+		opts.SingleInstanceLock.OnSecondInstanceLaunch = func(options.SecondInstanceData) { app.quickShow(false) }
+	}
 	webviewOptions(opts)
-	err := wails.Run(opts)
+	err := wails.Run(aspectoAplicar("turbovault", opts))
 	if err != nil {
 		t, _ := xwin.UTF16PtrFromString("TurboVAULT")
 		m, _ := xwin.UTF16PtrFromString("No se pudo abrir TurboVAULT:\n\n" + err.Error())
@@ -114,6 +124,10 @@ func (a *App) domReady(ctx context.Context) {
 	}()
 	logf("ventana lista (modo %q, ventana %#x)", a.Mode(), a.hwnd())
 	a.protect(getSettings().HideCapture)
+	if a.Mode() == "quick" {
+		a.quickShow(false)
+		return
+	}
 	a.front()
 }
 
@@ -134,6 +148,9 @@ func (a *App) connectLoop() {
 			continue
 		}
 		cl := ipc.NewClient(conn, func(m ipc.Message) {
+			if m.Event == "quick" {
+				go a.quickShow(true)
+			}
 			if m.Event == "state" {
 				a.mu.Lock()
 				a.state = m.Data
@@ -154,7 +171,9 @@ func (a *App) connectLoop() {
 			// El agente no reconoce esta ventana (por ejemplo, se reinició): se
 			// le pide una ventana nueva y esta se cierra.
 			logf("ventana no reconocida por el agente: se abre otra")
-			spawnUI(modeArg(a.Mode())...)
+			if a.Mode() != "quick" { // esa sale con el atajo
+				spawnUI(modeArg(a.Mode())...)
+			}
 			runtime.Quit(a.ctx)
 			return
 		}
@@ -212,11 +231,77 @@ func (a *App) SetMode(m string) {
 // windowSize da el tamaño de cada ventana y hasta dónde se puede encoger. La completa no
 // puede ser tan pequeña como la de desbloquear: la lista y la ficha se montaban.
 func windowSize(mode string) (w, h, minW, minH int) {
-	if mode != "" {
-		return 440, 600, 400, 520
+	switch mode {
+	case "":
+		return 1180, 760, 840, 560
+	case "quick":
+		return 560, 440, 420, 340
 	}
-	return 1180, 760, 840, 560
+	return 440, 600, 400, 520
 }
+
+// quickRest es lo que espera el buscador rápido, escondido, antes de cerrarse del todo: así
+// la siguiente vez sale al momento.
+const quickRest = 10 * time.Minute
+
+// quickShow enseña el buscador. toggle: con el atajo, si ya estaba delante se esconde.
+func (a *App) quickShow(toggle bool) {
+	if a.ctx == nil {
+		return
+	}
+	h := a.hwnd()
+	a.mu.Lock()
+	fg, _, _ := procGetForegroundWindow.Call()
+	hide := toggle && a.shown && fg == h
+	a.shown = !hide
+	if a.idle != nil {
+		a.idle.Stop()
+		a.idle = nil
+	}
+	a.mu.Unlock()
+	if hide {
+		runtime.EventsEmit(a.ctx, "prompt", "quick-hide")
+		return
+	}
+	runtime.EventsEmit(a.ctx, "prompt", "quick")
+	runtime.WindowShow(a.ctx)
+	raise(h)
+}
+
+// QuickHide esconde el buscador y deja que el agente devuelva el foco a la otra ventana.
+func (a *App) QuickHide() {
+	if a.ctx == nil || a.Mode() != "quick" {
+		return
+	}
+	procAllowSetFg.Call(uintptr(0xFFFFFFFF)) // ASFW_ANY
+	runtime.WindowHide(a.ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.shown = false
+	if a.idle != nil {
+		a.idle.Stop()
+	}
+	a.idle = time.AfterFunc(quickRest, func() { runtime.Quit(a.ctx) })
+}
+
+// QuickBack lo vuelve a enseñar si no se ha podido escribir.
+func (a *App) QuickBack() {
+	if a.ctx == nil || a.Mode() != "quick" {
+		return
+	}
+	a.mu.Lock()
+	a.shown = true
+	if a.idle != nil {
+		a.idle.Stop()
+		a.idle = nil
+	}
+	a.mu.Unlock()
+	runtime.WindowShow(a.ctx)
+	raise(a.hwnd())
+}
+
+// OpenMain abre la ventana completa (desde el buscador rápido).
+func (a *App) OpenMain() { spawnUI() }
 
 func modeArg(m string) []string {
 	if m == "unlock" || m == "pair" {
@@ -304,11 +389,20 @@ func (a *App) ShowInFolder(path string) {
 // DataFolder es donde está la bóveda.
 func (a *App) DataFolder() string { return dataDir() }
 
-// OpenURL abre una web en el navegador.
-func (a *App) OpenURL(u string) {
-	if strings.HasPrefix(u, "https://") {
-		runtime.BrowserOpenURL(a.ctx, u)
+// OpenURL abre una web en el navegador. Si no es una web, lo dice (la ventana lo enseña).
+func (a *App) OpenURL(u string) error {
+	if !isWebURL(u) {
+		return errors.New("Eso no es una web que se pueda abrir.")
 	}
+	runtime.BrowserOpenURL(a.ctx, u)
+	return nil
+}
+
+// isWebURL: solo http y https con su dominio (el router de casa va por http). Nada de
+// file:, javascript: ni otros programas.
+func isWebURL(u string) bool {
+	low := strings.ToLower(u)
+	return (strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "http://")) && match.Host(u) != "" && !strings.Contains(u, "*")
 }
 
 // ---------- extensión ----------
