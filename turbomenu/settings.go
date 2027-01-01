@@ -27,13 +27,13 @@ type Settings struct {
 	Prewarm     bool                `json:"prewarm"`   // dejar TurboMENU preparado al iniciar sesión
 	Modern      bool                `json:"modern"`    // también en el menú nuevo de Windows 11
 	IdleMins    int                 `json:"idleMins"`  // minutos que se queda preparado tras cerrar una ventana
-	LastVideo   string              `json:"lastVideo"` // última opción de «Reducir» para vídeo
 	LastImage   int                 `json:"lastImage"` // última calidad de imagen
 }
 
 var (
 	setMu    sync.Mutex
-	settings = loadSettings()
+	settings Settings
+	setRead  sync.Once
 )
 
 func defaultSettings() Settings {
@@ -76,11 +76,6 @@ func downloadsDir() string {
 	return filepath.Join(h, "Downloads")
 }
 
-func loadSettings() Settings {
-	s, _ := readSettings()
-	return s
-}
-
 // readSettings lee los ajustes; ok es false si el archivo existe pero no se puede
 // leer (entonces no se guarda encima: se perderían la clave y lo demás). Si está dañado,
 // loadJSON lo aparta y recupera la copia.
@@ -97,6 +92,11 @@ func readSettings() (Settings, bool) {
 }
 
 func getSettings() Settings {
+	setRead.Do(func() {
+		setMu.Lock()
+		settings, _ = readSettings()
+		setMu.Unlock()
+	})
 	setMu.Lock()
 	defer setMu.Unlock()
 	return settings

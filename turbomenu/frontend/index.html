@@ -4,8 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TurboMENU</title>
+<link rel="preload" href="hanken.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="tinta.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="aspecto.css">
 </head>
 <body>
 <div class="win" id="win">
@@ -17,6 +19,7 @@
       <div class="tb-sub" id="tb-sub"></div>
     </div>
     <div class="tb-act">
+      <button class="wb" id="wb-back" title="Volver al inicio" aria-label="Volver al inicio" hidden><svg viewBox="0 0 24 24"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg></button>
       <button class="wb" id="wb-min" title="Minimizar" hidden><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
       <button class="wb close" id="wb-close" title="Cerrar (Esc)"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
     </div>

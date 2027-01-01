@@ -10,6 +10,7 @@ import (
 
 // vplan es cómo recodificar el vídeo.
 type vplan struct {
+	codec   string  // "" o "h264", "hevc", "av1"
 	w, h    int     // 0 = sin cambiar
 	fps     float64 // 0 = sin cambiar
 	crf     int     // calidad constante (escala x264) si bitrate == 0
@@ -53,6 +54,79 @@ func h264Args(enc string, p vplan) []string {
 	return append(a, "-crf", strconv.Itoa(p.crf))
 }
 
+// encArgs devuelve las opciones de cualquiera de los codificadores.
+func encArgs(enc string, p vplan) []string {
+	if strings.HasPrefix(enc, "h264") || enc == "libx264" {
+		return h264Args(enc, p)
+	}
+	hw := !strings.HasPrefix(enc, "lib")
+	if p.bitrate > 0 && hw {
+		p.bitrate = p.bitrate * 96 / 100
+	}
+	b := strconv.FormatInt(p.bitrate, 10)
+	maxr := func(f float64) string { return strconv.FormatInt(int64(float64(p.bitrate)*f), 10) }
+	hevc := strings.Contains(enc, "hevc") || enc == "libx265"
+	// Misma calidad que el número de x264, en la escala de cada uno.
+	crf := p.crf + 3
+	if !hevc {
+		crf = p.crf + 9
+	}
+	a := []string{"-c:v", enc}
+	switch {
+	case strings.HasSuffix(enc, "_nvenc"):
+		a = append(a, "-preset", "p5", "-tune", "hq", "-spatial-aq", "1", "-rc-lookahead", "20", "-rc", "vbr")
+		if p.bitrate > 0 {
+			a = append(a, "-multipass", "qres", "-b:v", b, "-maxrate", maxr(1.5), "-bufsize", maxr(2))
+		} else {
+			a = append(a, "-cq", strconv.Itoa(crf), "-b:v", "0")
+		}
+	case strings.HasSuffix(enc, "_qsv"):
+		a = append(a, "-preset", "medium")
+		if p.bitrate > 0 {
+			a = append(a, "-b:v", b, "-maxrate", maxr(1.5), "-bufsize", maxr(2))
+		} else {
+			a = append(a, "-global_quality", strconv.Itoa(crf))
+		}
+	case strings.HasSuffix(enc, "_amf"):
+		a = append(a, "-quality", "balanced")
+		if p.bitrate > 0 {
+			a = append(a, "-rc", "vbr_peak", "-b:v", b, "-maxrate", maxr(1.5), "-bufsize", maxr(2))
+		} else {
+			q := strconv.Itoa(crf)
+			a = append(a, "-rc", "cqp", "-qp_i", q, "-qp_p", q)
+		}
+	case enc == "libx265":
+		a = append(a, "-preset", "fast", "-x265-params", "log-level=error")
+		if p.bitrate > 0 {
+			a = append(a, "-b:v", b, "-maxrate", maxr(2), "-bufsize", maxr(4))
+		} else {
+			a = append(a, "-crf", strconv.Itoa(crf))
+		}
+	default: // libsvtav1
+		a = append(a, "-preset", "8")
+		if p.bitrate > 0 {
+			a = append(a, "-b:v", b)
+		} else {
+			a = append(a, "-crf", strconv.Itoa(crf))
+		}
+	}
+	if hevc {
+		a = append(a, "-tag:v", "hvc1") // la etiqueta que entienden los móviles de Apple
+	}
+	return a
+}
+
+// softEncoder es el que hace el trabajo cuando no hay por hardware.
+func softEncoder(codec string) string {
+	switch codec {
+	case "hevc":
+		return "libx265"
+	case "av1":
+		return "libsvtav1"
+	}
+	return "libx264"
+}
+
 // videoFilter monta el filtro: escalar, limitar fps, pasar HDR a SDR y dejar
 // el formato de píxel compatible (4:2:0 de 8 bits).
 func videoFilter(in *Info, p vplan, pix string) string {
@@ -82,7 +156,7 @@ func videoFilter(in *Info, p vplan, pix string) string {
 }
 
 func pixFor(enc string) string {
-	if enc == "h264_qsv" {
+	if strings.HasSuffix(enc, "_qsv") {
 		return "nv12"
 	}
 	return "yuv420p"
@@ -140,7 +214,12 @@ func streamsOf(in *Info, typ string) []Stream {
 // devuelve los argumentos completos.
 func encodeH264(ctx context.Context, ffmpeg string, dur float64, rep *reporter,
 	build func(enc string) []string) (string, error) {
-	enc := HardwareEncoder(ctx, ffmpeg)
+	return encodeVideo(ctx, ffmpeg, "h264", dur, rep, build)
+}
+
+func encodeVideo(ctx context.Context, ffmpeg, codec string, dur float64, rep *reporter,
+	build func(enc string) []string) (string, error) {
+	enc, soft := hardwareFor(ctx, ffmpeg, codec), softEncoder(codec)
 	if enc != "" {
 		err := runFF(ctx, ffmpeg, build(enc), dur, rep, "No se pudo procesar el vídeo.")
 		if err == nil || IsCanceled(err) {
@@ -149,13 +228,13 @@ func encodeH264(ctx context.Context, ffmpeg string, dur float64, rep *reporter,
 		if rep != nil {
 			rep.phase(rep.base, rep.span, rep.stage)
 		}
-		if err := runFF(ctx, ffmpeg, build("libx264"), dur, rep, "No se pudo procesar el vídeo."); err != nil {
-			return "libx264", err
+		if err := runFF(ctx, ffmpeg, build(soft), dur, rep, "No se pudo procesar el vídeo."); err != nil {
+			return soft, err
 		}
-		forgetHardware(ffmpeg)
-		return "libx264", nil
+		forgetHardware(ffmpeg, codec)
+		return soft, nil
 	}
-	return "libx264", runFF(ctx, ffmpeg, build("libx264"), dur, rep, "No se pudo procesar el vídeo.")
+	return soft, runFF(ctx, ffmpeg, build(soft), dur, rep, "No se pudo procesar el vídeo.")
 }
 
 func kbps(b int64) string { return strconv.FormatInt(b/1000, 10) + "k" }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Level es el veredicto final.
@@ -33,6 +34,7 @@ type Evidence struct {
 	Path       string            `json:"path"`
 	Hashes     *Hashes           `json:"hashes,omitempty"`
 	Signature  *Signature        `json:"signature,omitempty"`
+	Signable   bool              `json:"signable"` // este tipo de archivo puede llevar firma (una foto, no)
 	Defender   *DefenderResult   `json:"defender,omitempty"`
 	VirusTotal *VTReport         `json:"virusTotal,omitempty"`
 	Known      *KnownFile        `json:"known,omitempty"`
@@ -46,6 +48,7 @@ type Verdict struct {
 	Title   string   `json:"title"`   // «Parece seguro», «Ten cuidado»…
 	Summary string   `json:"summary"` // la frase principal, p. ej. «0 de 70 antivirus lo detectan»
 	Reasons []string `json:"reasons"` // el resto de motivos, de más a menos importante
+	Why     []string `json:"why"`     // lo mismo en dos o tres frases para leer
 }
 
 // Pasos de Analyze (también son las claves de Evidence.Errors).
@@ -78,7 +81,7 @@ type Update struct {
 // la vez desde dos hilos) según llegan: firma y origen en milisegundos, huellas y
 // consultas por red después, Defender en unos segundos. Devuelve lo reunido al final.
 func Analyze(ctx context.Context, path string, opt Options, onUpdate func(Update)) Evidence {
-	ev := Evidence{Path: path}
+	ev := Evidence{Path: path, Signable: Signable(path)}
 	if st, err := os.Stat(path); err != nil || st.IsDir() {
 		msg := "Es una carpeta, no un archivo"
 		if err != nil {
@@ -195,6 +198,9 @@ var signableExt = map[string]bool{
 	".wsf": true, ".cab": true, ".cat": true, ".efi": true, ".drv": true, ".xll": true,
 }
 
+// Signable indica si ese tipo de archivo puede llevar firma digital.
+func Signable(path string) bool { return signableExt[strings.ToLower(filepath.Ext(path))] }
+
 // IsRisky indica si el tipo de archivo puede ejecutar código (programas, scripts, macros…).
 func IsRisky(path string) bool { return riskyExt[strings.ToLower(filepath.Ext(path))] }
 
@@ -202,7 +208,7 @@ func IsRisky(path string) bool { return riskyExt[strings.ToLower(filepath.Ext(pa
 func Judge(e Evidence) Verdict {
 	var bad, warn, good, info []string
 	risky := IsRisky(e.Path)
-	signable := signableExt[strings.ToLower(filepath.Ext(e.Path))]
+	signable := Signable(e.Path)
 	sig, vt, def, kn := e.Signature, e.VirusTotal, e.Defender, e.Known
 	signedOK := sig != nil && sig.Status == SignValid
 	knownOK := kn != nil && kn.Known && !kn.Malicious
@@ -292,6 +298,7 @@ func Judge(e Evidence) Verdict {
 	if v.Reasons == nil {
 		v.Reasons = []string{}
 	}
+	v.Why = porque(e, v, time.Now())
 	return v
 }
 

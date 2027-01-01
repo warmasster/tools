@@ -43,6 +43,20 @@ const (
 	fofWantNukeWarning  = 0x4000
 )
 
+// HasRecycleBin dice si la unidad de esa ruta tiene papelera (los USB y la red no).
+func HasRecycleBin(path string) bool {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return true
+	}
+	root, _ := windows.UTF16PtrFromString(filepath.VolumeName(abs) + `\`)
+	switch windows.GetDriveType(root) {
+	case windows.DRIVE_REMOVABLE, windows.DRIVE_REMOTE, windows.DRIVE_CDROM:
+		return false
+	}
+	return true
+}
+
 // Recycle manda archivos o carpetas a la papelera sin preguntar. Si alguno
 // está en una unidad sin papelera devuelve ErrNoRecycleBin y no toca nada.
 func Recycle(paths []string) error {
@@ -51,9 +65,7 @@ func Recycle(paths []string) error {
 		return err
 	}
 	for _, p := range abs {
-		root, _ := windows.UTF16PtrFromString(filepath.VolumeName(p) + `\`)
-		switch windows.GetDriveType(root) {
-		case windows.DRIVE_REMOVABLE, windows.DRIVE_REMOTE, windows.DRIVE_CDROM:
+		if !HasRecycleBin(p) {
 			return ErrNoRecycleBin
 		}
 	}

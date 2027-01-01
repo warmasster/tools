@@ -8,7 +8,6 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
-	"runtime"
 	"sync"
 
 	"github.com/klauspost/compress/flate"
@@ -310,7 +309,7 @@ func parallelZlib(ctx context.Context, data []byte, level int) ([]byte, error) {
 	}
 	parts := make([][]byte, n)
 	errs := make([]error, n)
-	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	sem := make(chan struct{}, workers())
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Add(1)

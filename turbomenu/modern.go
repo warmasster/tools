@@ -13,9 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"turbomenu/internal/lock"
 	"turbomenu/internal/win11menu"
 )
 
@@ -34,37 +36,82 @@ func modernPackage(exe, thumb string) win11menu.Package {
 	}
 }
 
-// modernMenu es el mismo menú que el clásico, con sus condiciones de visibilidad.
-func modernMenu(exe string) win11menu.Menu {
-	conv := []string{}
-	for _, e := range convertibleExts() {
-		conv = append(conv, "."+e)
+// sitioDe dice dónde se ha pulsado. Una mezcla de archivos y carpetas vale para lo que sirva
+// para los dos.
+func sitioDe(s win11menu.Selection) sitio {
+	if s.Background {
+		return enFondo
 	}
-	files, items, bg := win11menu.Files, win11menu.Items, win11menu.Background
-	single := win11menu.All(files, win11menu.Single)
-	needSend := func(win11menu.Selection) string {
-		if detectDeps().TurboSEND == "" {
-			return "necesita TurboSEND"
+	var en sitio
+	for i, p := range s.Paths {
+		switch {
+		case len(p) <= 3 && len(p) >= 2 && p[1] == ':':
+			en |= enUnidades
+		case s.Dirs[i]:
+			en |= enCarpetas
+		default:
+			en |= enArchivos
 		}
-		return ""
 	}
-	ic := func(id string) string { return iconFor(id, exe) }
+	return en
+}
+
+// saleEn: la acción vale para todo lo elegido.
+func (a accion) saleEn(s win11menu.Selection) bool {
+	en := sitioDe(s)
+	if en == 0 || a.En&en != en {
+		return false
+	}
+	if a.Exts == nil {
+		return true
+	}
+	exts := a.Exts()
+	return !slices.ContainsFunc(s.Paths, func(p string) bool { return !slices.Contains(exts, lowerExt(p)) })
+}
+
+// modernMenu es el mismo menú que el clásico: sale de la misma lista.
+func modernMenu(exe string) win11menu.Menu {
 	return win11menu.Menu{
-		Title: "Turbo",
-		Icon:  ic("turbo"),
-		Commands: []win11menu.Command{
-			{ID: "reduce", Title: "Reducir tamaño", Icon: ic("reduce"), Show: items},
-			{ID: "convert", Title: "Convertir", Icon: ic("convert"), Show: win11menu.All(files, win11menu.Exts(conv...))},
-			{ID: "send", Title: "Enviar con TurboSEND", Icon: ic("send"), Show: items, Disabled: needSend, SeparatorBefore: true},
-			{ID: "qr", Title: "Pasar al móvil", Icon: ic("qr"), Show: items},
-			{ID: "safe", Title: "¿Es seguro?", Icon: ic("safe"), Show: single, SeparatorBefore: true},
-			{ID: "lock", Title: "¿Qué lo bloquea?", Icon: ic("lock"), Show: items},
-			{ID: "origin", Title: "¿De dónde salió?", Icon: ic("origin"), Show: single},
-			{ID: "folder", Title: "Nueva carpeta con esto", Icon: ic("folder"), Show: items, SeparatorBefore: true},
-			{ID: "paste", Title: "Pegar como archivo", Icon: ic("paste"), Show: bg},
-			{ID: "receive", Title: "Recibir del móvil", Icon: ic("receive"), Show: bg},
-		},
+		Title:  "Turbo",
+		Icon:   iconFor("turbo", exe),
+		Reload: func() []win11menu.Command { return modernCommands(exe) },
 	}
+}
+
+// modernCommands se pide cada vez que se abre el menú: un cambio en «Tu menú» se ve ya.
+func modernCommands(exe string) []win11menu.Command {
+	p, _ := readMenuPrefs()
+	send := detectDeps().TurboSEND != ""
+	var out []win11menu.Command
+	for _, a := range p.ordena() {
+		a := a
+		if a.Needs == "turbosend" && !send {
+			continue
+		}
+		c := win11menu.Command{ID: a.ID, Title: a.Title, Icon: iconFor(a.ID, exe)}
+		c.Show = func(s win11menu.Selection) bool { return !slices.Contains(p.Fuera, a.ID) && a.saleEn(s) }
+		c.Group = func(s win11menu.Selection) int {
+			for _, b := range menuPara(sitioDe(s), p, send) {
+				if b.ID == a.ID {
+					return b.Grupo
+				}
+			}
+			return a.Grupo
+		}
+		if a.ID == "lock" {
+			c.TitleFor = func(s win11menu.Selection) string {
+				if sitioDe(s) != enUnidades {
+					return a.Title
+				}
+				if lock.CanEject(s.Paths[0]) == nil {
+					return tituloExpulsar
+				}
+				return tituloUsando
+			}
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // serveModern atiende al Explorador. Cada acción se abre en un TurboMENU normal (que a su
@@ -95,6 +142,9 @@ func serveModern() {
 
 // enableModernMenu crea el certificado, confía en él (solo este usuario) y registra el paquete.
 func enableModernMenu(exe string) error {
+	if enPruebas() {
+		return nil
+	}
 	had, _ := win11menu.FindCert("CN=TurboMENU")
 	thumb, err := win11menu.EnsureCert("CN=TurboMENU")
 	if err != nil {
@@ -111,12 +161,15 @@ func enableModernMenu(exe string) error {
 		}
 		return errors.New("Windows no ha aceptado el menú nuevo: " + err.Error())
 	}
-	// El paquete ya sale también en «Mostrar más opciones»: fuera el clásico para no duplicar.
-	unregisterMenu()
-	return nil
+	// El paquete ya sale también en «Mostrar más opciones»: fuera el clásico para no duplicar
+	// (menos en las unidades, que el paquete no las enseña).
+	return registerMenu(exe, true)
 }
 
 func disableModernMenu() {
+	if enPruebas() {
+		return
+	}
 	win11menu.Unregister(modernPkgName)
 	if thumb, err := win11menu.FindCert("CN=TurboMENU"); err == nil && thumb != "" {
 		win11menu.RemoveCert(thumb)
@@ -147,12 +200,12 @@ func (a *App) SetModernMenu(on bool) error {
 	}
 	if on {
 		if err := enableModernMenu(exe); err != nil {
-			registerMenu(exe) // que al menos quede el clásico
+			registerMenu(exe, false) // que al menos quede el clásico
 			return err
 		}
 		return updateSettings(func(s *Settings) { s.Modern = true })
 	}
 	disableModernMenu()
 	updateSettings(func(s *Settings) { s.Modern = false })
-	return registerMenu(exe)
+	return registerMenu(exe, false)
 }

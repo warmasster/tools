@@ -72,24 +72,6 @@ func TestVideoReal(t *testing.T) {
 	os.Remove(cr.Results[0].Out)
 }
 
-// TURBOMENU_REG=1 go test -run MenuReal -v .  (escribe y borra las claves de HKCU)
-func TestMenuReal(t *testing.T) {
-	if os.Getenv("TURBOMENU_REG") == "" {
-		t.Skip()
-	}
-	exe := `C:\Prueba\TurboMENU.exe`
-	if err := registerMenu(exe); err != nil {
-		t.Fatal(err)
-	}
-	defer unregisterMenu()
-	if !menuInstalled(exe) {
-		t.Fatal("no aparece instalado")
-	}
-	for root, verbs := range menuLayout() {
-		t.Logf("%s: %d entradas", root, len(verbs))
-	}
-}
-
 // Imagen y PDF de punta a punta con una foto de los fondos de Windows (copiada).
 func TestImagePDFFlow(t *testing.T) {
 	if testing.Short() {

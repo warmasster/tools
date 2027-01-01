@@ -4,7 +4,9 @@ package main
 
 import (
 	"errors"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"turbomenu/internal/safe"
@@ -12,8 +14,8 @@ import (
 
 // StartSafe analiza el archivo y va mandando resultados con el evento "safe".
 func (a *App) StartSafe(path string) {
-	ctx := a.newTask("safe")
-	gen := a.gen
+	ctx, fin := a.newTask("safe")
+	gen := a.generacion()
 	// La huella solo sale a CIRCL si lo has aceptado.
 	opt := safe.Options{NoKnown: getSettings().KnownLookup != "yes"}
 	if k := vtKey(); k != "" {
@@ -21,15 +23,15 @@ func (a *App) StartSafe(path string) {
 	}
 	var last time.Time
 	opt.OnProgress = func(done, total int64) {
-		if time.Since(last) > 150*time.Millisecond && a.gen == gen {
+		if time.Since(last) > 150*time.Millisecond && a.actual(gen) {
 			last = time.Now()
 			a.emit("safe-progress", map[string]int64{"done": done, "total": total})
 		}
 	}
 	go func() {
-		defer a.endTask("safe")
+		defer fin()
 		safe.Analyze(ctx, path, opt, func(u safe.Update) {
-			if a.gen == gen && ctx.Err() == nil {
+			if a.actual(gen) && ctx.Err() == nil {
 				a.emit("safe", u)
 			}
 		})
@@ -59,13 +61,53 @@ func (a *App) VTUpload(path string) (*safe.VTReport, error) {
 	if k == "" {
 		return nil, errors.New("Falta la clave de VirusTotal")
 	}
-	ctx := a.newTask("vt")
-	defer a.endTask("vt")
+	ctx, fin := a.newTask("vt")
+	defer fin()
 	return safe.NewVTClient(k).UploadAndWait(ctx, path, func(u safe.VTUpload) { a.emit("vt-upload", u) })
 }
 
 // GetOrigin lee de dónde se descargó el archivo.
 func (a *App) GetOrigin(path string) (*safe.Origin, error) { return safe.ReadOrigin(path) }
 
-// RemoveMark quita la marca de «descargado de internet».
-func (a *App) RemoveMark(path string) error { return safe.Unblock(path) }
+// marcas son las que se han quitado en esta ventana, por si se deshace.
+var marcas sync.Map // ruta → []byte
+
+// RemoveMark quita la marca de «descargado de internet». Se guarda para poder devolverla: es lo
+// único que dice de dónde salió el archivo.
+func (a *App) RemoveMark(path string) error {
+	raw, err := os.ReadFile(path + ":Zone.Identifier")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.New("No se puede leer la marca: el archivo está en uso o no hay permiso")
+	}
+	err = mismaFecha(path, func() error { return safe.Unblock(path) })
+	if err == nil && len(raw) > 0 {
+		marcas.Store(path, raw)
+	}
+	return err
+}
+
+// RestoreMark devuelve la marca quitada, tal como estaba.
+func (a *App) RestoreMark(path string) error {
+	raw, ok := marcas.Load(path)
+	if !ok {
+		return errors.New("No hay nada que deshacer")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return errors.New("El archivo ya no está ahí")
+	}
+	if mismaFecha(path, func() error { return os.WriteFile(path+":Zone.Identifier", raw.([]byte), 0o644) }) != nil {
+		return errors.New("No se ha podido devolver: el archivo está en uso o no hay permiso")
+	}
+	marcas.Delete(path)
+	return nil
+}
+
+// mismaFecha hace f sin que el archivo parezca modificado.
+func mismaFecha(path string, f func() error) error {
+	st, serr := os.Stat(path)
+	err := f()
+	if serr == nil && err == nil {
+		os.Chtimes(path, time.Time{}, st.ModTime())
+	}
+	return err
+}

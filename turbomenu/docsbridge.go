@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"turbomenu/internal/docs"
 	"turbomenu/internal/media"
@@ -36,12 +37,16 @@ func (a *App) planImageReduce(p *Plan, files []FileInfo) {
 	if len(files) == 1 {
 		if in, err := docs.InspectImage(files[0].Path); err == nil {
 			w, h = in.Width, in.Height
+			p.side = max(w, h)
 			p.Info = fmt.Sprintf("Imagen %s · <b>%s</b> · %d × %d", in.Name, humanSize(in.Size), w, h)
 			if in.Frames > 1 {
 				p.Info += fmt.Sprintf(" · %d fotogramas", in.Frames)
 			}
 		} else {
 			p.Error = err.Error()
+			return
+		}
+		if p.Error = docs.OnlyFirst(files[0].Path); p.Error != "" {
 			return
 		}
 	}
@@ -55,6 +60,51 @@ func (a *App) planImageReduce(p *Plan, files []FileInfo) {
 		}
 		p.Image.Scales = append(p.Image.Scales, sc)
 	}
+	p.Photo = photoPlan(files)
+}
+
+// PhotoPlan es lo que las fotos cuentan de quien las hizo.
+type PhotoPlan struct {
+	Place  int    `json:"place"`  // cuántas llevan el lugar
+	Where  string `json:"where"`  // el lugar, si es una sola
+	Date   string `json:"date"`   // cuándo se hizo (se queda)
+	Camera string `json:"camera"` // cámara o móvil
+	Count  int    `json:"count"`  // cuántas llevan algo que quitar
+}
+
+// photoPlan mira qué datos privados llevan las fotos (con muchas, las primeras).
+func photoPlan(files []FileInfo) *PhotoPlan {
+	p := &PhotoPlan{}
+	start := time.Now()
+	for i, f := range files {
+		if i > 0 && time.Since(start) > 700*time.Millisecond {
+			break
+		}
+		if !docs.CanStrip(f.Path) {
+			continue
+		}
+		d := docs.InspectPrivate(f.Path)
+		if !d.Any() {
+			continue
+		}
+		p.Count++
+		if d.Place {
+			p.Place++
+			if len(files) == 1 {
+				p.Where = d.PlaceText()
+			}
+		}
+		if p.Camera == "" {
+			p.Camera = d.Camera
+		}
+		if len(files) == 1 {
+			p.Date = d.Date
+		}
+	}
+	if p.Count == 0 {
+		return nil
+	}
+	return p
 }
 
 // ImagePreview devuelve el antes/después y el peso exacto que tendrá la imagen.
@@ -72,10 +122,20 @@ func (a *App) planImageConvert(p *Plan, files []FileInfo) {
 	if len(files) > 1 {
 		p.Targets = append(p.Targets, PlanTarget{ID: "pdfjoin", Ext: "pdf", Name: "Un solo PDF", Desc: fmt.Sprintf("Las %d imágenes en un PDF, una por página", len(files)), Group: "Juntar"})
 	}
-	for _, t := range docs.Targets(files[0].Path) {
+	paths := make([]string, len(files))
+	for i, f := range files {
+		paths[i] = f.Path
+	}
+	// Un formato solo se quita si ya lo tienen todas.
+	for _, t := range docs.CommonTargets(paths) {
 		p.Targets = append(p.Targets, PlanTarget{ID: t.ID, Ext: strings.TrimPrefix(t.Ext, "."), Name: t.Name, Desc: t.Desc, Group: "Imagen", engine: "docs"})
 	}
 	own := lowerExt(files[0].Path)
+	for _, f := range files {
+		if lowerExt(f.Path) != own {
+			own = ""
+		}
+	}
 	for _, t := range []PlanTarget{
 		{ID: "webp", Ext: "webp", Name: "WEBP", Desc: "Muy ligero, ideal para webs"},
 		{ID: "avif", Ext: "avif", Name: "AVIF", Desc: "Lo más ligero, para webs modernas"},
@@ -85,7 +145,7 @@ func (a *App) planImageConvert(p *Plan, files []FileInfo) {
 		}
 		t.Group, t.engine = "Imagen", "media"
 		if ff == "" {
-			t.Disabled, t.Needs = true, "Necesita el motor de vídeo (FFmpeg)"
+			t.Disabled, t.Needs = true, "Necesita el motor de vídeo: púlsalo para descargarlo"
 		}
 		p.Targets = append(p.Targets, t)
 	}
@@ -95,7 +155,7 @@ func (a *App) runImage(ctx context.Context, req RunReq, f FileInfo, pr progressF
 	if req.Mode == "reduce" {
 		sc, _ := strconv.Atoi(req.Scale)
 		updateSettings(func(s *Settings) { s.LastImage = req.Quality })
-		r, err := docs.ReduceImage(ctx, f.Path, docs.ImageOptions{Quality: req.Quality, Scale: sc}, docsProgress(pr))
+		r, err := docs.ReduceImage(ctx, f.Path, docs.ImageOptions{Quality: req.Quality, Scale: sc, Clean: req.Clean}, docsProgress(pr))
 		if errors.Is(err, docs.ErrNotSmaller) {
 			return "", "", errors.New("Con esta calidad no pesaría menos. Prueba más baja o haz la imagen más pequeña.")
 		}
@@ -111,10 +171,13 @@ func (a *App) runImage(ctx context.Context, req RunReq, f FileInfo, pr progressF
 		if err := media.EncodeImage(ctx, ff, f.Path, out, req.Target, 80, 0); err != nil {
 			return "", "", err
 		}
-		return out, "", nil
+		return out, docs.KeepsFirst(f.Path, req.Target), nil
 	}
 	r, err := docs.Convert(ctx, f.Path, req.Target, docs.ConvertOptions{}, docsProgress(pr))
-	return r.Out, "", err
+	if err != nil {
+		return r.Out, "", err
+	}
+	return r.Out, docs.KeepsFirst(f.Path, req.Target), nil
 }
 
 func (a *App) joinToPDF(ctx context.Context, files []FileInfo, pr progressFn) (string, error) {
@@ -183,7 +246,15 @@ func (a *App) planDocConvert(p *Plan, files []FileInfo) {
 
 func (a *App) runDoc(ctx context.Context, req RunReq, f FileInfo, pr progressFn) (string, string, error) {
 	if req.Mode == "reduce" {
-		return "", "", errors.New("Los documentos no se reducen: comprímelos en ZIP")
+		r, err := docs.FitOffice(ctx, f.Path, docs.DocOptions{MaxSide: 1600}, docsProgress(pr))
+		if err != nil {
+			return "", "", err
+		}
+		if r.Size() >= f.Size*98/100 {
+			return "", "", errors.New("Este documento ya está muy optimizado: casi todo lo que pesa es texto.")
+		}
+		out, err := docs.SaveDoc(f.Path, r)
+		return out, "", err
 	}
 	pr(0.05, 0, -1, "Abriendo el documento…")
 	r, err := docs.OfficeToPDF(ctx, f.Path, "")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -26,6 +27,48 @@ type ReduceOptions struct {
 	TargetBytes int64  `json:"targetBytes"` // el resultado quedará por debajo de esto
 	Quality     string `json:"quality"`     // QualityHigh | QualityMedium | QualityLow
 	Out         string `json:"out"`         // ruta de salida; "" = «nombre (reducido).ext» junto al original
+	// Codec del vídeo: "" o "h264" (lo abre todo), "hevc" o "av1" (más calidad en el mismo peso).
+	Codec string `json:"codec"`
+	// Format del audio: "" (el suyo si se puede), "mp3", "m4a", "opus" o "flac".
+	Format  string  `json:"format"`
+	Start   float64 `json:"start"`   // segundos que se saltan del principio
+	Length  float64 `json:"length"`  // duración del trozo; 0 = hasta el final
+	MaxSide int     `json:"maxSide"` // lado largo máximo del vídeo en píxeles (0 = libre)
+	// Short fija el lado corto del vídeo (lo que haya salido mejor en TryVideo); 0 = se elige.
+	Short int `json:"short"`
+}
+
+// Cut es el mismo archivo mirando solo un trozo: dura y pesa lo que le toca. Todo lo que
+// se haga con el resultado sale recortado.
+func (in *Info) Cut(start, length float64) *Info {
+	if in == nil || in.Duration <= 0 {
+		return in
+	}
+	start = min(max(start, 0), in.Duration)
+	rest := in.Duration - start
+	if length <= 0 || length > rest {
+		length = rest
+	}
+	if start < 0.01 && length > in.Duration-0.05 || length <= 0 {
+		return in
+	}
+	c := *in
+	c.start, c.length = in.start+start, length
+	c.Duration = length
+	c.Size = int64(float64(in.Size) * length / in.Duration)
+	return &c
+}
+
+// input son las opciones para abrir el archivo (o solo su trozo).
+func (in *Info) input() []string {
+	var a []string
+	if in.start > 0 {
+		a = append(a, "-ss", ftoa(in.start))
+	}
+	if in.length > 0 {
+		a = append(a, "-t", ftoa(in.length))
+	}
+	return append(a, "-i", in.Path)
 }
 
 // Margen del primer intento en modo peso objetivo (variable para las pruebas).
@@ -56,28 +99,52 @@ func Reduce(ctx context.Context, ffmpeg string, in *Info, opt ReduceOptions, pro
 	t0 := time.Now()
 	ext := "mp4"
 	if in.Kind == "audio" {
-		ext = "m4a"
-		if in.AudioCodec == "mp3" {
-			ext = "mp3"
+		if opt.Format == "" {
+			opt.Format = KeepAudio(in)
 		}
+		ext = opt.Format
 	}
 	out := opt.Out
 	if out == "" {
-		out = OutputPath(in.Path, "reducido", ext)
+		label := "reducido"
+		if opt.Length > 0 || opt.Start > 0 {
+			label = "recortado"
+		}
+		out = OutputPath(in.Path, label, ext)
 	}
+	in = in.Cut(opt.Start, opt.Length)
 	rep := newReporter(progress)
 	var res *Result
 	var err error
 	if in.Kind == "video" {
 		res, err = reduceVideo(ctx, ffmpeg, in, opt, out, rep)
 	} else {
-		res, err = reduceAudio(ctx, ffmpeg, in, opt, out, ext, rep)
+		res, err = reduceAudio(ctx, ffmpeg, in, opt, out, rep)
 	}
 	if err != nil {
 		return nil, err
 	}
 	res.Seconds = time.Since(t0).Seconds()
+	if s := Leaves(in); s != "" && res.Note == "" {
+		res.Note = "Va " + s + "."
+	}
 	return res, nil
+}
+
+// Leaves dice lo que trae un vídeo y se queda fuera al reducirlo (una película con dos idiomas
+// o con subtítulos), para no quitarlo sin avisar. Vacío si va todo.
+func Leaves(in *Info) string {
+	if in == nil || in.Kind != "video" {
+		return ""
+	}
+	var p []string
+	if n := len(streamsOf(in, "audio")); n > 1 {
+		p = append(p, "solo con la primera de sus "+itoa(n)+" pistas de sonido")
+	}
+	if len(streamsOf(in, "subtitle")) > 0 {
+		p = append(p, "sin los subtítulos")
+	}
+	return strings.Join(p, " y ")
 }
 
 // --- vídeo ---
@@ -113,8 +180,12 @@ func qualityPlan(in *Info, q string) videoJob {
 		j.abps = 128_000
 	}
 	j.noAud = !in.HasAudio
-	// Si el audio ya es AAC ligero se copia tal cual (más rápido y sin pérdida).
-	if in.AudioCodec == "aac" && in.AudioBitrate > 0 && in.AudioBitrate <= j.abps*11/10 && in.Channels <= 2 {
+	if in.VideoBitrate > 0 && in.length > 0 && q == QualityHigh {
+		j.v.crf = 21 // un recorte: que se note lo menos posible
+	}
+	// Si el audio ya es AAC ligero se copia tal cual (más rápido y sin pérdida), menos al
+	// cortar: copiado traería lo de antes del corte.
+	if in.length == 0 && in.AudioCodec == "aac" && in.AudioBitrate > 0 && in.AudioBitrate <= j.abps*11/10 && in.Channels <= 2 {
 		j.abps = 0
 	}
 	return j
@@ -123,10 +194,19 @@ func qualityPlan(in *Info, q string) videoJob {
 // Escalones de resolución (lado corto) para el modo peso objetivo.
 var ladder = []int{2160, 1440, 1080, 720, 540, 480, 360, 270, 240}
 
+// Bits por píxel por debajo de los que cada códec se emborrona.
+var minBPP = map[string]float64{"h264": 0.05, "hevc": 0.034, "av1": 0.028}
+
 // targetPlan reparte el peso objetivo entre vídeo y audio y elige la
 // resolución más alta que se vea bien con ese bitrate.
-func targetPlan(in *Info, target int64, factor float64) (videoJob, error) {
+func targetPlan(in *Info, opt ReduceOptions, factor float64) (videoJob, error) {
+	target := opt.TargetBytes
 	j := videoJob{noAud: !in.HasAudio}
+	j.v.codec = opt.Codec
+	if minBPP[j.v.codec] == 0 {
+		j.v.codec = "h264"
+	}
+	minBPP := minBPP[j.v.codec]
 	total := (float64(target)*targetMargin - muxOverhead) * 8 / in.Duration * factor
 	if !j.noAud {
 		switch {
@@ -152,20 +232,29 @@ func targetPlan(in *Info, target int64, factor float64) (videoJob, error) {
 	if fps <= 0 {
 		fps = 30
 	}
-	// Por debajo de ~0,05 bits por píxel H.264 se emborrona: se baja la
-	// resolución (y a 30 fps si iba a 60) hasta llegar a eso.
-	const minBPP = 0.05
+	// Por debajo de ese mínimo el vídeo se emborrona: se baja la resolución (y a 30
+	// fotogramas si iba a 60) hasta llegar a él.
 	srcShort := min(in.Width, in.Height)
 	w, h := in.Width, in.Height
+	if opt.MaxSide > 0 && max(w, h) > opt.MaxSide {
+		w, h = fitLong(w, h, opt.MaxSide)
+		w, h = even(w), even(h)
+		srcShort = min(w, h)
+	}
+	mw, mh := w, h
 	if fps > 31 && float64(vb)/(float64(w*h)*fps) < minBPP {
 		fps = 30
 		j.v.fps = 30
 	}
 	for _, s := range ladder {
+		if opt.Short > 0 {
+			w, h = fitShort(mw, mh, opt.Short)
+			break
+		}
 		if s > srcShort {
 			continue
 		}
-		w, h = fitShort(in.Width, in.Height, s)
+		w, h = fitShort(mw, mh, s)
 		if float64(vb)/(float64(w*h)*fps) >= minBPP {
 			break
 		}
@@ -177,12 +266,12 @@ func targetPlan(in *Info, target int64, factor float64) (videoJob, error) {
 }
 
 func videoArgs(in *Info, j videoJob, enc, tmp string) []string {
-	a := []string{"-i", in.Path, "-map", "0:" + itoa(firstStream(in, "video"))}
+	a := append(in.input(), "-map", "0:"+itoa(firstStream(in, "video")))
 	if !j.noAud {
 		a = append(a, "-map", "0:"+itoa(firstStream(in, "audio")))
 	}
 	a = append(a, "-vf", videoFilter(in, j.v, pixFor(enc)))
-	a = append(a, h264Args(enc, j.v)...)
+	a = append(a, encArgs(enc, j.v)...)
 	if !j.noAud {
 		if j.abps == 0 {
 			a = append(a, "-c:a", "copy")
@@ -203,7 +292,7 @@ func reduceVideo(ctx context.Context, ffmpeg string, in *Info, opt ReduceOptions
 	defer os.Remove(tmp)
 
 	// Si ya cabe y es H.264/AAC, basta con pasarlo a MP4 sin recodificar.
-	if opt.TargetBytes > 0 && in.Size <= opt.TargetBytes && in.VideoCodec == "h264" &&
+	if opt.TargetBytes > 0 && in.length == 0 && opt.MaxSide == 0 && in.Size <= opt.TargetBytes && in.VideoCodec == "h264" &&
 		(!in.HasAudio || in.AudioCodec == "aac" || in.AudioCodec == "mp3") {
 		rep.phase(0, 1, "Copiando")
 		args := []string{"-i", in.Path, "-map", "0:" + itoa(firstStream(in, "video"))}
@@ -226,13 +315,17 @@ func reduceVideo(ctx context.Context, ffmpeg string, in *Info, opt ReduceOptions
 
 	if opt.TargetBytes <= 0 {
 		j := qualityPlan(in, opt.Quality)
+		if opt.MaxSide > 0 && max(in.Width, in.Height) > opt.MaxSide {
+			j.v.w, j.v.h = fitLong(in.Width, in.Height, opt.MaxSide)
+			j.v.w, j.v.h = even(j.v.w), even(j.v.h)
+		}
 		rep.phase(0, 1, "Reduciendo")
 		enc, err := encodeH264(ctx, ffmpeg, in.Duration, rep, func(enc string) []string { return videoArgs(in, j, enc, tmp) })
 		if err != nil {
 			return nil, err
 		}
 		sz := fileSize(tmp)
-		if sz >= in.Size {
+		if sz >= fileSize(in.Path) {
 			return nil, ErrNotSmaller
 		}
 		p, err := finalize(tmp, out)
@@ -246,7 +339,7 @@ func reduceVideo(ctx context.Context, ffmpeg string, in *Info, opt ReduceOptions
 	factor := 1.0
 	var enc string
 	for attempt := 0; attempt < 3; attempt++ {
-		j, err := targetPlan(in, opt.TargetBytes, factor)
+		j, err := targetPlan(in, opt, factor)
 		if err != nil {
 			return nil, err
 		}
@@ -255,7 +348,7 @@ func reduceVideo(ctx context.Context, ffmpeg string, in *Info, opt ReduceOptions
 			stage = "Ajustando para que quepa"
 		}
 		rep.phase(0, 1, stage)
-		enc, err = encodeH264(ctx, ffmpeg, in.Duration, rep, func(enc string) []string { return videoArgs(in, j, enc, tmp) })
+		enc, err = encodeVideo(ctx, ffmpeg, j.v.codec, in.Duration, rep, func(enc string) []string { return videoArgs(in, j, enc, tmp) })
 		if err != nil {
 			return nil, err
 		}
@@ -284,7 +377,7 @@ func reduceVideo(ctx context.Context, ffmpeg string, in *Info, opt ReduceOptions
 
 // --- audio ---
 
-var mp3Rates = []int64{320, 256, 224, 192, 160, 128, 112, 96, 80, 64, 56, 48, 40, 32}
+var mp3Rates = []int64{320, 256, 224, 192, 160, 128, 112, 96, 80, 64, 56, 48, 40, 32, 24, 16}
 
 func audioQualityBps(q string) int64 {
 	switch q {
@@ -302,86 +395,7 @@ func snapMP3(bps int64) int64 {
 			return r * 1000
 		}
 	}
-	return 32_000
-}
-
-// audioBps decide el bitrate de audio para Reduce.
-func audioBps(in *Info, opt ReduceOptions, mp3 bool, factor float64) (int64, error) {
-	var b int64
-	if opt.TargetBytes > 0 {
-		b = int64((float64(opt.TargetBytes)*0.97 - 8<<10) * 8 / in.Duration * factor)
-		if b < 32_000 {
-			return 0, userErr("No cabe: el audio es demasiado largo para ese peso. Prueba con un peso mayor.", nil)
-		}
-		b = min(b, 320_000)
-	} else {
-		b = audioQualityBps(opt.Quality)
-	}
-	// Recodificar por encima del original solo engorda: se baja un escalón.
-	if in.AudioBitrate > 0 && b > in.AudioBitrate*9/10 {
-		b = max(in.AudioBitrate*3/4, 32_000)
-	}
-	if mp3 {
-		b = snapMP3(b)
-	}
-	return b, nil
-}
-
-func reduceAudio(ctx context.Context, ffmpeg string, in *Info, opt ReduceOptions, out, ext string, rep *reporter) (*Result, error) {
-	tmp := tempFor(out)
-	defer os.Remove(tmp)
-	mp3 := ext == "mp3"
-	if opt.TargetBytes > 0 && in.Size <= opt.TargetBytes {
-		if err := copyFile(ctx, in.Path, tmp); err != nil {
-			return nil, err
-		}
-		p, err := finalize(tmp, out)
-		if err != nil {
-			return nil, err
-		}
-		return &Result{Path: p, Size: in.Size, Encoder: "copia", Note: "Ya pesaba menos de lo pedido: se ha copiado sin perder calidad."}, nil
-	}
-	factor := 1.0
-	for attempt := 0; attempt < 3; attempt++ {
-		b, err := audioBps(in, opt, mp3, factor)
-		if err != nil {
-			return nil, err
-		}
-		a := []string{"-i", in.Path, "-map", "0:" + itoa(firstStream(in, "audio")), "-vn", "-sn", "-dn"}
-		enc := "aac"
-		if mp3 {
-			enc = "libmp3lame"
-			a = append(a, "-c:a", "libmp3lame", "-b:a", kbps(b), "-id3v2_version", "3", "-f", "mp3", tmp)
-		} else {
-			if in.Channels > 2 {
-				a = append(a, "-ac", "2")
-			}
-			a = append(a, "-c:a", "aac", "-b:a", kbps(b), "-movflags", "+faststart", "-f", "ipod", tmp)
-		}
-		stage := "Reduciendo"
-		if attempt > 0 {
-			stage = "Ajustando para que quepa"
-		}
-		rep.phase(0, 1, stage)
-		if err := runFF(ctx, ffmpeg, a, in.Duration, rep, "No se pudo procesar el audio."); err != nil {
-			return nil, err
-		}
-		sz := fileSize(tmp)
-		if opt.TargetBytes <= 0 {
-			if sz >= in.Size {
-				return nil, ErrNotSmaller
-			}
-		} else if sz > opt.TargetBytes {
-			factor *= math.Min(float64(opt.TargetBytes)*0.95/float64(sz), 0.95)
-			continue
-		}
-		p, err := finalize(tmp, out)
-		if err != nil {
-			return nil, err
-		}
-		return &Result{Path: p, Size: sz, Encoder: enc}, nil
-	}
-	return nil, userErr("No se ha conseguido que quepa en ese peso. Prueba con un peso mayor.", nil)
+	return 16_000
 }
 
 // --- estimación ---
@@ -402,8 +416,8 @@ func Estimate(in *Info, opt ReduceOptions) int64 {
 		opt.Quality = QualityMedium
 	}
 	if in.Kind == "audio" {
-		b, _ := audioBps(in, opt, in.AudioCodec == "mp3", 1)
-		return int64(float64(b)*in.Duration/8) + 16<<10
+		p, _ := planAudio(in, opt, 1)
+		return int64(float64(p.bps)*in.Duration/8) + 16<<10
 	}
 	if in.Kind != "video" {
 		return 0
@@ -465,8 +479,7 @@ func EstimateSampled(ctx context.Context, ffmpeg string, in *Info, opt ReduceOpt
 	f.Close()
 	defer os.Remove(tmp)
 	_, err = encodeH264(ctx, ffmpeg, length, nil, func(enc string) []string {
-		a := videoArgs(in, j, enc, tmp)
-		return append([]string{"-ss", ftoa(start), "-t", ftoa(length)}, a...)
+		return videoArgs(in.Cut(start, length), j, enc, tmp)
 	})
 	if err != nil {
 		if IsCanceled(err) {

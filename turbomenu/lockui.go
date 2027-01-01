@@ -20,6 +20,8 @@ type LockProc struct {
 type LockView struct {
 	Procs    []LockProc `json:"procs"`
 	Warnings []string   `json:"warnings"`
+	Eject    bool       `json:"eject"`    // es una unidad que se puede expulsar
+	EjectWhy string     `json:"ejectWhy"` // si no, por qué (disco de Windows, interno, de red…)
 }
 
 // LockScan busca qué programas usan los archivos del trabajo actual.
@@ -28,8 +30,8 @@ func (a *App) LockScan() (*LockView, error) {
 	if job == nil {
 		return nil, errors.New("No hay nada seleccionado")
 	}
-	ctx := a.newTask("lock")
-	defer a.endTask("lock")
+	ctx, fin := a.newTask("lock")
+	defer fin()
 	rep, err := lock.Find(ctx, job.Paths)
 	if err != nil {
 		return nil, err
@@ -57,7 +59,39 @@ func (a *App) LockScan() (*LockView, error) {
 	if rep.Note != "" && (len(rep.Processes) == 0 || rep.Partial) {
 		v.Warnings = append(v.Warnings, rep.Note)
 	}
+	if jobDrive(job) != "" {
+		if err := a.CanEject(); err != nil {
+			v.EjectWhy = err.Error()
+		} else {
+			v.Eject = true
+		}
+	}
 	return v, nil
+}
+
+// jobDrive es la letra («E:») si lo elegido es una unidad entera.
+func jobDrive(job *Job) string {
+	for _, p := range job.Paths {
+		if len(p) >= 2 && len(p) <= 3 && p[1] == ':' {
+			return strings.ToUpper(p[:2])
+		}
+	}
+	return ""
+}
+
+// CanEject dice si la unidad del trabajo se puede expulsar, y si no por qué. La ventana lo
+// pregunta otra vez justo antes de «Liberar y expulsar»: sin esto cerraba los programas
+// para nada.
+func (a *App) CanEject() error {
+	job := a.currentJob()
+	if job == nil {
+		return errors.New("No hay nada seleccionado")
+	}
+	d := jobDrive(job)
+	if d == "" {
+		return errors.New("No es una unidad")
+	}
+	return lock.CanEject(d)
 }
 
 type LockResult struct {
@@ -73,9 +107,23 @@ func (a *App) LockRelease(pid int, force bool) LockResult {
 	if job == nil {
 		return LockResult{Message: "No hay nada seleccionado"}
 	}
-	ctx := a.newTask("release")
-	defer a.endTask("release")
-	r := lock.Release(ctx, pid, job.Paths, force)
+	ctx, fin := a.newTask("release")
+	defer fin()
+	return lockResult(lock.Release(ctx, pid, job.Paths, force))
+}
+
+// LockUnlock suelta los archivos sin cerrar el programa que los tiene abiertos.
+func (a *App) LockUnlock(pid int) LockResult {
+	job := a.currentJob()
+	if job == nil {
+		return LockResult{Message: "No hay nada seleccionado"}
+	}
+	ctx, fin := a.newTask("release")
+	defer fin()
+	return lockResult(lock.Unlock(ctx, pid, job.Paths))
+}
+
+func lockResult(r lock.Result) LockResult {
 	res := LockResult{Status: string(r.Status), Message: r.Message}
 	switch r.Status {
 	case "closed", "released", "gone":
@@ -108,10 +156,8 @@ func (a *App) LockAfter(op, dest string) error {
 	case "move":
 		return lock.Move(job.Paths, dest)
 	case "eject":
-		for _, p := range job.Paths {
-			if len(p) >= 2 && p[1] == ':' {
-				return lock.Eject(strings.ToUpper(p[:2]))
-			}
+		if d := jobDrive(job); d != "" {
+			return lock.Eject(d)
 		}
 		return errors.New("No es una unidad")
 	}

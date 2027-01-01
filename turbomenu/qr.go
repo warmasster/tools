@@ -98,6 +98,7 @@ type qrSession struct {
 	downloads []*qrDownload
 	uploads   map[string]*qrUpload
 	upOrder   []*qrUpload
+	texts     []qrText
 	visits    int
 	onChange  func()
 	notify    chan struct{}
@@ -111,21 +112,24 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+// uniqueNames da nombres sin repetir: el segundo «nota.txt» es «nota (2).txt».
+func uniqueNames() func(string) string {
+	used := map[string]bool{}
+	return func(rel string) string {
+		out, ext := rel, filepath.Ext(rel)
+		for n := 2; used[strings.ToLower(out)]; n++ {
+			out = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(rel, ext), n, ext)
+		}
+		used[strings.ToLower(out)] = true
+		return out
+	}
+}
+
 // collectFiles recorre archivos y carpetas (las carpetas conservan su estructura).
 func collectFiles(paths []string) ([]ShareFile, int64) {
 	var files []ShareFile
 	var total int64
-	used := map[string]int{}
-	uniq := func(rel string) string {
-		k := strings.ToLower(rel)
-		n := used[k]
-		used[k] = n + 1
-		if n == 0 {
-			return rel
-		}
-		ext := filepath.Ext(rel)
-		return fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(rel, ext), n+1, ext)
-	}
+	uniq := uniqueNames()
 	for _, p := range paths {
 		st, err := os.Stat(p)
 		if err != nil {
@@ -165,13 +169,9 @@ func newQRSession(mode string, paths []string, dest string, onChange func()) (*q
 		notify: make(chan struct{}, 1), quit: make(chan struct{})}
 	go s.notifier()
 	if mode == "send" {
-		s.files, s.total = collectFiles(paths)
-		if len(s.files) == 0 {
+		if !s.setFiles(paths) {
+			close(s.quit)
 			return nil, errors.New("No hay nada que enviar (¿carpeta vacía?)")
-		}
-		s.name = filepath.Base(paths[0])
-		if len(paths) > 1 {
-			s.name = fmt.Sprintf("%d archivos", len(s.files))
 		}
 	} else {
 		s.name = filepath.Base(dest)
@@ -179,7 +179,8 @@ func newQRSession(mode string, paths []string, dest string, onChange func()) (*q
 	// Puerto fijo si se puede (el router lo recuerda mejor), si no, cualquiera.
 	var err error
 	host := ""
-	if testMode || qrNoNetwork {
+	local := qrNoNetwork || enPruebas()
+	if testMode || local {
 		host = "127.0.0.1" // en pruebas, sin aviso del firewall
 	}
 	for port := 47832; port < 47842; port++ {
@@ -206,6 +207,8 @@ func newQRSession(mode string, paths []string, dest string, onChange func()) (*q
 	mux.HandleFunc("GET /q/{tok}/dl/{id}", s.guard(s.handleDownload))
 	mux.HandleFunc("POST /q/{tok}/up", s.guard(s.handleUpStart))
 	mux.HandleFunc("PUT /q/{tok}/up/{id}", s.guard(s.handleUpChunk))
+	mux.HandleFunc("GET /q/{tok}/t", s.guard(s.handleTextOut))
+	mux.HandleFunc("POST /q/{tok}/t", s.guard(s.handleTextIn))
 	mux.HandleFunc("GET /q/{tok}/a/{file}", s.guard(s.handleAsset))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -217,16 +220,60 @@ func newQRSession(mode string, paths []string, dest string, onChange func()) (*q
 
 	s.tunnel = newTunnel(cacheDir(), s.nonce, s.changed)
 	s.direct = newDirect(s.nonce, s.changed)
-	if !qrNoNetwork {
+	if !local {
 		go s.tunnel.Start(s.port, "", "")
 		go s.direct.Start(s.port, true, false)
 	}
 	return s, nil
 }
 
+// setFiles pone (o cambia) lo que se manda. Con el menú clásico Windows avisa de los
+// archivos de uno en uno: los que llegan con el enlace ya hecho se añaden y el código es
+// el mismo. false si no hay nada que mandar.
+func (s *qrSession) setFiles(paths []string) bool {
+	files, total := collectFiles(paths)
+	if len(files) == 0 {
+		return false
+	}
+	name := filepath.Base(paths[0])
+	if len(paths) > 1 {
+		name = fmt.Sprintf("%d archivos", len(files))
+	}
+	s.mu.Lock()
+	s.files, s.total, s.name = files, total, name
+	s.mu.Unlock()
+	s.changed()
+	return true
+}
+
+// shared devuelve lo que se manda ahora mismo.
+func (s *qrSession) shared() (files []ShareFile, total int64, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.files, s.total, s.name
+}
+
+// active dice si el móvil está bajando o subiendo algo en este momento.
+func (s *qrSession) active() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.downloads {
+		if !d.Done && !d.Failed {
+			return true
+		}
+	}
+	for _, u := range s.upOrder {
+		if !u.done.Load() && time.Since(time.UnixMilli(u.lastAct.Load())) < 30*time.Second {
+			return true
+		}
+	}
+	return false
+}
+
 const expiredPage = `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#101216;color:#eef0f3;font:16px system-ui;text-align:center"><div><div style="font-size:44px">⏳</div><h2>Este enlace ya no funciona</h2><p style="color:#b3b8c2">Se cerró la ventana en el PC. Pide un QR nuevo.</p></div>`
 
-// qrNoNetwork deja el servidor solo en local, sin túnel ni UPnP (para las pruebas).
+// qrNoNetwork deja el servidor solo en local, sin túnel ni UPnP (para las pruebas). Con
+// TURBOQA puesto pasa lo mismo.
 var qrNoNetwork = false
 
 var loggedCF atomic.Bool // modo prueba: apuntar el enlace una vez
@@ -327,9 +374,10 @@ func (s *qrSession) handleAsset(w http.ResponseWriter, r *http.Request) {
 func (s *qrSession) handleInfo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	host, _ := os.Hostname()
+	files, total, name := s.shared()
 	json.NewEncoder(w).Encode(map[string]any{
-		"mode": s.mode, "name": s.name, "files": s.files, "total": s.total, "pc": host,
-		"zip": len(s.files) > 1,
+		"mode": s.mode, "name": name, "files": files, "total": total, "pc": host,
+		"zip": len(files) > 1,
 	})
 }
 
@@ -451,12 +499,13 @@ func rangeStart(r *http.Request) int64 {
 }
 
 func (s *qrSession) handleFile(w http.ResponseWriter, r *http.Request) {
+	files, _, _ := s.shared()
 	i, err := strconv.Atoi(r.PathValue("i"))
-	if err != nil || i < 0 || i >= len(s.files) {
+	if err != nil || i < 0 || i >= len(files) {
 		http.NotFound(w, r)
 		return
 	}
-	f := s.files[i]
+	f := files[i]
 	fh, err := os.Open(f.Path)
 	if err != nil {
 		http.Error(w, "El archivo ya no está en el PC", http.StatusGone)
@@ -488,8 +537,9 @@ type rangeTracker struct {
 func (t *rangeTracker) Write(b []byte) (int, error) { return t.pw.Write(b) }
 
 func (s *qrSession) handleZip(w http.ResponseWriter, r *http.Request) {
-	entries, size := zipLayout(s.files)
-	name := strings.TrimSuffix(s.name, filepath.Ext(s.name)) + ".zip"
+	files, _, name := s.shared()
+	entries, size := zipLayout(files)
+	name = strings.TrimSuffix(name, filepath.Ext(name)) + ".zip"
 	h := w.Header()
 	h.Set("Content-Type", "application/zip")
 	h.Set("Content-Length", strconv.FormatInt(size, 10))
@@ -788,6 +838,7 @@ type QRState struct {
 	Visits     int           `json:"visits"`
 	Downloads  []qrDownload  `json:"downloads"`
 	Uploads    []qrUploadVew `json:"uploads"`
+	Texts      []qrText      `json:"texts"`
 }
 
 type qrUploadVew struct {
@@ -834,9 +885,10 @@ func qrSVG(text string) string {
 func (s *qrSession) state() QRState {
 	ts := s.tunnel.State()
 	ds := s.direct.State()
-	st := QRState{Mode: s.mode, Name: s.name, Count: len(s.files), Total: s.total, Dest: s.dest,
+	files, total, name := s.shared()
+	st := QRState{Mode: s.mode, Name: name, Count: len(files), Total: total, Dest: s.dest,
 		CFStatus: ts.Status, CFMessage: ts.Message, CFProgress: ts.Progress,
-		DirStatus: ds.Status, DirMessage: ds.Message}
+		DirStatus: ds.Status, DirMessage: ds.Message, Texts: s.textsView(), Downloads: []qrDownload{}, Uploads: []qrUploadVew{}}
 	path := "/q/" + s.token + "/"
 	if ts.Status == "online" && ts.URL != "" {
 		st.Cloudflare = ts.URL + path
@@ -866,15 +918,13 @@ func (s *qrSession) state() QRState {
 // (mode "send") o para recibir en la carpeta del trabajo (mode "receive").
 func (a *App) StartQR(mode string) error {
 	a.stopQR()
+	gen := a.generacion()
 	job := a.currentJob()
 	if job == nil || len(job.Paths) == 0 {
 		return errors.New("No hay nada seleccionado")
 	}
 	var s *qrSession
 	var err error
-	a.mu.Lock()
-	gen := a.gen
-	a.mu.Unlock()
 	var sess atomic.Pointer[qrSession]
 	push := func() {
 		a.mu.Lock()
@@ -902,8 +952,22 @@ func (a *App) StartQR(mode string) error {
 	}
 	sess.Store(s)
 	a.mu.Lock()
-	a.qr = s
+	old := a.qr
+	if a.gen != gen { // la ventana se ha cerrado mientras se preparaba: que no quede abierto
+		old = s
+	} else {
+		a.qr = s
+	}
 	a.mu.Unlock()
+	if old != nil {
+		old.stop()
+	}
+	if old == s {
+		return errors.New("Se ha cerrado la ventana")
+	}
+	if j := a.currentJob(); mode != "receive" && j != nil && len(j.Paths) != len(job.Paths) {
+		s.setFiles(j.Paths) // han llegado más mientras se preparaba
+	}
 	push()
 	return nil
 }

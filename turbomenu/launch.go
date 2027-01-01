@@ -32,7 +32,7 @@ type Job struct {
 
 var actions = map[string]bool{
 	"home": true, "reduce": true, "convert": true, "send": true, "qr": true, "receive": true,
-	"safe": true, "lock": true, "origin": true, "folder": true, "quit": true,
+	"safe": true, "lock": true, "origin": true, "folder": true, "text": true, "rename": true, "quit": true,
 }
 
 func validAction(a string) bool { return actions[a] }

@@ -56,6 +56,21 @@ button.it{width:100%;font:inherit;text-align:left;cursor:pointer}
 @keyframes pl{50%{opacity:.35}}
 .nudge{animation:nd .35s}
 @keyframes nd{25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+.or{display:flex;align-items:center;gap:12px;margin:20px 0 10px;color:var(--dim);font-size:13px}
+.or::before,.or::after{content:"";flex:1;height:1px;background:var(--brd)}
+textarea{width:100%;display:block;min-height:92px;padding:13px 14px;border-radius:5px;border:1px solid var(--brd2);background:var(--panel);color:var(--txt);font:inherit;resize:vertical;outline:none}
+textarea:focus{border-color:var(--txt)}
+textarea::placeholder{color:var(--dim)}
+.tx-b{margin-top:8px}
+.btn[disabled]{opacity:.45}
+.tx{margin-top:8px;padding:13px 14px;border-radius:5px;background:var(--panel);border:1px solid var(--brd)}
+.tx p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto;-webkit-user-select:text;user-select:text}
+.tx div{display:flex;align-items:center;gap:8px;margin-top:10px}
+.tx span{flex:1;font-size:12.5px;color:var(--dim)}
+.tx.err span{color:var(--bad)}
+.tx.back div{margin:0}
+.list:empty{display:none}
+.sm{appearance:none;border:1px solid var(--brd2);border-radius:5px;background:var(--panel2);color:var(--txt);font:inherit;font-size:14px;font-weight:600;min-height:44px;padding:0 16px;display:inline-flex;align-items:center;text-decoration:none;cursor:pointer}
 .center{min-height:60vh;display:grid;place-items:center;text-align:center;color:var(--muted)}
 .spin{width:28px;height:28px;border-radius:50%;border:3px solid rgba(255,255,255,.12);border-top-color:var(--txt);animation:s .8s linear infinite;margin:0 auto 12px}
 @keyframes s{to{transform:rotate(360deg)}}
@@ -79,6 +94,7 @@ button.it{width:100%;font:inherit;text-align:left;cursor:pointer}
 
   fetch(base + "/info").then(r => { if (!r.ok) throw 0; return r.json(); }).then(info => {
     if (info.mode === "receive") receive(info); else send(info);
+    fromPC();
   }).catch(() => { $root.innerHTML = '<div class="center"><div><div style="font-size:42px">⏳</div><h2 style="color:var(--txt)">Este enlace ya no funciona</h2>Se cerró la ventana en el PC.</div></div>'; });
 
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -134,10 +150,113 @@ button.it{width:100%;font:inherit;text-align:left;cursor:pointer}
       if (s === "stuck") {
         bar.style.width = "0";
         txt.innerHTML = "<b>No ha empezado.</b> Mira si el navegador te pide permiso, o vuelve a tocar." +
-          (location.protocol === "http:" ? " Con el enlace Directo, algunos navegadores avisan de que la descarga «no es segura»: elige Conservar o Descargar igualmente." : "");
+          (location.protocol === "http:" ? " Con el enlace «Más rápido», algunos navegadores avisan de que la descarga «no es segura»: elige Conservar o Descargar igualmente." : "");
       }
       if (s === "again") { card.classList.add("nudge"); setTimeout(() => card.classList.remove("nudge"), 400); }
     };
+  }
+
+  // ---------- textos ----------
+  // Copiar funciona también con el enlace sin https, donde el navegador no deja usar el
+  // portapapeles de la forma normal.
+  async function copyText(t) {
+    try { await navigator.clipboard.writeText(t); return true; } catch (_) { }
+    const a = document.createElement("textarea");
+    a.value = t; a.readOnly = true; a.style.cssText = "position:fixed;top:0;left:0;opacity:0;font-size:16px";
+    document.body.appendChild(a); a.select(); a.setSelectionRange(0, t.length);
+    let ok = false; try { ok = document.execCommand("copy"); } catch (_) { }
+    a.remove();
+    return ok;
+  }
+  function card(t, url, say) {
+    const el = document.createElement("div");
+    el.className = "tx";
+    el.innerHTML = '<p></p><div><span></span></div>';
+    el.querySelector("p").textContent = t; el.querySelector("span").textContent = say;
+    const row = el.querySelector("div");
+    if (/^https?:\/\//i.test(url || "")) { const a = document.createElement("a"); a.className = "sm"; a.textContent = "Abrir"; a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; row.appendChild(a); }
+    const b = document.createElement("button");
+    b.className = "sm"; b.textContent = "Copiar";
+    b.onclick = async () => { b.textContent = await copyText(t) ? "Copiado" : "Mantén pulsado el texto"; setTimeout(() => (b.textContent = "Copiar"), 1800); };
+    row.appendChild(b);
+    return el;
+  }
+
+  // Lo que se escribe en el PC. Se le pregunta cada poco, solo con la página a la vista.
+  function fromPC() {
+    const box = document.createElement("div");
+    $root.querySelector(".hero").after(box);
+    let n = 0, busy = false;
+    const ask = async () => {
+      if (busy || document.hidden) return;
+      busy = true;
+      try {
+        const r = await fetch(base + "/t?n=" + n, { cache: "no-store" });
+        if (r.status === 404) clearInterval(every); // la ventana del PC ya no está
+        if (r.ok) {
+          const j = await r.json();
+          for (const t of j.texts || []) box.prepend(card(t.text, t.url, "Desde el PC"));
+          if (typeof j.n === "number") n = j.n;
+        }
+      } catch (_) { } // sin conexión: se vuelve a probar
+      busy = false;
+    };
+    const every = setInterval(ask, 2500);
+    ask();
+    document.addEventListener("visibilitychange", ask);
+  }
+
+  // El cuadro para mandar un texto al PC. Lo que aún no ha llegado se guarda en esta pestaña:
+  // ni un corte ni volver a cargar la página lo pierden.
+  function textBox(place) {
+    const KEY = "texto" + base, MAX = 100000;
+    let st = { draft: "", sent: [] }; // sent: { id, text, ok }
+    try { st = Object.assign(st, JSON.parse(sessionStorage.getItem(KEY) || "{}")); } catch (_) { }
+    const save = () => { try { sessionStorage.setItem(KEY, JSON.stringify(st)); } catch (_) { } };
+    place.innerHTML = '<div class="or">O pega un texto</div><textarea id="tx" aria-label="Texto para el PC" placeholder="Un enlace, una dirección, una nota…"></textarea>' +
+      '<button class="btn ghost tx-b" id="tx-go">' + icUp + '<span>Mandar el texto</span></button><p class="note" id="tx-no" hidden>Es demasiado largo: caben 100.000 letras. Guárdalo en un archivo y mándalo desde arriba.</p><div id="tx-list"></div>';
+    const t = document.getElementById("tx"), go = document.getElementById("tx-go"), list = document.getElementById("tx-list");
+    t.value = st.draft;
+    const upd = () => { // lo que no cabe se dice: cortarlo sería perder el final
+      const big = t.value.length > MAX;
+      document.getElementById("tx-no").hidden = !big;
+      go.disabled = big || !t.value.trim();
+    };
+    t.oninput = () => { st.draft = t.value; save(); upd(); };
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    async function put(m, el) {
+      const say = el.querySelector("span");
+      el.classList.remove("err"); say.textContent = "Mandando…";
+      for (let i = 1; ; i++) {
+        let msg = "";
+        try {
+          const r = await fetch(base + "/t", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: m.id, text: m.text }) });
+          if (r.ok) { m.ok = true; save(); say.textContent = "✓ Está en el PC"; return; }
+          if (![502, 503, 504, 530].includes(r.status)) msg = (await r.json().catch(() => ({}))).error || (r.status === 404 ? "Se ha cerrado la ventana en el PC" : "El PC no lo ha aceptado");
+        } catch (_) { }
+        if (msg) { // no va a cambiar por repetirlo
+          el.classList.add("err"); say.textContent = msg;
+          // Vuelve al cuadro, que no haya que escribirlo otra vez; si ya hay otro, se queda aquí.
+          if (!t.value.trim()) { t.value = st.draft = m.text; upd(); el.classList.add("back"); el.querySelector("p").remove(); el.querySelector("button").remove(); }
+          st.sent = st.sent.filter(x => x !== m); save();
+          return;
+        }
+        say.textContent = i < 6 ? "Sin conexión. Se mandará en cuanto vuelva"
+          : "No se llega al PC. Mira que su ventana siga abierta: se seguirá intentando";
+        await sleep(Math.min(8000, 1000 * i));
+      }
+    }
+    const add = m => { const el = card(m.text, "", ""); list.prepend(el); if (m.ok) el.querySelector("span").textContent = "✓ Está en el PC"; else put(m, el); };
+    go.onclick = () => {
+      if (!t.value.trim()) return;
+      const m = { id: Math.random().toString(36).slice(2) + Date.now().toString(36), text: t.value, ok: false };
+      list.querySelectorAll(".back").forEach(x => x.remove());
+      st.sent.push(m); st.draft = t.value = ""; save(); upd();
+      add(m);
+    };
+    st.sent = st.sent.slice(-20);
+    st.sent.forEach(add);
+    upd();
   }
 
   function send(info) {
@@ -164,6 +283,7 @@ button.it{width:100%;font:inherit;text-align:left;cursor:pointer}
       el.onclick = downloader(base + "/f/" + el.dataset.i, (s, j) => {
         bar.hidden = s === "done" || s === "stuck";
         const pc = j && j.total ? Math.min(100, j.bytes / j.total * 100) : 0;
+        if (s !== "failed" && s !== "again") el.classList.remove("err"); // vuelve a empezar o acaba bien
         if (s === "waiting") { bar.firstChild.style.width = "3%"; sub.textContent = "Empezando…"; }
         if (s === "active") { bar.firstChild.style.width = pc + "%"; sub.textContent = Math.floor(pc) + " % · " + fmt(j.bytes) + " de " + fmt(j.total) + (j.speed ? " · " + fmt(j.speed) + "/s" : ""); }
         if (s === "done") { el.classList.add("done"); go.innerHTML = icOk; sub.textContent = "Descargado · " + orig.replace(/<[^>]+>/g, ""); }
@@ -178,7 +298,8 @@ button.it{width:100%;font:inherit;text-align:left;cursor:pointer}
     $root.innerHTML = '<div class="hero"><h1>Enviar al PC</h1><p>Se guardará en la carpeta «' + esc(info.name) + '» de ' + esc(info.pc || "el PC") + '.</p></div>' +
       '<div class="drop"><div class="big">' + icUp + '</div><b>Elige fotos, vídeos o archivos</b><p>Puedes elegir varios a la vez.</p>' +
       '<label class="btn" for="pick">' + icUp + 'Elegir archivos</label><input id="pick" type="file" multiple></div>' +
-      '<div class="list" id="ups"></div><div class="sum" id="sum" hidden></div>';
+      '<div class="list" id="ups"></div><div class="sum" id="sum" hidden></div><div id="txbox"></div>';
+    textBox(document.getElementById("txbox"));
     const pick = document.getElementById("pick"), ups = document.getElementById("ups"), sum = document.getElementById("sum");
     const queue = []; let running = 0, doneN = 0, totalN = 0, bytesAll = 0, bytesDone = 0;
     const client = Math.random().toString(36).slice(2) + Date.now().toString(36); // esta pestaña

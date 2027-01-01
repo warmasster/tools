@@ -97,6 +97,12 @@ type jpegOut struct {
 // Con reconSide > 0 devuelve también la imagen decodificada, a una escala
 // 1/8, 1/4, 1/2 o 1 cuyo lado mayor llegue al menos a reconSide.
 func encodeJPEG(ctx context.Context, img image.Image, q int, icc []byte, reconSide int) (*jpegOut, error) {
+	return encodeJPEGSharp(ctx, img, q, icc, reconSide, false)
+}
+
+// encodeJPEGSharp: con sharp el color va a toda su resolución (letras y líneas de color).
+func encodeJPEGSharp(ctx context.Context, img image.Image, q int, icc []byte, reconSide int, sharp bool) (*jpegOut, error) {
+	sharp = sharp || q >= 95
 	b := img.Bounds()
 	if b.Dx() > 65535 || b.Dy() > 65535 {
 		return nil, uerr(nil, "La imagen es demasiado grande para JPG (máximo 65535 píxeles por lado)")
@@ -108,14 +114,14 @@ func encodeJPEG(ctx context.Context, img image.Image, q int, icc []byte, reconSi
 		e.planesFill = fillGray
 		_ = m
 	case *image.YCbCr:
-		e.setColor(q >= 95 && m.SubsampleRatio != image.YCbCrSubsampleRatio420)
+		e.setColor(sharp && m.SubsampleRatio != image.YCbCrSubsampleRatio420)
 		e.planesFill = fillYCbCr
 	case *image.NRGBA, *image.RGBA:
-		e.setColor(q >= 95)
+		e.setColor(sharp)
 		e.planesFill = fillRGB
 	default:
 		e.src = toNRGBA(img)
-		e.setColor(q >= 95)
+		e.setColor(sharp)
 		e.planesFill = fillRGB
 	}
 	e.quant[0] = scaleQuant(&stdLumaQ, q)
@@ -193,7 +199,7 @@ func (e *jpegEnc) forStrips(ctx context.Context, n int, fn func(s int)) error {
 		next <- s
 	}
 	close(next)
-	workers := min(runtime.GOMAXPROCS(0), n)
+	workers := min(workers(), n)
 	canceled := false
 	var mu sync.Mutex
 	for range workers {

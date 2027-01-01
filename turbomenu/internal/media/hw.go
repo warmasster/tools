@@ -15,7 +15,7 @@ import (
 var CacheDir string
 
 // Orden de preferencia: NVIDIA, Intel, AMD.
-var hwEncoders = []string{"h264_nvenc", "h264_qsv", "h264_amf"}
+var hwMakers = []string{"_nvenc", "_qsv", "_amf"}
 
 var (
 	hwMu    sync.Mutex
@@ -27,10 +27,15 @@ var (
 // prueba de verdad un fotograma con cada uno (en paralelo, ~0,4 s); después lo
 // recuerda en memoria y en disco. Conviene llamarlo al abrir la ventana.
 func HardwareEncoder(ctx context.Context, ffmpeg string) string {
+	return hardwareFor(ctx, ffmpeg, "h264")
+}
+
+// hardwareFor es lo mismo para "h264", "hevc" o "av1".
+func hardwareFor(ctx context.Context, ffmpeg, codec string) string {
 	if ffmpeg == "" {
 		return ""
 	}
-	key := hwKey(ffmpeg)
+	key := codecKey(ffmpeg, codec)
 	hwMu.Lock()
 	defer hwMu.Unlock()
 	if enc, ok := hwCache[key]; ok {
@@ -41,13 +46,13 @@ func HardwareEncoder(ctx context.Context, ffmpeg string) string {
 		hwCache[key] = enc
 		return enc
 	}
-	ok := make([]bool, len(hwEncoders))
+	ok := make([]bool, len(hwMakers))
 	var wg sync.WaitGroup
-	for i, enc := range hwEncoders {
+	for i, maker := range hwMakers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ok[i] = testEncoder(ctx, ffmpeg, enc)
+			ok[i] = testEncoder(ctx, ffmpeg, codec+maker)
 		}()
 	}
 	wg.Wait()
@@ -55,9 +60,9 @@ func HardwareEncoder(ctx context.Context, ffmpeg string) string {
 		return ""
 	}
 	found := ""
-	for i, enc := range hwEncoders {
+	for i, maker := range hwMakers {
 		if ok[i] {
-			found = enc
+			found = codec + maker
 			break
 		}
 	}
@@ -69,8 +74,8 @@ func HardwareEncoder(ctx context.Context, ffmpeg string) string {
 
 // forgetHardware se usa cuando el codificador por hardware falla en un
 // trabajo real (driver cambiado, GPU ocupada…): a partir de ahí, x264.
-func forgetHardware(ffmpeg string) {
-	key := hwKey(ffmpeg)
+func forgetHardware(ffmpeg, codec string) {
+	key := codecKey(ffmpeg, codec)
 	hwMu.Lock()
 	defer hwMu.Unlock()
 	hwCache[key] = ""
@@ -82,17 +87,21 @@ func forgetHardware(ffmpeg string) {
 func testEncoder(ctx context.Context, ffmpeg, enc string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	pix := "yuv420p"
-	if enc == "h264_qsv" {
-		pix = "nv12"
-	}
 	// Con las mismas opciones que se usan de verdad (algunas GPU antiguas no
 	// admiten todas).
 	args := []string{"-hide_banner", "-nostdin", "-loglevel", "error",
-		"-f", "lavfi", "-i", "color=c=black:s=640x360:r=30", "-frames:v", "2", "-pix_fmt", pix}
-	args = append(args, h264Args(enc, vplan{crf: 23})...)
+		"-f", "lavfi", "-i", "color=c=black:s=640x360:r=30", "-frames:v", "2", "-pix_fmt", pixFor(enc)}
+	args = append(args, encArgs(enc, vplan{crf: 23})...)
 	_, _, err := output(ctx, ffmpeg, append(args, "-f", "null", "-")...)
 	return err == nil
+}
+
+// codecKey: el de H.264 se guarda con la clave de siempre.
+func codecKey(ffmpeg, codec string) string {
+	if codec == "h264" {
+		return hwKey(ffmpeg)
+	}
+	return hwKey(ffmpeg) + "|" + codec
 }
 
 // hwKey identifica el ffmpeg (ruta, tamaño y fecha): si se actualiza, se

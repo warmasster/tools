@@ -3,7 +3,6 @@ package docs
 import (
 	"image"
 	"math"
-	"runtime"
 	"sync"
 )
 
@@ -12,7 +11,7 @@ func parallel(n int, fn func(lo, hi int)) {
 	if n <= 0 {
 		return
 	}
-	w := runtime.GOMAXPROCS(0)
+	w := workers()
 	chunks := w * 4
 	if chunks > n {
 		chunks = n

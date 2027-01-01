@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -31,6 +32,9 @@ var (
 	procGlobalLock         = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock       = kernel32.NewProc("GlobalUnlock")
 	procGlobalSize         = kernel32.NewProc("GlobalSize")
+	procGlobalAlloc        = kernel32.NewProc("GlobalAlloc")
+	procEmptyClipboard     = user32.NewProc("EmptyClipboard")
+	procSetClipboardData   = user32.NewProc("SetClipboardData")
 	procMessageBox         = user32.NewProc("MessageBoxW")
 	procMessageBeep        = user32.NewProc("MessageBeep")
 )
@@ -49,18 +53,31 @@ func msgBox(title, text string, icon uint32) {
 }
 
 func pasteAsFile(dir string) {
+	p, err := pasteInto(dir)
+	if err != nil {
+		msgBox("Pegar como archivo", err.Error(), 0x40)
+		return
+	}
+	if isDesktop(filepath.Dir(p)) {
+		return // en el escritorio aparece solo; abrir una ventana sería un estorbo
+	}
+	selectInExplorer(p, true)
+}
+
+// PasteInto hace lo mismo desde la ventana de inicio y da el archivo creado.
+func (a *App) PasteInto(dir string) (string, error) { return pasteInto(dir) }
+
+func pasteInto(dir string) (string, error) {
 	dir = strings.Trim(dir, `"`)
 	if len(dir) == 2 && dir[1] == ':' { // la raíz de una unidad llega como «E:»
 		dir += `\`
 	}
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-		msgBox("Pegar como archivo", "No se encuentra la carpeta.", 0x10)
-		return
+		return "", errors.New("No se encuentra la carpeta.")
 	}
-	data, ext, base, err := readClipboard()
+	data, ext, base, err := leePortapapeles()
 	if err != nil {
-		msgBox("Pegar como archivo", err.Error(), 0x40)
-		return
+		return "", err
 	}
 	name := fmt.Sprintf("%s %s.%s", base, time.Now().Format("02-01-2006 15.04"), ext)
 	// Nombre libre reservado al crear: dos pegados a la vez no se pisan.
@@ -75,14 +92,10 @@ func pasteAsFile(dir string) {
 		}
 	}
 	if err != nil {
-		msgBox("Pegar como archivo", "No se pudo guardar el archivo:\n"+err.Error(), 0x10)
-		return
+		return "", errors.New("No se ha podido guardar en esa carpeta: " + seguido(porQueNo(err)) + ".")
 	}
 	notifyCreated(p)
-	if isDesktop(dir) {
-		return // en el escritorio aparece solo; abrir una ventana sería un estorbo
-	}
-	selectInExplorer(p, true)
+	return p, nil
 }
 
 func isDesktop(dir string) bool {
@@ -116,8 +129,13 @@ func hasFormat(f uintptr) bool {
 	return r != 0
 }
 
+// leePortapapeles es readClipboard; las pruebas ponen otro: lo copiado de verdad no se toca.
+var leePortapapeles = readClipboard
+
 // readClipboard devuelve el contenido a guardar, su extensión y el nombre base.
 func readClipboard() ([]byte, string, string, error) {
+	runtime.LockOSThread() // el portapapeles es del hilo que lo abre
+	defer runtime.UnlockOSThread()
 	var opened bool
 	for i := 0; i < 10; i++ { // otro programa puede tenerlo abierto un instante
 		if r, _, _ := procOpenClipboard.Call(0); r != 0 {
@@ -180,6 +198,58 @@ func readClipboard() ([]byte, string, string, error) {
 		return nil, "", "", errors.New("Lo copiado son archivos: para eso usa «Pegar» normal.")
 	}
 	return nil, "", "", errors.New("No hay nada copiado que se pueda guardar como archivo.\n\nCopia una captura, un texto o un enlace y vuelve a probar.")
+}
+
+// dropFiles es una lista de archivos como la quiere el portapapeles (DROPFILES).
+func dropFiles(paths []string) []byte {
+	var b bytes.Buffer
+	binary.Write(&b, binary.LittleEndian, [5]uint32{20, 0, 0, 0, 1}) // dónde empieza la lista, sin punto, en Unicode
+	for _, p := range paths {
+		binary.Write(&b, binary.LittleEndian, append(utf16.Encode([]rune(p)), 0))
+	}
+	b.Write([]byte{0, 0})
+	return b.Bytes()
+}
+
+// CopyFiles deja esos archivos copiados, como «Copiar» en el Explorador: luego se pegan en una
+// carpeta o en un chat.
+func (a *App) CopyFiles(paths []string) error {
+	for _, p := range paths {
+		if _, err := os.Stat(p); err != nil {
+			return errors.New("«" + filepath.Base(p) + "» ya no está ahí")
+		}
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	no := errors.New("Otro programa está usando lo copiado. Vuelve a intentarlo")
+	ok := false
+	for i := 0; i < 10 && !ok; i++ {
+		if r, _, _ := procOpenClipboard.Call(a.hwnd); r != 0 {
+			ok = true
+		} else {
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
+	if !ok {
+		return no
+	}
+	defer procCloseClipboard.Call()
+	procEmptyClipboard.Call()
+	data := dropFiles(paths)
+	h, _, _ := procGlobalAlloc.Call(0x2, uintptr(len(data))) // GMEM_MOVEABLE
+	if h == 0 {
+		return no
+	}
+	ptr, _, _ := procGlobalLock.Call(h)
+	if ptr == 0 {
+		return no
+	}
+	copy(unsafe.Slice((*byte)(*(*unsafe.Pointer)(unsafe.Pointer(&ptr))), len(data)), data)
+	procGlobalUnlock.Call(h)
+	if r, _, _ := procSetClipboardData.Call(cfHDROP, h); r == 0 {
+		return no
+	}
+	return nil
 }
 
 func asURL(t string) *url.URL {

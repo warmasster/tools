@@ -39,6 +39,10 @@ type Command struct {
 	Sub []Command
 	// SeparatorBefore pone una línea antes de la entrada.
 	SeparatorBefore bool
+	// TitleFor, si no es nil, da el título según lo elegido.
+	TitleFor func(Selection) string
+	// Group, si no es nil: entre dos entradas a la vista de distinto grupo va una línea.
+	Group func(Selection) int
 }
 
 // Menu es la entrada raíz («Turbo») con su submenú.
@@ -46,6 +50,9 @@ type Menu struct {
 	Title    string
 	Icon     string
 	Commands []Command
+	// Reload, si no es nil, da las entradas cada vez que se abre el menú (en vez de Commands):
+	// el servidor sigue vivo un rato y puede haber cambiado lo que tiene que salir.
+	Reload func() []Command
 }
 
 // Predicados de ayuda para Command.Show.

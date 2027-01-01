@@ -67,6 +67,27 @@ func Targets(path string) []Target {
 	return nil
 }
 
+// CommonTargets son los formatos para varias imágenes a la vez: uno solo se quita si ya lo
+// tienen todas (con JPG y PNG mezclados se ofrecen los dos).
+func CommonTargets(paths []string) []Target {
+	var out []Target
+	seen := map[string]bool{}
+	for _, t := range imageTargets {
+		for _, p := range paths {
+			if !SameFormat(p, t.ID) && !seen[t.ID] {
+				seen[t.ID] = true
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+// SameFormat dice si el archivo ya está en ese formato (.jpeg y .jpg son el mismo).
+func SameFormat(path, target string) bool {
+	return normFormat(lowerExt(path)) == normFormat(target)
+}
+
 // ConvertOptions ajusta una conversión.
 type ConvertOptions struct {
 	Quality  int    `json:"quality"`  // JPG: 1–100 (0 = 90)

@@ -35,6 +35,8 @@ type Info struct {
 	VideoBitrate int64    `json:"videoBitrate"`
 	AudioBitrate int64    `json:"audioBitrate"`
 	Streams      []Stream `json:"streams"`
+
+	start, length float64 // tramo elegido (ver Cut); length 0 = entero
 }
 
 // Stream es una pista del archivo.

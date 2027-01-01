@@ -44,28 +44,39 @@ type storageDeviceNumber struct {
 	PartitionNumber uint32
 }
 
-// Eject expulsa con seguridad una unidad USB (o un CD) por su letra: «E:»,
-// «E:\» o «E». Si Windows lo impide devuelve un *EjectError con el motivo.
-func Eject(drive string) error {
+// CanEject dice si la unidad es de las que se expulsan (nil) o por qué no. No toca nada:
+// se mira antes de ofrecer el botón y de cerrar ningún programa.
+func CanEject(drive string) error {
+	_, err := ejectable(drive)
+	return err
+}
+
+func ejectable(drive string) (target windows.DEVINST, err error) {
 	d := strings.TrimRight(strings.TrimSpace(drive), `\/:`)
 	if len(d) != 1 || !(d[0] >= 'A' && d[0] <= 'Z' || d[0] >= 'a' && d[0] <= 'z') {
-		return errors.New("Unidad no válida.")
+		return 0, errors.New("Unidad no válida.")
 	}
 	letter := strings.ToUpper(d) + ":"
 	if sys := os.Getenv("SystemDrive"); sys != "" && strings.EqualFold(sys, letter) {
-		return errors.New("Es el disco de Windows: no se puede expulsar.")
+		return 0, errors.New("Es el disco de Windows: no se puede expulsar.")
 	}
 	root, _ := windows.UTF16PtrFromString(letter + `\`)
 	switch windows.GetDriveType(root) {
 	case windows.DRIVE_NO_ROOT_DIR, windows.DRIVE_UNKNOWN:
-		return errors.New("No se encuentra la unidad " + letter + ".")
+		return 0, errors.New("No se encuentra la unidad " + letter + ".")
 	case windows.DRIVE_REMOTE:
-		return errors.New("Es una unidad de red: desconéctala desde el Explorador.")
+		return 0, errors.New("Es una unidad de red: desconéctala desde el Explorador.")
 	case windows.DRIVE_RAMDISK:
-		return errors.New("Esta unidad no se puede expulsar.")
+		return 0, errors.New("Esta unidad no se puede expulsar.")
 	}
+	_, target, err = ejectTarget(letter)
+	return target, err
+}
 
-	_, target, err := ejectTarget(letter)
+// Eject expulsa con seguridad una unidad USB (o un CD) por su letra: «E:»,
+// «E:\» o «E». Si Windows lo impide devuelve un *EjectError con el motivo.
+func Eject(drive string) error {
+	target, err := ejectable(drive)
 	if err != nil {
 		return err
 	}
@@ -80,7 +91,7 @@ func Eject(drive string) error {
 			return nil
 		}
 		last = &EjectError{Veto: int(veto), Blocker: windows.UTF16ToString(name)}
-		last.msg = vetoMessage(int(veto), windows.CONFIGRET(r))
+		last.msg = vetoMessage(int(veto), last.Blocker, windows.CONFIGRET(r))
 		time.Sleep(300 * time.Millisecond)
 	}
 	return last
@@ -178,7 +189,10 @@ func devCaps(dev windows.DEVINST) uint32 {
 }
 
 // vetoMessage traduce el motivo de Windows (PNP_VETO_TYPE).
-func vetoMessage(veto int, cr windows.CONFIGRET) string {
+func vetoMessage(veto int, quien string, cr windows.CONFIGRET) string {
+	if strings.ContainsAny(quien, `\&`) {
+		quien = "" // el nombre interno de un aparato no le dice nada a nadie
+	}
 	switch veto {
 	case 0:
 		if cr == windows.CR_REMOVE_VETOED {
@@ -188,8 +202,14 @@ func vetoMessage(veto int, cr windows.CONFIGRET) string {
 	case 2: // PendingClose
 		return "Windows está terminando de cerrar archivos. Vuelve a probar en unos segundos."
 	case 3, 5: // WindowsApp, OutstandingOpen
-		return "Hay programas usando la unidad. Usa «¿Qué lo bloquea?» para verlos."
+		if quien != "" {
+			return "«" + quien + "» está usando la unidad."
+		}
+		return "Aún hay algo usando la unidad."
 	case 4: // WindowsService
+		if quien != "" {
+			return "El servicio «" + quien + "» de Windows está usando la unidad."
+		}
 		return "Un servicio de Windows está usando la unidad."
 	case 6, 7, 11: // Device, Driver, LegacyDriver
 		return "Un controlador del sistema está usando la unidad."

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -37,6 +38,20 @@ func moveNoReplace(from, to string) error {
 		return err
 	}
 	return windows.MoveFileEx(f, t, 0)
+}
+
+// coloca pone algo recién hecho en su sitio sin pisar nada: si mientras tanto ha aparecido
+// otro con ese nombre (dos ventanas a la vez), le busca uno libre. Devuelve dónde ha quedado.
+func coloca(tmp, out string) (string, error) {
+	err := moveNoReplace(tmp, out)
+	for i := 0; i < 20 && errors.Is(err, os.ErrExist); i++ {
+		out = uniquePath(filepath.Dir(out), filepath.Base(out))
+		err = moveNoReplace(tmp, out)
+	}
+	if err != nil {
+		return "", err
+	}
+	return out, nil
 }
 
 var months = []string{"enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"}
@@ -230,12 +245,51 @@ func suggestNames(paths []string) []string {
 	return out
 }
 
+// FolderCheck dice qué pasará con ese nombre de carpeta.
+type FolderCheck struct {
+	Name   string `json:"name"`   // como quedará (sin lo que Windows no deja)
+	Exists bool   `json:"exists"` // ya hay una: se añadirán a ella
+	Free   string `json:"free"`   // el mismo nombre, sin coger
+}
+
+// CheckFolder se pregunta mientras se escribe el nombre.
+func (a *App) CheckFolder(name string) FolderCheck {
+	job := a.currentJob()
+	if job == nil || len(job.Paths) == 0 {
+		return FolderCheck{}
+	}
+	parent, name := filepath.Dir(job.Paths[0]), folderName(name)
+	c := FolderCheck{Name: name}
+	st, err := os.Stat(filepath.Join(parent, name))
+	if err != nil {
+		return c
+	}
+	c.Free = filepath.Base(uniquePath(parent, name))
+	if c.Exists = st.IsDir() && !elegido(job, filepath.Join(parent, name)); !c.Exists {
+		c.Name = c.Free // lo tiene un archivo, o es la propia carpeta elegida
+	}
+	return c
+}
+
+// elegido: esa ruta es de lo que se va a mover (una carpeta no cabe dentro de sí misma).
+func elegido(job *Job, path string) bool {
+	return slices.ContainsFunc(job.Paths, func(p string) bool { return strings.EqualFold(filepath.Clean(p), filepath.Clean(path)) })
+}
+
+func folderName(name string) string {
+	if name = cleanFileName(strings.TrimSpace(name)); name == "" || name == "archivo" {
+		return "Nueva carpeta"
+	}
+	return name
+}
+
 type FolderResult struct {
-	Folder string   `json:"folder"`
-	Moved  []string `json:"moved"` // rutas nuevas
-	From   []string `json:"from"`  // rutas originales (para deshacer)
-	Failed []string `json:"failed"`
-	Errors []string `json:"errors"`
+	Existed bool     `json:"existed"` // ya estaba: se han añadido a ella
+	Folder  string   `json:"folder"`
+	Moved   []string `json:"moved"` // rutas nuevas
+	From    []string `json:"from"`  // rutas originales (para deshacer)
+	Failed  []string `json:"failed"`
+	Errors  []string `json:"errors"`
 }
 
 // MakeFolder crea la carpeta junto a los archivos y los mueve dentro.
@@ -244,19 +298,18 @@ func (a *App) MakeFolder(name string) (*FolderResult, error) {
 	if job == nil || len(job.Paths) == 0 {
 		return nil, errors.New("No hay nada seleccionado")
 	}
-	name = cleanFileName(strings.TrimSpace(name))
-	if name == "" || name == "archivo" {
-		name = "Nueva carpeta"
-	}
+	name = folderName(name)
 	parent := filepath.Dir(job.Paths[0])
 	dst := filepath.Join(parent, name)
-	if st, err := os.Stat(dst); err == nil && !st.IsDir() {
+	st, err := os.Stat(dst)
+	existed := err == nil && st.IsDir() && !elegido(job, dst)
+	if err == nil && !existed {
 		dst = uniquePath(parent, name)
 	}
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return nil, errors.New("No se pudo crear la carpeta: " + err.Error())
 	}
-	res := &FolderResult{Folder: dst}
+	res := &FolderResult{Folder: dst, Existed: existed, Moved: []string{}, From: []string{}, Failed: []string{}, Errors: []string{}}
 	for _, p := range job.Paths {
 		if strings.EqualFold(filepath.Clean(p), filepath.Clean(dst)) {
 			continue
@@ -294,7 +347,7 @@ func (a *App) UndoFolder(_ FolderResult) error {
 		return errors.New("No hay nada que deshacer")
 	}
 	var failed, taken int
-	left := &FolderResult{Folder: r.Folder} // lo que no se ha podido devolver (para reintentar)
+	left := &FolderResult{Folder: r.Folder, Existed: r.Existed} // lo que no se ha podido devolver (para reintentar)
 	for i, to := range r.Moved {
 		if i >= len(r.From) {
 			break
@@ -308,7 +361,9 @@ func (a *App) UndoFolder(_ FolderResult) error {
 			left.Moved, left.From = append(left.Moved, to), append(left.From, r.From[i])
 		}
 	}
-	os.Remove(r.Folder) // solo se borra si está vacía
+	if !r.Existed {
+		os.Remove(r.Folder) // solo se borra si está vacía
+	}
 	notifyChanged(filepath.Dir(r.Folder))
 	if failed > 0 {
 		folderMu.Lock()

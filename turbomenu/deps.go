@@ -95,14 +95,15 @@ func cloudflaredPath() string {
 	return ""
 }
 
-// OpenTurboSETUP abre el instalador para que el usuario añada lo que falta.
+// OpenTurboSETUP abre el instalador, ya en TurboSEND, que es lo que falta cuando se llama.
+// Los TurboSETUP anteriores no conocen «--ver» y se abren como siempre.
 func (a *App) OpenTurboSETUP() bool {
 	p := turboSetupPath()
 	if p == "" {
 		a.OpenURL("https://github.com/warmasster/tools/releases/download/apps/TurboSETUP.exe")
 		return false
 	}
-	exec.Command(p).Start()
+	exec.Command(p, "--ver", "turbosend").Start()
 	return true
 }
 

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -161,7 +162,11 @@ func Convert(ctx context.Context, ffmpeg string, in *Info, target string, opt Co
 	if err != nil {
 		return nil, err
 	}
-	return &Result{Path: p, Size: sz, Encoder: enc, Seconds: time.Since(t0).Seconds()}, nil
+	res := &Result{Path: p, Size: sz, Encoder: enc, Seconds: time.Since(t0).Seconds()}
+	if opt.Start > 0 && t.Kind == "video" && len(streamsOf(in, "subtitle")) > 0 {
+		res.Note = "El trozo va sin los subtítulos del original."
+	}
+	return res, nil
 }
 
 // Códecs que cada contenedor admite tal cual (sin recodificar).
@@ -206,7 +211,10 @@ func convertVideo(ctx context.Context, ffmpeg string, in *Info, t Target, pre []
 			vcodec = s.Codec
 		}
 	}
-	copyVideo := vcopy(vcodec) && in.Container != "gif"
+	// Copiando solo se puede empezar en un fotograma completo: un recorte se rehace (y con él
+	// el sonido, que si no traería lo de antes del corte).
+	cut := slices.Contains(pre, "-ss")
+	copyVideo := vcopy(vcodec) && in.Container != "gif" && !cut
 
 	a := append(append([]string{}, pre...), "-i", in.Path)
 	a = append(a, "-map", "0:"+itoa(vi))
@@ -230,7 +238,7 @@ func convertVideo(ctx context.Context, ffmpeg string, in *Info, t Target, pre []
 		case "webm":
 			keep = s.Codec == "webvtt"
 		}
-		if keep {
+		if keep && !cut { // el que está a medias al empezar el trozo lo descolocaría todo
 			a = append(a, "-map", "0:"+itoa(s.Index))
 			subArgs = append(subArgs, "-c:s:"+itoa(nsub), codec)
 			nsub++
@@ -240,7 +248,7 @@ func convertVideo(ctx context.Context, ffmpeg string, in *Info, t Target, pre []
 	allAudioCopy := true
 	for i, s := range auds {
 		k := "-c:a:" + itoa(i)
-		if acopy(s.Codec) {
+		if acopy(s.Codec) && !cut {
 			a = append(a, k, "copy")
 			continue
 		}
@@ -298,6 +306,9 @@ func convertAudio(ctx context.Context, ffmpeg string, in *Info, t Target, pre []
 	a := append(append([]string{}, pre...), "-i", in.Path)
 	a = append(a, "-map", "0:"+itoa(firstStream(in, "audio")), "-vn", "-sn", "-dn", "-map_metadata", "0")
 	c := in.AudioCodec
+	if slices.Contains(pre, "-ss") {
+		c = "" // un trozo se rehace: copiando empezaría antes del corte
+	}
 	stereo := in.Channels > 2
 	var enc, format string
 	switch t.ID {

@@ -44,6 +44,21 @@ var (
 	procDwmSetWindowAttribute = windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmSetWindowAttribute")
 )
 
+type flashInfo struct {
+	Size    uint32
+	Hwnd    uintptr
+	Flags   uint32
+	Count   uint32
+	Timeout uint32
+}
+
+// flashWindow avisa desde la barra de tareas hasta que se mire la ventana.
+func flashWindow(hwnd uintptr) {
+	fi := flashInfo{Hwnd: hwnd, Flags: 0x2 | 0xC, Count: 3} // FLASHW_TRAY | FLASHW_TIMERNOFG
+	fi.Size = uint32(unsafe.Sizeof(fi))
+	procFlashWindowEx.Call(uintptr(unsafe.Pointer(&fi)))
+}
+
 type point struct{ X, Y int32 }
 type rect struct{ Left, Top, Right, Bottom int32 }
 
@@ -241,6 +256,39 @@ func selectInExplorer(path string, rename bool) {
 	r, _, _ := procSHOpenFolderAndSelect.Call(folder, 1, uintptr(unsafe.Pointer(&items[0])), flags)
 	if r != 0 {
 		explorer(`/select,"` + path + `"`)
+	}
+}
+
+// selectManyInExplorer abre dir con todos esos archivos marcados.
+func selectManyInExplorer(dir string, paths []string) {
+	if len(paths) == 1 {
+		selectInExplorer(paths[0], false)
+		return
+	}
+	pd, _ := windows.UTF16PtrFromString(dir)
+	windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED)
+	folder, _, _ := procILCreateFromPath.Call(uintptr(unsafe.Pointer(pd)))
+	if folder == 0 {
+		selectInExplorer(paths[0], false)
+		return
+	}
+	defer procILFree.Call(folder)
+	var items []uintptr
+	for _, p := range paths {
+		pf, err := windows.UTF16PtrFromString(p)
+		if err != nil {
+			continue
+		}
+		if it, _, _ := procILCreateFromPath.Call(uintptr(unsafe.Pointer(pf))); it != 0 {
+			items = append(items, it)
+			defer procILFree.Call(it)
+		}
+	}
+	if len(items) == 0 {
+		return
+	}
+	if r, _, _ := procSHOpenFolderAndSelect.Call(folder, uintptr(len(items)), uintptr(unsafe.Pointer(&items[0])), 0); r != 0 {
+		selectInExplorer(paths[0], false)
 	}
 }
 

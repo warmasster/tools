@@ -125,17 +125,7 @@ func PDFToImages(ctx context.Context, path, format string, dpi int, progress Pro
 	})
 	if err != nil {
 		cleanup()
-		if err == ErrCanceled {
-			return Result{}, err
-		}
-		msg := psMessage(err)
-		if strings.Contains(msg, "password") {
-			return Result{}, uerr(err, "El PDF está protegido con contraseña")
-		}
-		if strings.HasPrefix(msg, "open") {
-			return Result{}, uerr(err, "Windows no puede abrir este PDF (¿está dañado?)")
-		}
-		return Result{}, uerr(err, "No se han podido convertir las páginas")
+		return Result{}, renderErr(err, "No se han podido convertir las páginas")
 	}
 	res := Result{Before: fileSize(path)}
 	if singleOut != "" {

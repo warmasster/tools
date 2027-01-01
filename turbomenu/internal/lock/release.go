@@ -69,7 +69,7 @@ func closeGently(ctx context.Context, r Result, paths []string) Result {
 	if len(wins) == 0 {
 		r.Status = StatusNeedsForce
 		r.StillLocked = true
-		r.Message = "Este programa no tiene ventana que cerrar. Puedes forzar su cierre o soltar el archivo sin cerrarlo."
+		r.Message = "No tiene ventana que cerrar. Puedes forzar su cierre o soltar el archivo sin cerrarlo."
 		return r
 	}
 	h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)

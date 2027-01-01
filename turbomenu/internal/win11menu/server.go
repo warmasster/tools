@@ -54,6 +54,8 @@ type server struct {
 
 	mu    sync.Mutex
 	cache map[bool]cached // por bg
+	cmds  []Command       // lo último que dio menu.Reload
+	cmdAt time.Time
 }
 
 type cached struct {
@@ -114,6 +116,21 @@ func Serve(m Menu, opt ServeOptions, run func(action string, sel Selection)) err
 	srv.busy.Wait()
 	srv.logf("servidor termina")
 	return nil
+}
+
+// commands son las entradas del menú. Con Reload se piden otra vez si ha pasado un momento:
+// para pintar un solo menú el Explorador pregunta muchas veces seguidas.
+func (s *server) commands() []Command {
+	if s.menu.Reload == nil {
+		return s.menu.Commands
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cmds == nil || time.Since(s.cmdAt) > time.Second {
+		s.cmds = s.menu.Reload()
+	}
+	s.cmdAt = time.Now()
+	return s.cmds
 }
 
 func (s *server) touch() { s.last.Store(time.Now().UnixNano()) }

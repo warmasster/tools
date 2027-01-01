@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"turbomenu/internal/docs"
 	"turbomenu/internal/lock"
 	"turbomenu/internal/shellx"
 )
@@ -30,9 +32,11 @@ type App struct {
 	idleSrv   *pipeServer
 	idleTimer *time.Timer
 	startIdle bool
-	gen       int // cambia con cada trabajo nuevo, para ignorar respuestas viejas
+	canceled  []string // lo que ya estaba hecho del último lote cancelado
+	gen       int      // cambia con cada trabajo nuevo, para ignorar respuestas viejas
 
 	tasks sync.Map // id → context.CancelFunc
+	fits  fitStore // lo ya calculado para «Reducir»
 	qr    *qrSession
 }
 
@@ -73,6 +77,12 @@ func (a *App) startup(ctx context.Context) {
 	}
 	go syncMenu()
 	go migrateSettings()
+	// Lo que se suelta encima de la ventana: la interfaz pregunta qué hacer con ello.
+	runtime.OnFileDrop(ctx, func(x, y int, paths []string) {
+		if len(paths) > 0 {
+			a.emit("dropped", paths)
+		}
+	})
 	go vigilaAvisos(ctx, func(t string) {
 		for a.isIdle() { // escondido no se enseña nada: se espera a la próxima ventana
 			time.Sleep(time.Second)
@@ -91,7 +101,7 @@ func (a *App) domReady(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
-	a.tasks.Range(func(_, v any) bool { v.(context.CancelFunc)(); return true })
+	a.tasks.Range(func(_, v any) bool { v.(*tarea).cancel(); return true })
 	a.stopQR()
 	if a.collector != nil {
 		a.collector.stop()
@@ -106,8 +116,26 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	if a.isIdle() {
 		return false
 	}
+	if a.working() { // se perdería lo que lleva hecho: la ventana pregunta antes
+		if ic, _, _ := procIsIconic.Call(a.hwnd); ic != 0 {
+			bringToFront(a.hwnd) // se cierra desde la barra de tareas: que se vea la pregunta
+		}
+		a.emit("close-ask")
+		return true
+	}
 	go a.Close()
 	return true
+}
+
+// working dice si hay una conversión en marcha o el móvil está pasando algo.
+func (a *App) working() bool {
+	if _, ok := a.tasks.Load("job"); ok {
+		return true
+	}
+	a.mu.Lock()
+	q := a.qr
+	a.mu.Unlock()
+	return q != nil && q.active()
 }
 
 func (a *App) isIdle() bool {
@@ -180,6 +208,14 @@ func (a *App) addPaths(paths []string) {
 		if testMode {
 			appendTestLog(fmt.Sprintf("paths +%d", len(paths)))
 		}
+		// «Pasar al móvil» ya tiene el enlace hecho: se le añaden los que faltaban.
+		a.mu.Lock()
+		s := a.qr
+		all := append([]string(nil), a.job.Paths...)
+		a.mu.Unlock()
+		if s != nil && s.mode == "send" {
+			s.setFiles(all)
+		}
 		a.emit("paths", a.GetJob())
 	}
 }
@@ -198,6 +234,7 @@ func (a *App) Show(w, h int) {
 	if job == nil {
 		return
 	}
+	w, h = aspectoMedida("turbomenu", w), aspectoMedida("turbomenu", h)
 	center := job.Action == "home"
 	x, y := job.X, job.Y
 	if center {
@@ -220,19 +257,23 @@ func (a *App) Show(w, h int) {
 }
 
 // Resize cambia el tamaño de la ventana (p. ej. al pasar a la pantalla de resultado).
-func (a *App) Resize(w, h int) { resizeKeep(a.hwnd, w, h) }
+func (a *App) Resize(w, h int) {
+	resizeKeep(a.hwnd, aspectoMedida("turbomenu", w), aspectoMedida("turbomenu", h))
+}
 
 func (a *App) Minimise() { runtime.WindowMinimise(a.ctx) }
 
 // Close cierra la ventana. El proceso se queda preparado (oculto) un rato para que la
 // siguiente acción se abra al instante.
 func (a *App) Close() {
-	a.tasks.Range(func(k, v any) bool { v.(context.CancelFunc)(); a.tasks.Delete(k); return true })
+	a.tasks.Range(func(k, _ any) bool { a.Cancel(k.(string)); return true })
+	a.fits.reset("")
 	a.stopQR()
 	a.goIdle()
 }
 
 func (a *App) goIdle() {
+	quitaAviso()
 	hideWindow(a.hwnd)
 	a.mu.Lock()
 	a.job = nil
@@ -244,6 +285,8 @@ func (a *App) goIdle() {
 	}
 	a.mu.Unlock()
 	a.emit("reset")
+	time.AfterFunc(2*time.Second, a.sueltaTodo)
+	time.AfterFunc(30*time.Second, a.sueltaTodo) // por si algo tardó en parar
 
 	// Solo un TurboMENU preparado a la vez: si ya hay otro, este sobra.
 	if h, err := dialPipe(pipeName("idle"), 0); err == nil {
@@ -266,6 +309,17 @@ func (a *App) goIdle() {
 		})
 	}
 	a.mu.Unlock()
+}
+
+// sueltaTodo devuelve a Windows la memoria del último trabajo: escondido puede estar horas,
+// y dos fotos grandes son cientos de MB. Si entra otro trabajo, se vuelve a abrir lo que haga falta.
+func (a *App) sueltaTodo() {
+	if !a.isIdle() {
+		return
+	}
+	docs.SueltaFotos()
+	debug.FreeOSMemory()
+	_, _ = sueltaDatos()
 }
 
 // acceptJob recibe un trabajo nuevo estando preparado.
@@ -408,7 +462,8 @@ func (a *App) OpenURL(u string) {
 	}
 }
 func (a *App) CopyText(t string) error {
-	return runtime.ClipboardSetText(a.ctx, t)
+	// Con los finales de línea de Windows: hay programas que sin ellos lo pegan todo seguido.
+	return runtime.ClipboardSetText(a.ctx, strings.ReplaceAll(strings.ReplaceAll(t, "\r\n", "\n"), "\n", "\r\n"))
 }
 
 // PickFolder abre el diálogo de elegir carpeta.
@@ -420,29 +475,47 @@ func (a *App) PickFolder(title, start string) string {
 	return p
 }
 
-// newTask registra una tarea cancelable y devuelve su contexto.
-func (a *App) newTask(id string) context.Context {
-	ctx, cancel := context.WithCancel(context.Background())
-	if old, ok := a.tasks.Swap(id, context.CancelFunc(cancel)); ok {
-		old.(context.CancelFunc)()
-	}
-	return ctx
-}
+// tarea es algo que se puede cancelar.
+type tarea struct{ cancel context.CancelFunc }
 
-func (a *App) endTask(id string) {
-	if v, ok := a.tasks.LoadAndDelete(id); ok {
-		v.(context.CancelFunc)()
+// newTask empieza una tarea: cancela la que hubiera con ese nombre y da el contexto y cómo
+// terminarla. Terminarla solo quita la suya: una ya cancelada que acaba tarde no puede
+// llevarse por delante a la que ha venido después.
+func (a *App) newTask(id string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t := &tarea{cancel}
+	if old, ok := a.tasks.Swap(id, t); ok {
+		old.(*tarea).cancel()
+	}
+	return ctx, func() {
+		a.tasks.CompareAndDelete(id, t)
+		cancel()
 	}
 }
 
 // Cancel detiene una tarea en curso.
-func (a *App) Cancel(id string) { a.endTask(id) }
+func (a *App) Cancel(id string) {
+	if v, ok := a.tasks.LoadAndDelete(id); ok {
+		v.(*tarea).cancel()
+	}
+}
+
+// actual dice si la ventana sigue con lo mismo que cuando se empezó algo.
+func (a *App) actual(gen int) bool { return a.generacion() == gen }
+
+func (a *App) generacion() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.gen
+}
 
 // cleanupLater borra temporales viejos de otras sesiones (listas de rutas, previas…).
 func cleanupLater() {
 	go func() {
 		time.Sleep(5 * time.Second)
 		matches, _ := filepath.Glob(filepath.Join(os.TempDir(), "TurboMENU-*"))
+		more, _ := filepath.Glob(filepath.Join(os.TempDir(), "turbomenu-*")) // las pruebas de «Reducir»
+		matches = append(matches, more...)
 		for _, m := range matches {
 			if st, err := os.Stat(m); err == nil && time.Since(st.ModTime()) > 24*time.Hour {
 				os.RemoveAll(m)

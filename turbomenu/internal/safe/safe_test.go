@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -406,5 +407,46 @@ func TestParseDefender(t *testing.T) {
 	}
 	if versionLess("4.18.26090.9-0", "4.18.26080.4-0") || !versionLess("4.18.9.1-0", "4.18.26080.4-0") {
 		t.Fatal("versiones")
+	}
+}
+
+func TestPorQue(t *testing.T) {
+	now := time.Date(2026, 5, 10, 9, 0, 0, 0, time.Local)
+	ayer := now.AddDate(0, 0, -1).Add(10 * time.Hour)
+	unsigned := &Signature{Status: SignUnsigned, Summary: "Sin firma digital"}
+	signed := &Signature{Status: SignValid, Signer: "Valve", Summary: "Firmado por Valve"}
+	def := &DefenderResult{Available: true, Clean: true, Summary: "Microsoft Defender no encuentra nada"}
+	bad := &DefenderResult{Available: true, Summary: "Microsoft Defender lo detecta como Trojan:Win32/X"}
+	vt := func(m int) *VTReport {
+		r := &VTReport{Found: true, Malicious: m, Total: 70}
+		r.Summary = vtSummary(r)
+		return r
+	}
+	net := &Origin{Marked: true, ZoneID: 3, Created: ayer, Summary: "Llegó de internet, pero el programa que lo guardó no anotó la dirección"}
+	web := &Origin{Marked: true, ZoneID: 3, Site: "a.es", Created: now.AddDate(0, 0, -3), Summary: "Se descargó de a.es"}
+	for _, c := range []struct {
+		name string
+		ev   Evidence
+		want []string
+	}{
+		{"detectado", Evidence{Path: "a.exe", Signature: unsigned, Defender: bad, Origin: net}, []string{"No está firmado y llegó de internet ayer."}},
+		{"detectado dos veces", Evidence{Path: "a.exe", Signature: unsigned, Defender: bad, VirusTotal: vt(40), Origin: web}, []string{"40 de 70 antivirus lo detectan.", "No está firmado y se descargó de a.es hace 3 días."}},
+		{"limpio", Evidence{Path: "a.exe", Signature: signed, Defender: def, VirusTotal: vt(0), Origin: web}, []string{"Está firmado por Valve y se descargó de a.es hace 3 días.", "Microsoft Defender no encuentra nada."}},
+		{"no se sabe", Evidence{Path: "a.exe", Signature: unsigned, Defender: def, Origin: web}, []string{"Llegó hace 3 días.", "Microsoft Defender no encuentra nada, pero sin firma no se sabe quién lo ha hecho."}},
+		{"una foto", Evidence{Path: "a.jpg", Signature: unsigned, Defender: def}, []string{}},
+		{"nada aún", Evidence{Path: "a.exe"}, []string{}},
+	} {
+		v := Judge(c.ev)
+		if got := porque(c.ev, v, now); !slices.Equal(got, c.want) {
+			t.Errorf("%s (%s): %q", c.name, v.Summary, got)
+		}
+		if v.Why == nil {
+			t.Errorf("%s: la ventana recibiría null", c.name)
+		}
+	}
+	for d, want := range map[time.Time]string{now: "hoy", ayer: "ayer", now.AddDate(0, -2, 0): "el 10 de marzo", now.AddDate(-1, 0, 0): "el 10 de mayo de 2025", now.AddDate(0, 0, 2): "", {}: ""} {
+		if g := cuando(d, now); g != want {
+			t.Errorf("%v: %q, quiero %q", d, g, want)
+		}
 	}
 }

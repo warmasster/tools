@@ -28,8 +28,13 @@ type decoded struct {
 	format  string      // jpeg, png, gif, bmp, tiff, webp o la extensión (heic, avif…)
 	img     image.Image // YCbCr, Gray o NRGBA, ya girada según EXIF
 	icc     []byte      // perfil de color del original, si lo hay
+	exif    []byte      // fecha, lugar y cámara del original, si los hay
 	size    int64       // bytes del archivo
 	alpha   bool        // tiene píxeles transparentes
+	deep    bool        // traía más de 8 bits por color: al guardarla se quedan en 8
+	more    string      // por qué no se puede reducir sin perder parte («se mueve»…)
+	left    string      // y qué le falta a lo que se saque de ella
+	sheets  []int       // dónde empieza cada página de un TIFF que tiene varias
 	raw     []byte      // bytes del JPEG original (para meterlo en PDF sin recodificar)
 	rawOK   bool        // raw se puede incrustar tal cual (sin girar, YCbCr/gris)
 	anim    *gif.GIF    // GIF animado (varios fotogramas)
@@ -85,6 +90,26 @@ var imgCache struct {
 	items []*decoded
 }
 
+// SueltaFotos olvida todo lo guardado de las últimas imágenes (abiertas, reescaladas y ya
+// reducidas) y corta la vista previa que hubiera a medias: una de 48 Mpx ocupa casi 200 MB.
+func SueltaFotos() {
+	previewState.Lock()
+	if previewState.cancel != nil {
+		previewState.cancel()
+	}
+	previewState.thumbs = nil
+	previewState.Unlock()
+	imgCache.Lock()
+	imgCache.items = nil
+	imgCache.Unlock()
+	sizedCache.Lock()
+	sizedCache.key, sizedCache.img = "", nil
+	sizedCache.Unlock()
+	encCache.Lock()
+	encCache.key, encCache.e, encCache.view = "", nil, 0
+	encCache.Unlock()
+}
+
 // loadImage abre una imagen (con caché por ruta + fecha + tamaño).
 func loadImage(ctx context.Context, path string) (*decoded, error) {
 	key, size, err := fileKey(path)
@@ -104,9 +129,13 @@ func loadImage(ctx context.Context, path string) (*decoded, error) {
 		return nil, err
 	}
 	d.key, d.size, d.path = key, size, path
+	if ctx.Err() != nil { // ya no la quiere nadie: guardarla sería ocupar memoria para nada
+		return d, nil
+	}
 	imgCache.Lock()
 	imgCache.items = append([]*decoded{d}, imgCache.items...)
 	if len(imgCache.items) > 2 {
+		clear(imgCache.items[2:]) // recortar no basta: seguiría en memoria
 		imgCache.items = imgCache.items[:2]
 	}
 	imgCache.Unlock()
@@ -131,17 +160,124 @@ func decodeFile(ctx context.Context, path string) (*decoded, error) {
 	if nativeFormats[f] {
 		d, err := decodeNative(data, f)
 		if err == nil {
+			d.exif = photoExif(data, f)
+			d.moreThanOne(data, f)
 			return d, nil
 		}
 		// Variantes que Go no entiende (p. ej. TIFF raros): se intenta con Windows.
 		if d2, err2 := decodeWIC(ctx, path, f); err2 == nil {
+			d2.moreThanOne(data, f)
 			return d2, nil
 		} else if err2 == ErrCanceled {
 			return nil, err2
 		}
 		return nil, uerr(err, "La imagen está dañada o no se puede leer")
 	}
-	return decodeWIC(ctx, path, f)
+	d, err := decodeWIC(ctx, path, f)
+	if err == nil {
+		d.exif = photoExif(data, f)
+		d.moreThanOne(data, f)
+	}
+	return d, err
+}
+
+// moreThanOne apunta lo que trae un archivo además de una imagen: las demás páginas de un TIFF
+// escaneado o el movimiento de una pegatina WEBP, un PNG o un AVIF. Aquí solo se lee la
+// primera, así que «reducirlo» sería perder el resto.
+func (d *decoded) moreThanOne(data []byte, format string) {
+	moves := false
+	switch format {
+	case "webp":
+		moves = len(data) > 21 && string(data[12:16]) == "VP8X" && data[20]&2 != 0
+	case "png":
+		for _, c := range pngChunks(data) {
+			if c.typ == "IDAT" {
+				break
+			}
+			moves = moves || c.typ == "acTL" && c.n == 8 && binary.BigEndian.Uint32(data[c.at+8:]) > 1
+		}
+	case "avif":
+		moves = len(data) > 12 && string(data[8:12]) == "avis"
+	case "tiff":
+		if d.sheets = tiffPages(data); len(d.sheets) > 1 {
+			d.more = fmt.Sprintf("Tiene %d páginas, y al reducirla solo quedaría la primera. Para que ocupe menos sin perder ninguna, comprímela en un ZIP.", len(d.sheets))
+			d.left = fmt.Sprintf("Tenía %d páginas: aquí solo está la primera.", len(d.sheets))
+		}
+	}
+	if moves {
+		d.more = "Se mueve, y al reducirla se quedaría quieta. TurboMENU solo sabe reducir los GIF que se mueven."
+	}
+	if moves || d.anim != nil {
+		d.left = "Se movía: aquí está quieta."
+	}
+}
+
+// tiffPages da dónde empieza cada página de un TIFF, sin contar las miniaturas que llevan algunos.
+func tiffPages(t []byte) (at []int) {
+	bo := tiffOrder(t)
+	if bo == nil {
+		return nil
+	}
+	seen := map[int]bool{}
+	for off := int(bo.Uint32(t[4:])); off >= 8 && off+2 <= len(t) && !seen[off]; {
+		seen[off] = true
+		k := int(bo.Uint16(t[off:]))
+		end := off + 2 + k*12
+		if end+4 > len(t) {
+			break
+		}
+		thumb := false
+		for e := off + 2; e < end; e += 12 {
+			thumb = thumb || bo.Uint16(t[e:]) == 254 && bo.Uint32(t[e+8:])&1 != 0
+		}
+		if !thumb {
+			at = append(at, off)
+		}
+		off = int(bo.Uint32(t[end:]))
+	}
+	return at
+}
+
+// sheet lee la página n (desde 0) de un TIFF: se le cambia en la cabecera por cuál empieza.
+func (d *decoded) sheet(ctx context.Context, n int) (image.Image, error) {
+	data, err := os.ReadFile(d.path)
+	if err != nil {
+		return nil, cleanErr(ctx, err, "No se puede leer la imagen")
+	}
+	bo := tiffOrder(data)
+	if bo == nil || n >= len(d.sheets) {
+		return nil, uerr(nil, "No se puede leer la página %d", n+1)
+	}
+	bo.PutUint32(data[4:], uint32(d.sheets[n]))
+	p, err := decodeNative(data, "tiff")
+	if err != nil {
+		return nil, uerr(err, "No se puede leer la página %d", n+1)
+	}
+	return p.img, nil
+}
+
+// KeepsFirst dice qué le falta a lo que se ha sacado de una imagen con varias páginas o que
+// se movía. Vacío si no le falta nada.
+func KeepsFirst(path, target string) string {
+	switch f := normFormat(lowerExt(path)); f {
+	case "webp", "png", "avif", "tiff", "gif":
+		if d, err := loadImage(context.Background(), path); err == nil && target != f {
+			return d.left
+		}
+	}
+	return ""
+}
+
+// OnlyFirst explica por qué una imagen no se puede reducir sin perder parte (tiene más páginas
+// o se mueve). Vacío si no pasa nada.
+func OnlyFirst(path string) string {
+	switch normFormat(lowerExt(path)) {
+	case "webp", "png", "avif", "tiff":
+		if d, err := loadImage(context.Background(), path); err == nil {
+			return d.more
+		}
+	}
+	return ""
 }
 
 func decodeNative(data []byte, f string) (*decoded, error) {
@@ -184,18 +320,68 @@ func decodeNative(data []byte, f string) (*decoded, error) {
 	case "tiff":
 		img, err = tiff.Decode(r)
 	case "webp":
-		img, err = webp.Decode(r)
+		d.icc = webpICC(data)
+		img, err = decodeWebP(data)
 	default:
 		err = fmt.Errorf("formato %s", f)
 	}
 	if err != nil {
 		return nil, err
 	}
+	switch img.(type) {
+	case *image.NRGBA64, *image.RGBA64, *image.Gray16:
+		d.deep = true
+	}
 	img = normalize(img)
 	img = orient(img, orientation)
 	d.img = img
 	d.alpha = hasAlpha(img)
 	return d, nil
+}
+
+// decodeWebP abre un WEBP. Los que pierden calidad guardan el brillo entre 16 y 235, y la
+// librería lo entrega tal cual, como si fuera de 0 a 255: sin estirarlo, los colores
+// salen apagados.
+func decodeWebP(data []byte) (image.Image, error) {
+	img, err := webp.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	var y, c [256]uint8
+	for i := range 256 {
+		y[i] = clampU8(((i-16)*255 + 109) / 219)
+		c[i] = clampU8(((i-128)*255 + 128*224 + 112) / 224)
+	}
+	fix := func(p []uint8, t *[256]uint8) {
+		for i, v := range p {
+			p[i] = t[v]
+		}
+	}
+	switch m := img.(type) {
+	case *image.YCbCr:
+		fix(m.Y, &y)
+		fix(m.Cb, &c)
+		fix(m.Cr, &c)
+	case *image.NYCbCrA:
+		fix(m.Y, &y)
+		fix(m.Cb, &c)
+		fix(m.Cr, &c)
+	}
+	return img, nil
+}
+
+func webpICC(data []byte) []byte {
+	for i := 12; i+8 <= len(data); {
+		n := int(binary.LittleEndian.Uint32(data[i+4:]))
+		if n < 0 || i+8+n > len(data) {
+			return nil
+		}
+		if string(data[i:i+4]) == "ICCP" {
+			return data[i+8 : i+8+n]
+		}
+		i += 8 + n + n%2
+	}
+	return nil
 }
 
 // gifFrame compone el fotograma i del GIF sobre el lienzo completo.
@@ -233,6 +419,7 @@ func drawOver(dst *image.NRGBA, src *image.Paletted) {
 type jpegMeta struct {
 	orientation int
 	icc         []byte
+	exif        []byte // bloque de datos de la foto, sin el «Exif» de delante
 	cmyk        bool
 }
 
@@ -267,6 +454,9 @@ func parseJPEGMeta(data []byte) jpegMeta {
 		case marker == 0xE1 && bytes.HasPrefix(seg, []byte("Exif\x00\x00")):
 			if o := exifOrientation(seg[6:]); o > 0 {
 				m.orientation = o
+			}
+			if m.exif == nil {
+				m.exif = seg[6:]
 			}
 		case marker == 0xE2 && bytes.HasPrefix(seg, []byte("ICC_PROFILE\x00")) && len(seg) > 14:
 			iccParts[int(seg[12])] = seg[14:]

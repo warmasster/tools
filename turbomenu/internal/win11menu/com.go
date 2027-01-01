@@ -187,6 +187,7 @@ type command struct {
 	ref   atomic.Int32
 	cmd   *Command // nil = raíz
 	bg    bool
+	sep   bool // lleva una línea antes
 }
 
 func newCommand(c *Command, bg bool) *command {
@@ -235,6 +236,9 @@ func (o *command) title(s Selection) string {
 		return srv.menu.Title
 	}
 	t := o.cmd.Title
+	if o.cmd.TitleFor != nil {
+		t = o.cmd.TitleFor(s)
+	}
 	if o.cmd.Disabled != nil {
 		if why := o.cmd.Disabled(s); why != "" {
 			t += " (" + why + ")"
@@ -252,7 +256,7 @@ func (o *command) icon() string {
 
 func (o *command) subs() []Command {
 	if o.cmd == nil {
-		return srv.menu.Commands
+		return srv.commands()
 	}
 	return o.cmd.Sub
 }
@@ -310,7 +314,7 @@ func initCommandVtbl() {
 			case s.NonFS || len(s.Paths) == 0:
 				st = ecsHidden
 			case this.cmd == nil:
-				if !anyVisible(srv.menu.Commands, s) {
+				if !anyVisible(srv.commands(), s) {
 					st = ecsHidden
 				}
 			case !this.cmd.visible(s):
@@ -345,7 +349,7 @@ func initCommandVtbl() {
 			if this.cmd == nil || len(this.cmd.Sub) > 0 {
 				f |= ecfHasSubcommands
 			}
-			if this.cmd != nil && this.cmd.SeparatorBefore {
+			if this.sep || this.cmd != nil && this.cmd.SeparatorBefore {
 				f |= ecfSeparatorBefore
 			}
 			*flags = f
@@ -369,14 +373,25 @@ func initCommandVtbl() {
 					list = append(list, &subs[i])
 				}
 			}
+			seps := separators(list, s)
 			srv.logf("EnumSubCommands %s -> %d", this.name(), len(list))
-			e := &enumCmd{vtbl: &enumVtbl, items: list, bg: this.bg}
+			e := &enumCmd{vtbl: &enumVtbl, items: list, seps: seps, bg: this.bg}
 			e.ref.Store(1)
 			keep(e)
 			*out = uintptr(unsafe.Pointer(e))
 			return sOK
 		}),
 	}
+}
+
+// separators dice qué entradas de las que se van a ver llevan una línea antes.
+func separators(list []*Command, s Selection) []bool {
+	out := make([]bool, len(list))
+	for i := 1; i < len(list); i++ {
+		a, b := list[i-1], list[i]
+		out[i] = a.Group != nil && b.Group != nil && a.Group(s) != b.Group(s)
+	}
+	return out
 }
 
 // ---- IEnumExplorerCommand ----
@@ -386,6 +401,7 @@ type enumCmd struct {
 	ref   atomic.Int32
 	mu    sync.Mutex
 	items []*Command
+	seps  []bool
 	pos   int
 	bg    bool
 }
@@ -424,6 +440,7 @@ func initEnumVtbl() {
 			n := 0
 			for n < int(celt) && this.pos < len(this.items) {
 				c := newCommand(this.items[this.pos], this.bg)
+				c.sep = this.seps[this.pos]
 				dst[n] = uintptr(unsafe.Pointer(c))
 				n++
 				this.pos++
@@ -460,7 +477,7 @@ func initEnumVtbl() {
 				return ePointer
 			}
 			this.mu.Lock()
-			e := &enumCmd{vtbl: &enumVtbl, items: this.items, pos: this.pos, bg: this.bg}
+			e := &enumCmd{vtbl: &enumVtbl, items: this.items, seps: this.seps, pos: this.pos, bg: this.bg}
 			this.mu.Unlock()
 			e.ref.Store(1)
 			keep(e)

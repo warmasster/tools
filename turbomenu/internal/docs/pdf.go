@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -183,37 +182,14 @@ type imgCand struct {
 }
 
 func recompressImages(ctx context.Context, pc *model.Context, cfg pdfLevelCfg, progress Progress) error {
-	masks := map[int]bool{}
-	for _, e := range pc.Table {
-		if e == nil || e.Free || e.Object == nil {
-			continue
-		}
-		if sd, ok := e.Object.(types.StreamDict); ok {
-			if ir := sd.IndirectRefEntry("SMask"); ir != nil {
-				masks[ir.ObjectNumber.Value()] = true
-			}
-		}
-	}
-	var cands []imgCand
-	for nr, e := range pc.Table {
-		if e == nil || e.Free || e.Object == nil {
-			continue
-		}
-		sd, ok := e.Object.(types.StreamDict)
-		if !ok {
-			continue
-		}
-		if c, ok := candidate(pc, nr, sd, masks[nr]); ok {
-			cands = append(cands, c)
-		}
-	}
+	cands := pdfImages(pc)
 	if len(cands) == 0 {
 		return nil
 	}
 	var mu sync.Mutex
 	done := 0
 	var firstErr error
-	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	sem := make(chan struct{}, workers())
 	var wg sync.WaitGroup
 	for _, c := range cands {
 		wg.Add(1)
@@ -319,9 +295,8 @@ func candidate(pc *model.Context, nr int, sd types.StreamDict, isMask bool) (img
 	return c, true
 }
 
-// shrinkImage devuelve el nuevo stream de la imagen, o nil si no compensa.
-func shrinkImage(ctx context.Context, c imgCand, cfg pdfLevelCfg) *types.StreamDict {
-	var img image.Image
+// pdfPixels abre una imagen del PDF (nil si no se entiende bien).
+func pdfPixels(c imgCand) image.Image {
 	switch c.filter {
 	case "DCTDecode":
 		m, err := jpeg.Decode(bytes.NewReader(c.sd.Raw))
@@ -344,7 +319,7 @@ func shrinkImage(ctx context.Context, c imgCand, cfg pdfLevelCfg) *types.StreamD
 		if b.Dx() != c.w || b.Dy() != c.h {
 			return nil
 		}
-		img = normalize(m)
+		return normalize(m)
 	case "FlateDecode":
 		sd := c.sd
 		sd.Content = nil
@@ -356,14 +331,22 @@ func shrinkImage(ctx context.Context, c imgCand, cfg pdfLevelCfg) *types.StreamD
 			return nil
 		}
 		if c.comps == 1 {
-			img = &image.Gray{Pix: data[:c.w*c.h], Stride: c.w, Rect: image.Rect(0, 0, c.w, c.h)}
-		} else {
-			m := image.NewNRGBA(image.Rect(0, 0, c.w, c.h))
-			for i, j := 0, 0; i < c.w*c.h*3; i, j = i+3, j+4 {
-				m.Pix[j], m.Pix[j+1], m.Pix[j+2], m.Pix[j+3] = data[i], data[i+1], data[i+2], 255
-			}
-			img = m
+			return &image.Gray{Pix: data[:c.w*c.h], Stride: c.w, Rect: image.Rect(0, 0, c.w, c.h)}
 		}
+		m := image.NewNRGBA(image.Rect(0, 0, c.w, c.h))
+		for i, j := 0, 0; i < c.w*c.h*3; i, j = i+3, j+4 {
+			m.Pix[j], m.Pix[j+1], m.Pix[j+2], m.Pix[j+3] = data[i], data[i+1], data[i+2], 255
+		}
+		return m
+	}
+	return nil
+}
+
+// shrinkImage devuelve el nuevo stream de la imagen, o nil si no compensa.
+func shrinkImage(ctx context.Context, c imgCand, cfg pdfLevelCfg) *types.StreamDict {
+	img := pdfPixels(c)
+	if img == nil {
+		return nil
 	}
 	nw, nh := fitSize(c.w, c.h, cfg.maxSide, 0)
 	resized := nw != c.w || nh != c.h

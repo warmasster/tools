@@ -4,12 +4,12 @@ package main
 // administrador). En Windows 11 sale en «Mostrar más opciones» y con Mayús+clic derecho.
 
 import (
+	"crypto/sha256"
 	"embed"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"golang.org/x/sys/windows/registry"
@@ -18,26 +18,26 @@ import (
 const classesKey = `Software\Classes\`
 const verbName = "TurboMENU"
 
+// raizMenu es dónde cuelga el menú. Las pruebas ponen otra: nunca se toca el registro de verdad.
+var raizMenu = registry.CURRENT_USER
+
+// enPruebas: el QA está mirando. Ni registro, ni avisos de Windows, ni salir a la red.
+func enPruebas() bool { return os.Getenv("TURBOQA") != "" }
+
+func registroIntocable() bool { return enPruebas() && raizMenu == registry.CURRENT_USER }
+
 type menuVerb struct {
 	ID        string // acción (y nombre del icono)
 	Title     string
 	Arg       string // %1 para elementos, %V para el fondo de una carpeta
 	AppliesTo string // condición AQS opcional
-	Needs     string // dependencia: si falta, la entrada no se registra
+	Flags     uint32 // línea antes o después
 }
 
-// Extensiones que «Convertir» sabe tratar.
-func convertibleExts() []string {
-	var out []string
-	for e, k := range kindByExt {
-		switch k {
-		case "video", "audio", "image", "pdf", "doc":
-			out = append(out, e)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
+const (
+	lineaAntes   = 0x20 // ECF_SEPARATORBEFORE
+	lineaDespues = 0x40 // ECF_SEPARATORAFTER
+)
 
 func appliesToExts(exts []string) string {
 	parts := make([]string, len(exts))
@@ -47,39 +47,60 @@ func appliesToExts(exts []string) string {
 	return strings.Join(parts, " OR ")
 }
 
-// menuLayout: dónde va cada submenú y qué lleva.
-func menuLayout() map[string][]menuVerb {
-	conv := appliesToExts(convertibleExts())
-	return map[string][]menuVerb{
-		`*`: {
-			{ID: "reduce", Title: "Reducir tamaño", Arg: "%1"},
-			{ID: "convert", Title: "Convertir", Arg: "%1", AppliesTo: conv},
-			{ID: "send", Title: "Enviar con TurboSEND", Arg: "%1", Needs: "turbosend"},
-			{ID: "qr", Title: "Pasar al móvil", Arg: "%1"},
-			{ID: "safe", Title: "¿Es seguro?", Arg: "%1"},
-			{ID: "lock", Title: "¿Qué lo bloquea?", Arg: "%1"},
-			{ID: "origin", Title: "¿De dónde salió?", Arg: "%1"},
-			{ID: "folder", Title: "Nueva carpeta con esto", Arg: "%1"},
-		},
-		`Directory`: {
-			{ID: "reduce", Title: "Reducir tamaño", Arg: "%1"},
-			{ID: "send", Title: "Enviar con TurboSEND", Arg: "%1", Needs: "turbosend"},
-			{ID: "qr", Title: "Pasar al móvil", Arg: "%1"},
-			{ID: "lock", Title: "¿Qué lo bloquea?", Arg: "%1"},
-			{ID: "folder", Title: "Nueva carpeta con esto", Arg: "%1"},
-		},
-		`Directory\Background`: {
-			{ID: "paste", Title: "Pegar como archivo", Arg: "%V"},
-			{ID: "receive", Title: "Recibir del móvil", Arg: "%V"},
-		},
-		`DesktopBackground`: {
-			{ID: "paste", Title: "Pegar como archivo", Arg: "%V"},
-			{ID: "receive", Title: "Recibir del móvil", Arg: "%V"},
-		},
-		`Drive`: {
-			{ID: "lock", Title: "¿Qué lo bloquea? (para expulsar)", Arg: "%1"},
-		},
+func appliesToDrives(roots []string) string {
+	parts := make([]string, len(roots))
+	for i, r := range roots {
+		parts[i] = `System.ItemPathDisplay:="` + r + `"`
 	}
+	return strings.Join(parts, " OR ")
+}
+
+// sitiosClasico: la clave del registro de cada sitio.
+var sitiosClasico = []struct {
+	root string
+	en   sitio
+}{
+	{`*`, enArchivos}, {`Directory`, enCarpetas}, {`Directory\Background`, enFondo}, {`DesktopBackground`, enFondo}, {`Drive`, enUnidades},
+}
+
+// menuLayout: dónde va cada submenú y qué lleva. fijas son las unidades que no se expulsan.
+func menuLayout(p menuPrefs, turbosend bool, fijas []string) map[string][]menuVerb {
+	out := map[string][]menuVerb{}
+	for _, s := range sitiosClasico {
+		list := menuPara(s.en, p, turbosend)
+		var verbs []menuVerb
+		for i, a := range list {
+			v := menuVerb{ID: a.ID, Title: a.Title, Arg: "%1"}
+			if s.en == enFondo {
+				v.Arg = "%V"
+			}
+			if a.Exts != nil {
+				v.AppliesTo = appliesToExts(a.Exts())
+			}
+			if i > 0 && list[i-1].Grupo != a.Grupo {
+				// La línea va con una que salga siempre: si se esconde, la línea se va con ella.
+				if a.Exts != nil && list[i-1].Exts == nil {
+					verbs[len(verbs)-1].Flags |= lineaDespues
+				} else {
+					v.Flags |= lineaAntes
+				}
+			}
+			if s.en == enUnidades && a.ID == "lock" {
+				v.Title = tituloExpulsar
+				if len(fijas) > 0 {
+					otra := v
+					otra.Title, otra.AppliesTo = tituloUsando, appliesToDrives(fijas)
+					v.AppliesTo = "NOT (" + otra.AppliesTo + ")"
+					verbs = append(verbs, otra)
+				}
+			}
+			verbs = append(verbs, v)
+		}
+		if len(verbs) > 0 {
+			out[s.root] = verbs
+		}
+	}
+	return out
 }
 
 func iconDir() string { return filepath.Join(cacheDir(), "icons") }
@@ -101,93 +122,149 @@ func writeMenuIcons() {
 	}
 }
 
-// registerMenu escribe (o reescribe) todas las entradas.
-func registerMenu(exe string) error {
-	writeMenuIcons()
-	deps := detectDeps()
-	for root, verbs := range menuLayout() {
-		base := classesKey + root + `\shell\` + verbName
-		deleteTree(registry.CURRENT_USER, base)
-		k, _, err := registry.CreateKey(registry.CURRENT_USER, base, registry.ALL_ACCESS)
-		if err != nil {
-			return fmt.Errorf("no se pudo escribir en el registro: %w", err)
+// menuQueToca es el menú clásico que tiene que haber ahora mismo. Con el menú nuevo de
+// Windows 11 puesto solo lleva las unidades, que son lo único que el nuevo no enseña.
+func menuQueToca(soloUnidades bool) map[string][]menuVerb {
+	p, _ := readMenuPrefs()
+	l := menuLayout(p, detectDeps().TurboSEND != "", unidadesFijas())
+	if soloUnidades {
+		for root := range l {
+			if root != `Drive` {
+				delete(l, root)
+			}
 		}
-		k.SetStringValue("MUIVerb", "Turbo")
-		k.SetStringValue("Icon", iconFor("turbo", exe))
-		k.SetStringValue("SubCommands", "")
-		k.Close()
-		n := 0
-		for _, v := range verbs {
-			if v.Needs == "turbosend" && deps.TurboSEND == "" {
-				continue
-			}
-			n++
-			vk, _, err := registry.CreateKey(registry.CURRENT_USER, fmt.Sprintf(`%s\shell\%02d%s`, base, n, v.ID), registry.ALL_ACCESS)
-			if err != nil {
-				return err
-			}
-			vk.SetStringValue("MUIVerb", v.Title)
-			vk.SetStringValue("Icon", iconFor(v.ID, exe))
-			vk.SetStringValue("MultiSelectModel", "Player")
-			if v.AppliesTo != "" {
-				vk.SetStringValue("AppliesTo", v.AppliesTo)
-			}
-			if v.ID == "folder" || v.ID == "send" {
-				// separador visual antes de los grupos
-				vk.SetDWordValue("CommandFlags", 0x20) // ECF_SEPARATORBEFORE
-			}
-			ck, _, err := registry.CreateKey(registry.CURRENT_USER, fmt.Sprintf(`%s\shell\%02d%s\command`, base, n, v.ID), registry.ALL_ACCESS)
-			if err != nil {
-				vk.Close()
-				return err
-			}
-			ck.SetStringValue("", fmt.Sprintf(`"%s" %s "%s"`, exe, v.ID, v.Arg))
-			ck.Close()
-			vk.Close()
+	}
+	return l
+}
+
+// selloMenu resume una lista: si el que hay escrito es otro, hay que rehacerla.
+func selloMenu(exe string, verbs []menuVerb) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s|%+v", exe, verbs))))[:16]
+}
+
+const valorSello = "Lista"
+
+// registerMenu escribe (o reescribe) todas las entradas.
+func registerMenu(exe string, soloUnidades bool) error {
+	if registroIntocable() {
+		return nil
+	}
+	writeMenuIcons()
+	layout := menuQueToca(soloUnidades)
+	for _, s := range sitiosClasico {
+		base := classesKey + s.root + `\shell\` + verbName
+		deleteTree(raizMenu, base)
+		if len(layout[s.root]) == 0 {
+			continue
+		}
+		if err := writeVerbs(base, exe, layout[s.root]); err != nil {
+			return fmt.Errorf("no se pudo escribir en el registro: %w", err)
 		}
 	}
 	shellChanged()
 	return nil
 }
 
+func writeVerbs(base, exe string, verbs []menuVerb) error {
+	k, _, err := registry.CreateKey(raizMenu, base, registry.ALL_ACCESS)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	k.SetStringValue("MUIVerb", "Turbo")
+	k.SetStringValue("Icon", iconFor("turbo", exe))
+	k.SetStringValue("SubCommands", "")
+	for i, v := range verbs {
+		key := fmt.Sprintf(`%s\shell\%02d%s`, base, i+1, v.ID)
+		vk, _, err := registry.CreateKey(raizMenu, key, registry.ALL_ACCESS)
+		if err != nil {
+			return err
+		}
+		vk.SetStringValue("MUIVerb", v.Title)
+		vk.SetStringValue("Icon", iconFor(v.ID, exe))
+		vk.SetStringValue("MultiSelectModel", "Player")
+		if v.AppliesTo != "" {
+			vk.SetStringValue("AppliesTo", v.AppliesTo)
+		}
+		if v.Flags != 0 {
+			vk.SetDWordValue("CommandFlags", v.Flags)
+		}
+		vk.Close()
+		ck, _, err := registry.CreateKey(raizMenu, key+`\command`, registry.ALL_ACCESS)
+		if err != nil {
+			return err
+		}
+		ck.SetStringValue("", fmt.Sprintf(`"%s" %s "%s"`, exe, v.ID, v.Arg))
+		ck.Close()
+	}
+	// Lo último: un menú a medias no lleva sello y se rehace.
+	return k.SetStringValue(valorSello, selloMenu(exe, verbs))
+}
+
 func unregisterMenu() {
-	for root := range menuLayout() {
-		deleteTree(registry.CURRENT_USER, classesKey+root+`\shell\`+verbName)
+	if registroIntocable() {
+		return
+	}
+	for _, s := range sitiosClasico {
+		deleteTree(raizMenu, classesKey+s.root+`\shell\`+verbName)
 	}
 	shellChanged()
 }
 
-// menuInstalled dice si las entradas están y apuntan a este ejecutable.
+// menuInstalled dice si hay alguna entrada que apunte a este ejecutable.
 func menuInstalled(exe string) bool {
-	k, err := registry.OpenKey(registry.CURRENT_USER, classesKey+`*\shell\`+verbName+`\shell\01reduce\command`, registry.QUERY_VALUE)
-	if err != nil {
-		return false
-	}
-	defer k.Close()
-	v, _, _ := k.GetStringValue("")
-	return strings.Contains(strings.ToLower(v), strings.ToLower(exe))
-}
-
-// syncMenu rehace el menú si ha cambiado algo (otra ruta del .exe, TurboSEND instalado
-// o quitado…). Se llama en segundo plano cada vez que se abre una ventana.
-func syncMenu() {
-	exe, err := os.Executable()
-	if err != nil || !menuInstalled(exe) {
-		return // no lo registramos si nadie lo instaló (p. ej. al probar el .exe suelto)
-	}
-	hasSend := false
-	if k, err := registry.OpenKey(registry.CURRENT_USER, classesKey+`*\shell\`+verbName+`\shell`, registry.ENUMERATE_SUB_KEYS); err == nil {
+	for _, s := range sitiosClasico {
+		base := classesKey + s.root + `\shell\` + verbName + `\shell`
+		k, err := registry.OpenKey(raizMenu, base, registry.ENUMERATE_SUB_KEYS)
+		if err != nil {
+			continue
+		}
 		names, _ := k.ReadSubKeyNames(-1)
 		k.Close()
 		for _, n := range names {
-			if strings.HasSuffix(n, "send") {
-				hasSend = true
+			ck, err := registry.OpenKey(raizMenu, base+`\`+n+`\command`, registry.QUERY_VALUE)
+			if err != nil {
+				continue
+			}
+			v, _, _ := ck.GetStringValue("")
+			ck.Close()
+			if strings.Contains(strings.ToLower(v), strings.ToLower(exe)) {
+				return true
 			}
 		}
 	}
-	if hasSend != (detectDeps().TurboSEND != "") {
-		registerMenu(exe)
+	return false
+}
+
+// syncMenu rehace el menú si ha cambiado algo (TurboSEND instalado o quitado, otro disco, una
+// versión con más acciones…). Se llama en segundo plano cada vez que se abre una ventana.
+func syncMenu() {
+	exe, err := os.Executable()
+	if err != nil || registroIntocable() || !menuInstalled(exe) {
+		return // no lo registramos si nadie lo instaló (p. ej. al probar el .exe suelto)
 	}
+	if solo := getSettings().Modern; !menuAlDia(exe, menuQueToca(solo)) {
+		registerMenu(exe, solo)
+	}
+}
+
+func menuAlDia(exe string, layout map[string][]menuVerb) bool {
+	for _, s := range sitiosClasico {
+		want, has := "", ""
+		if v := layout[s.root]; len(v) > 0 {
+			want = selloMenu(exe, v)
+		}
+		if k, err := registry.OpenKey(raizMenu, classesKey+s.root+`\shell\`+verbName, registry.QUERY_VALUE); err == nil {
+			if has, _, err = k.GetStringValue(valorSello); err != nil {
+				has = "?" // de una versión sin sello
+			}
+			k.Close()
+		}
+		if want != has {
+			return false
+		}
+	}
+	return true
 }
 
 func iconFor(id, exe string) string {
@@ -227,11 +304,9 @@ func cliSetup() int {
 	if getSettings().Modern {
 		registerModernMenu(exe) // si falla, vuelve al clásico
 	}
-	if !getSettings().Modern {
-		if err := registerMenu(exe); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
+	if err := registerMenu(exe, getSettings().Modern); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
 	setPrewarm(getSettings().Prewarm)
 	if getSettings().Prewarm {
@@ -262,6 +337,9 @@ const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 
 // setPrewarm activa o quita el arranque oculto al iniciar sesión.
 func setPrewarm(on bool) {
+	if enPruebas() {
+		return
+	}
 	k, _, err := registry.CreateKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
 	if err != nil {
 		return

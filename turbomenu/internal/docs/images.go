@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/klauspost/compress/zlib"
 	"golang.org/x/image/bmp"
@@ -40,6 +41,7 @@ type ImageOptions struct {
 	Scale      int    `json:"scale"`      // escala en % (0 o 100 = tamaño original)
 	Format     string `json:"format"`     // formato de salida (jpg, png, gif…); "" = automático
 	KeepLarger bool   `json:"keepLarger"` // guardar aunque pese más que el original
+	Clean      bool   `json:"clean"`      // sin lugar ni cámara
 }
 
 func (o ImageOptions) quality() int {
@@ -192,7 +194,7 @@ func encodeImage(ctx context.Context, d *decoded, img image.Image, format string
 		if err != nil {
 			return nil, err
 		}
-		out.data, out.view = r.data, r.recon
+		out.data, out.view = withExif(r.data, exifFor(d.exif, out.w, out.h)), r.recon
 	case "png":
 		data, view, err := encodePNG(ctx, img, q, d.icc, wantView)
 		if err != nil {
@@ -360,6 +362,12 @@ func gifPaletted(img image.Image, q int) *image.Paletted {
 	return &image.Paletted{Pix: idx, Stride: w, Rect: image.Rect(0, 0, w, h), Palette: cp}
 }
 
+func encodeGIF(pm *image.Paletted) ([]byte, error) {
+	var buf bytes.Buffer
+	err := gif.Encode(&buf, pm, &gif.Options{NumColors: len(pm.Palette)})
+	return buf.Bytes(), err
+}
+
 // encodeICO genera un icono con varios tamaños (PNG dentro de cada entrada).
 func encodeICO(ctx context.Context, img image.Image) ([]byte, error) {
 	src := toNRGBA(img)
@@ -431,6 +439,14 @@ func ReduceImage(ctx context.Context, path string, opts ImageOptions, progress P
 	if err != nil {
 		return Result{}, err
 	}
+	if d.more != "" {
+		return Result{}, uerr(nil, "%s", strings.TrimSuffix(d.more, "."))
+	}
+	if opts.Clean && len(d.exif) > 0 {
+		c := *d
+		c.key, c.exif = d.key+"|limpio", cleanExif(d.exif)
+		d = &c
+	}
 	progress.set(0.25)
 	q := opts.quality()
 	format := normFormat(opts.Format)
@@ -463,6 +479,10 @@ func ReduceImage(ctx context.Context, path string, opts ImageOptions, progress P
 		return Result{}, err
 	}
 	res.Out = out
+	// Con la fecha del original: si no, la galería la pone en el día de hoy.
+	if st, err := os.Stat(path); err == nil {
+		os.Chtimes(out, time.Now(), st.ModTime())
+	}
 	progress.set(1)
 	return res, nil
 }
@@ -519,6 +539,30 @@ func encodeCached(ctx context.Context, d *decoded, opts ImageOptions, format str
 	encCache.key, encCache.e, encCache.view = key, e, view
 	encCache.Unlock()
 	return e, nil
+}
+
+// SavingQuality es la calidad más alta (por debajo de quality) con la que la imagen pesa al
+// menos un 10 % menos que ahora; 0 si con ninguna.
+func SavingQuality(ctx context.Context, path string, quality, scale int) int {
+	d, err := loadImage(ctx, path)
+	if err != nil || d.anim != nil {
+		return 0
+	}
+	saves := func(q int) bool {
+		o := ImageOptions{Quality: q, Scale: scale}
+		e, err := encodeImage(ctx, d, sizedImage(d, o), autoFormat(d, q), q, 0)
+		return err == nil && int64(len(e.data)) < d.size*9/10
+	}
+	lo, hi := 2, min(quality, 100)/5-1 // de 5 en 5, desde 10
+	best := 0
+	for lo <= hi && ctx.Err() == nil {
+		if mid := (lo + hi + 1) / 2; saves(mid * 5) {
+			best, lo = mid*5, mid+1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return best
 }
 
 // PreviewResult es la vista previa antes/después de una reducción.

@@ -176,6 +176,12 @@ func (a *App) SendStatus(room, bundle string) (map[string]any, error) {
 	return out, err
 }
 
+// OpenTurboSEND lo vuelve a abrir (minimizado) si se ha cerrado con un enlace a medias.
+func (a *App) OpenTurboSEND() error {
+	_, err := ensureTurboSEND()
+	return err
+}
+
 // ShowTurboSEND saca la ventana de TurboSEND (por si el usuario quiere ver el chat).
 func (a *App) ShowTurboSEND(room string) error {
 	c := readControl()

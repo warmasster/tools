@@ -6,7 +6,7 @@ const path = require("path");
 const root = path.join(__dirname, "..", "..");
 const src = fs.readFileSync(path.join(root, "frontend/app.js"), "utf8");
 const P = eval("({" + src.match(/const P = \{([\s\S]*?)\n  \};/)[1] + "})");
-const icons = [["reduce", "shrink"], ["convert", "convert"], ["send", "send"], ["qr", "phone"], ["safe", "shieldOk"], ["lock", "lock"], ["origin", "globe"], ["folder", "folderPlus"], ["paste", "paste"], ["receive", "phoneDown"]];
+const icons = [["reduce", "shrink"], ["convert", "convert"], ["send", "send"], ["qr", "phone"], ["safe", "shieldOk"], ["lock", "lock"], ["origin", "globe"], ["folder", "folderPlus"], ["paste", "paste"], ["receive", "phoneDown"], ["text", "text"], ["rename", "rename"]];
 const sizes = [16, 20, 24, 32, 40, 48, 64];
 const logo = fs.readFileSync(path.join(root, "frontend/logo.svg"), "utf8").replace(/^<svg /, "<svg width=\"100%\" height=\"100%\" ");
 let cells = "";

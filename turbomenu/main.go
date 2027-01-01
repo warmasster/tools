@@ -61,8 +61,8 @@ func main() {
 		return
 	case "refresh":
 		// TurboSETUP lo llama al instalar o quitar otras herramientas.
-		if exe, err := os.Executable(); err == nil && menuInstalled(exe) && !getSettings().Modern {
-			registerMenu(exe)
+		if exe, err := os.Executable(); err == nil && menuInstalled(exe) {
+			registerMenu(exe, getSettings().Modern)
 		}
 		return
 	case "quit":
@@ -149,7 +149,7 @@ func webviewSlot() string {
 
 func runWindow(job *Job, idle bool) {
 	app := NewApp(job, idle)
-	err := wails.Run(&options.App{
+	err := wails.Run(aspectoAplicar("turbomenu", &options.App{
 		Title:            "TurboMENU",
 		Width:            460,
 		Height:           420,
@@ -158,7 +158,7 @@ func runWindow(job *Job, idle bool) {
 		Frameless:        true,
 		StartHidden:      true,
 		BackgroundColour: &options.RGBA{R: 16, G: 18, B: 22, A: 255},
-		AssetServer:      &assetserver.Options{Assets: assets},
+		AssetServer:      &assetserver.Options{Middleware: aspectoServir("turbomenu"), Assets: assets},
 		OnStartup:        app.startup,
 		OnDomReady:       app.domReady,
 		OnShutdown:       app.shutdown,
@@ -171,7 +171,7 @@ func runWindow(job *Job, idle bool) {
 			DisablePinchZoom:    true,
 			WindowClassName:     windowClass,
 		},
-	})
+	}))
 	if err != nil {
 		t, _ := xwin.UTF16PtrFromString("TurboMENU")
 		m, _ := xwin.UTF16PtrFromString("No se pudo abrir TurboMENU:\n\n" + err.Error())

@@ -98,3 +98,38 @@ func TestPredicados(t *testing.T) {
 		t.Error("un submenú sin hijos visibles debe ocultarse")
 	}
 }
+
+// Las líneas salen solo entre lo que se ve y es de distinto grupo.
+func TestLineasDelSubmenu(t *testing.T) {
+	g := func(n int) func(Selection) int { return func(Selection) int { return n } }
+	a, b, c, sin := &Command{Group: g(1)}, &Command{Group: g(1)}, &Command{Group: g(2)}, &Command{}
+	for _, x := range []struct {
+		list []*Command
+		want string
+	}{{[]*Command{a, b, c}, "001"}, {[]*Command{a, c, b}, "011"}, {[]*Command{a, sin, c}, "000"}, {nil, ""}} {
+		got := ""
+		for _, s := range separators(x.list, Selection{}) {
+			got += map[bool]string{true: "1", false: "0"}[s]
+		}
+		if got != x.want {
+			t.Errorf("sale %q, quiero %q", got, x.want)
+		}
+	}
+}
+
+// Con Reload, un cambio en el menú se ve la siguiente vez que se abre, sin releer en cada pregunta.
+func TestEntradasQueCambian(t *testing.T) {
+	n := 0
+	s := &server{menu: Menu{Reload: func() []Command { n++; return make([]Command, n) }}}
+	if len(s.commands()) != 1 || len(s.commands()) != 1 {
+		t.Error("para pintar un solo menú se lee una vez")
+	}
+	s.cmdAt = s.cmdAt.Add(-5e9)
+	if len(s.commands()) != 2 {
+		t.Error("al volver a abrirlo tiene que leerse otra vez")
+	}
+	fijo := &server{menu: Menu{Commands: make([]Command, 4)}}
+	if len(fijo.commands()) != 4 {
+		t.Error("sin Reload valen las de siempre")
+	}
+}
