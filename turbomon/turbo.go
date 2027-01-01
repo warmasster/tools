@@ -27,13 +27,15 @@ var procNtSetSysInfo = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtSetSyste
 
 type turboState struct {
 	prevPlan *windows.GUID
+	pid      uint32
+	prevPrio uint32 // la prioridad que tenía el juego (0 = no se le ha tocado)
 }
 
 func planBackupPath() string { return filepath.Join(dataDir(), "plan-anterior.txt") }
 
 func (a *Agent) turboStart(pid uint32) *turboState {
 	s := getSettings()
-	ts := &turboState{}
+	ts := &turboState{pid: pid}
 	if s.TurboPlan {
 		if cur, err := checks.ActivePlan(); err == nil {
 			if best, ok := checks.BestPlan(); ok && best.GUID != cur.GUID {
@@ -47,8 +49,11 @@ func (a *Agent) turboStart(pid uint32) *turboState {
 		}
 	}
 	if s.TurboPrio {
-		if h, err := windows.OpenProcess(windows.PROCESS_SET_INFORMATION, false, pid); err == nil {
-			windows.SetPriorityClass(h, windows.ABOVE_NORMAL_PRIORITY_CLASS)
+		if h, err := openGame(pid); err == nil {
+			prio := readCfg(h).prio
+			if windows.SetPriorityClass(h, windows.ABOVE_NORMAL_PRIORITY_CLASS) == nil {
+				ts.prevPrio = prio
+			}
 			windows.CloseHandle(h)
 		}
 	}
@@ -59,6 +64,16 @@ func (a *Agent) turboEnd(ts *turboState) {
 	if ts.prevPlan != nil {
 		checks.SetPlan(*ts.prevPlan)
 		os.Remove(planBackupPath())
+	}
+	if ts.prevPrio == 0 {
+		return
+	}
+	// El juego puede seguir abierto (una pausa larga, o se ha quitado el modo Turbo a mitad).
+	if h, err := openGame(ts.pid); err == nil {
+		if readCfg(h).prio == windows.ABOVE_NORMAL_PRIORITY_CLASS { // si es otra, la ha puesto el laboratorio
+			windows.SetPriorityClass(h, ts.prevPrio)
+		}
+		windows.CloseHandle(h)
 	}
 }
 

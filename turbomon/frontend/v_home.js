@@ -8,15 +8,17 @@ function scoreText(r) {
   if (bad) parts.push(`${bad} ${bad === 1 ? "cosa importante" : "cosas importantes"}`);
   if (warn) parts.push(`${warn} ${warn === 1 ? "detalle" : "detalles"}`);
   const t = r.score >= 90 ? "Tu PC está casi a punto" : r.score >= 70 ? "Tu PC va bien, pero puede ir mejor" : "Tu PC puede rendir bastante más";
-  return [t, "Hay " + parts.join(" y ") + " que mejorar. La mayoría se arregla con un clic."];
+  const clic = r.results.filter(x => (x.status === "bad" || x.status === "warn") && x.fix).length;
+  return [t, "Hay " + parts.join(" y ") + " que mejorar." + (!clic ? "" : clic === bad + warn ? ` Se ${clic === 1 ? "arregla" : "arreglan"} con un clic.` : ` ${clic} se ${clic === 1 ? "arregla" : "arreglan"} con un clic.`)];
 }
 
 function overlayCard(s, l) {
   const on = s && s.overlay.on;
   const o = s ? s.overlay : {};
   return `<div class="card ov-card ${on ? "on" : ""}">
-    <div class="ov-top"><div class="t"><b>Overlay en el juego</b><p>${on ? "Puesto: lo verás arriba del juego" : "Quitado"} · <span class="kbd">Ctrl+Alt+O</span> o un clic en el icono de la bandeja</p></div>
-      <button class="sw ${on ? "on" : ""}" data-act="overlay" title="${on ? "Quitar" : "Poner"} el overlay"></button></div>
+    <div class="ov-top"><div class="t"><b>Overlay en el juego</b><p>${on ? "Puesto: lo verás arriba del juego" : "Quitado"} · ${hotkeyName() ? `<span class="kbd">${hotkeyName()}</span> o un clic` : "un clic"} en el icono de la bandeja</p>
+        ${hotkeyBusy() ? `<p class="hot">${hotkeyKey()} lo está usando otro programa. <button class="link" data-act="go" data-arg="settings">Elegir otro</button></p>` : ""}</div>
+      ${sw("overlay", "", on, "Overlay en el juego", {}, "")}</div>
     <div class="ov-opts">
       <button class="chip ${!o.fpsOnly ? "on" : ""}" data-act="ovmode" data-arg="full">Completo</button>
       <button class="chip ${o.fpsOnly ? "on" : ""}" data-act="ovmode" data-arg="fps">Solo FPS</button>
@@ -27,10 +29,15 @@ function overlayCard(s, l) {
 
 function tiles(l) {
   const g = mainGPU(l);
-  const f = l.fps;
+  const f = l.fps, off = fpsOff(l), ses = l.session;
   let fpsTile;
-  if (!f.available) {
-    fpsTile = `<div class="card big dim"><div class="lbl">${IC.fps}FPS</div><div class="v">—</div><div class="row">Necesita permiso una vez</div><div style="margin-top:auto"><button class="btn sm amber" data-act="enablefps">${IC.shield}Activar FPS</button></div></div>`;
+  if (off) {
+    fpsTile = `<div class="card big dim"><div class="lbl">${IC.fps}FPS</div><div class="v">—</div><div class="row">${off.act === "enablefps" ? "Sin permiso" : "Ahora no se pueden medir"}</div></div>`;
+  } else if (ses && !f.isGame) { // jugando, pero mirando esta ventana (Alt+Tab)
+    fpsTile = `<div class="card big"><div class="lbl">${IC.fps}FPS<span class="sub2">${esc(ses.game)}</span></div>
+      <div class="v ${ses.fpsAvg ? fpsCls(ses.fpsAvg) : ""}">${ses.fpsAvg ? n(ses.fpsAvg) : "—"}</div>
+      <div class="row"><span>de media en la partida</span>${ses.low1 ? `<span>1 % bajo <b class="${fpsCls(ses.low1)}">${n(ses.low1)}</b></span>` : ""}</div>
+      <div class="row">En pausa ${ses.paused ? "hasta que vuelvas al juego" : "mientras no tengas el juego delante"}</div></div>`;
   } else if (f.presenting && f.fps > 0) {
     fpsTile = `<div class="card big"><div class="lbl">${IC.fps}FPS<span class="sub2">${esc(f.name || f.exe)}</span></div>
       <div class="v ${fpsCls(f.fps)}">${n(f.fps)}</div>
@@ -70,16 +77,23 @@ function statBox(v, unit, label, cls = "") {
   return `<div class="stat"><b class="${cls}">${v}${unit ? `<small>${unit}</small>` : ""}</b><span>${label}</span></div>`;
 }
 
+// Con las partidas apagadas en Ajustes no se promete que se vayan a guardar.
+const sessionsOff = () => !!(state.settings && !state.settings.sessions);
+const sessionsOffTxt = (pre = "") => `${pre}${pre ? "las" : "Las"} partidas están apagadas en <button class="link" data-act="go" data-arg="settings">Ajustes</button>${pre ? "." : ", así que TurboMON no las apunta."}`;
+
 function gameCard(l) {
   const s = l.session;
   if (s) {
-    return `<div class="card last-game"><div class="card-h"><div class="ic">${IC.game}</div><h2>Jugando ahora</h2><span class="meta">${s.turbo ? "Modo juego Turbo activo" : ""}</span></div>
+    return `<div class="card last-game"><div class="card-h"><div class="ic">${IC.game}</div><h2>${s.paused ? "Partida en pausa" : "Jugando ahora"}</h2><span class="meta">${s.turbo ? "Modo juego Turbo activo" : ""}</span></div>
       <div class="lg-top"><b>${esc(s.game)}</b><span>${dur(s.secs)}</span></div>
       <div class="stats">${statBox(n(s.fpsAvg), "FPS", "de media")}${statBox(n(s.low1), "FPS", "1 % bajo", fpsCls(s.low1))}</div>
-      <div class="note">Al cerrar el juego se guarda en «Partidas» con su gráfica.</div></div>`;
+      <div class="note">${sessionsOff() ? sessionsOffTxt("Esta no quedará apuntada: ") : "Al cerrar el juego se guarda en «Juegos» con su gráfica."}</div></div>`;
   }
   const last = state.sessions && state.sessions[0];
   if (!last) {
+    const off = fpsOff(l);
+    if (sessionsOff() || off) return `<div class="card last-game"><div class="card-h"><div class="ic">${IC.game}</div><h2>Partidas</h2></div>
+      <div class="empty">${sessionsOff() ? sessionsOffTxt() : `Cuando juegues, TurboMON puede apuntar cómo te ha ido (FPS medios, 1 % bajo, temperaturas), pero <b>${off.act === "enablefps" ? "antes hay que darle permiso para ver los FPS" : "ahora mismo no puede ver los FPS"}</b>: sin eso no sabe cuándo hay un juego.`}</div></div>`;
     return `<div class="card last-game"><div class="card-h"><div class="ic">${IC.game}</div><h2>Partidas</h2></div>
       <div class="empty">Cuando juegues, TurboMON apuntará solo cómo te ha ido: <b>FPS medios, el 1 % bajo, CPU, gráfica y temperaturas</b>. No tienes que hacer nada.</div></div>`;
   }

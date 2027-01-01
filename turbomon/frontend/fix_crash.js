@@ -42,9 +42,9 @@ fixPanels.crash = {
     const list = r.incidents.length ? r.incidents.map(i => {
       const open = state.open.has(i.id);
       return `<div class="inc ${i.level} ${open ? "open" : ""}" data-key="${esc(i.id)}">
-        <div class="inc-row" data-act="toggle" data-arg="${esc(i.id)}"><div class="inc-ic ${i.kind}">${KIC[i.kind] || ""}</div>
+        <button class="inc-row" data-act="toggle" data-arg="${esc(i.id)}" aria-expanded="${open}"><div class="inc-ic ${i.kind}">${KIC[i.kind] || ""}</div>
           <div class="t"><b>${esc(i.title)}</b><span>${when(i.time)}${i.app ? " · " + esc(i.app) : ""}${i.count > 1 ? ` · ${i.count} veces seguidas` : ""}</span></div>
-          <span class="chev">${IC.chev}</span></div>
+          <span class="chev">${IC.chev}</span></button>
         <div class="inc-body"><p>${esc(i.cause)}</p>${i.module ? `<p class="dimp">Dónde falló: <b>${esc(i.module)}</b>${i.code ? " · código " + esc(i.code) : ""}</p>` : ""}
           ${i.steps && i.steps.length ? `<ol>${i.steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}</div></div>`;
     }).join("") : `<div class="allgood">${IC.ok}<div><b>Todo tranquilo.</b> En los últimos 60 días no se ha cerrado ningún juego ni se ha colgado la gráfica.</div></div>`;

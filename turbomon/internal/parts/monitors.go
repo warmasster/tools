@@ -22,24 +22,24 @@ var (
 
 // Monitor es una pantalla encendida.
 type Monitor struct {
-	Device     string  `json:"device"` // \\.\DISPLAY1
-	Name       string  `json:"name"`
-	Maker      string  `json:"maker"`
-	Width      int     `json:"width"`
-	Height     int     `json:"height"`
-	Hz         int     `json:"hz"`
-	MaxHz      int     `json:"maxHz"` // a la resolución actual
-	MaxWidth   int     `json:"maxWidth"`
-	MaxHeight  int     `json:"maxHeight"`
-	Inches     float64 `json:"inches"`
-	HDR        bool    `json:"hdr"`   // la admite
-	HDROn      bool    `json:"hdrOn"` // está activada
-	Internal   bool    `json:"internal"`
-	Primary    bool    `json:"primary"`
-	LuidLow    uint32  `json:"-"`
-	LuidHigh   int32   `json:"-"`
-	TargetID   uint32  `json:"-"`
-	devicePath string
+	Device    string  `json:"device"` // \\.\DISPLAY1
+	Name      string  `json:"name"`
+	Maker     string  `json:"maker"`
+	Width     int     `json:"width"`
+	Height    int     `json:"height"`
+	Hz        int     `json:"hz"`
+	MaxHz     int     `json:"maxHz"` // a la resolución actual
+	MaxWidth  int     `json:"maxWidth"`
+	MaxHeight int     `json:"maxHeight"`
+	Inches    float64 `json:"inches"`
+	HDR       bool    `json:"hdr"`   // la admite
+	HDROn     bool    `json:"hdrOn"` // está activada
+	Internal  bool    `json:"internal"`
+	Primary   bool    `json:"primary"`
+	LuidLow   uint32  `json:"-"`
+	LuidHigh  int32   `json:"-"`
+	TargetID  uint32  `json:"-"`
+	Path      string  `json:"-"` // la ruta del aparato: la misma pantalla en la misma salida
 }
 
 // DevMode es DEVMODEW (la parte de pantallas).
@@ -165,7 +165,7 @@ func Monitors() []Monitor {
 		tn := targetName{H: dcHeader{Type: 2, Size: uint32(unsafe.Sizeof(targetName{})), LuidLow: p.TgtLuidLow, LuidHigh: p.TgtLuidHigh, ID: p.TgtID}}
 		if r, _, _ := pDeviceInfo.Call(uintptr(unsafe.Pointer(&tn))); r == 0 {
 			m.Name = windows.UTF16ToString(tn.FriendlyName[:])
-			m.devicePath = windows.UTF16ToString(tn.DevicePath[:])
+			m.Path = windows.UTF16ToString(tn.DevicePath[:])
 		}
 		ci := colorInfo{H: dcHeader{Type: 9, Size: uint32(unsafe.Sizeof(colorInfo{})), LuidLow: p.TgtLuidLow, LuidHigh: p.TgtLuidHigh, ID: p.TgtID}}
 		if r, _, _ := pDeviceInfo.Call(uintptr(unsafe.Pointer(&ci))); r == 0 {
@@ -181,6 +181,8 @@ func Monitors() []Monitor {
 		}
 		m.Width, m.Height, m.Hz = int(cur.PelsWidth), int(cur.PelsHeight), int(cur.Frequency)
 		m.Primary = cur.PosX == 0 && cur.PosY == 0
+		e := readEDID(m.Path)
+		native := false
 		for i := uint32(0); i < 2000; i++ {
 			dm, ok := EnumMode(devp, i)
 			if !ok {
@@ -190,7 +192,11 @@ func Monitors() []Monitor {
 				continue
 			}
 			w, h, f := int(dm.PelsWidth), int(dm.PelsHeight), int(dm.Frequency)
-			if w*h > m.MaxWidth*m.MaxHeight {
+			// El driver también ofrece resoluciones más grandes que la pantalla (DSR, VSR o
+			// las que una tele acepta y encoge): si se sabe la de fábrica, manda ella.
+			if e != nil && e.w > 0 && (w == e.w && h == e.h || w == e.h && h == e.w) {
+				m.MaxWidth, m.MaxHeight, native = w, h, true
+			} else if !native && w*h > m.MaxWidth*m.MaxHeight {
 				m.MaxWidth, m.MaxHeight = w, h
 			}
 			if w == m.Width && h == m.Height && f > m.MaxHz {
@@ -200,7 +206,7 @@ func Monitors() []Monitor {
 		if m.MaxHz == 0 {
 			m.MaxHz = m.Hz
 		}
-		if e := readEDID(m.devicePath); e != nil {
+		if e != nil {
 			m.Maker = e.maker
 			if e.name != "" && (m.Name == "" || strings.HasPrefix(m.Name, "Generic")) {
 				m.Name = e.name
@@ -223,6 +229,7 @@ type edidInfo struct {
 	maker  string
 	name   string
 	inches float64
+	w, h   int // resolución de fábrica (0 si no lo dice)
 }
 
 // Fabricantes por su código PNP de tres letras.
@@ -271,6 +278,10 @@ func parseEDID(b []byte) *edidInfo {
 	}
 	if wcm, hcm := float64(b[21]), float64(b[22]); wcm > 0 && hcm > 0 {
 		e.inches = math.Round(math.Hypot(wcm, hcm)/2.54*10) / 10
+	}
+	// El primer modo detallado es el de fábrica (así lo manda la norma).
+	if d := b[54:72]; d[0] != 0 || d[1] != 0 {
+		e.w, e.h = int(d[2])|int(d[4]&0xF0)<<4, int(d[5])|int(d[7]&0xF0)<<4
 	}
 	for d := 54; d+18 <= 126; d += 18 {
 		if b[d] == 0 && b[d+1] == 0 && b[d+3] == 0xFC { // nombre del monitor

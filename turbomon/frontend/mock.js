@@ -1,7 +1,9 @@
 // Datos de muestra para ver la interfaz en un navegador (sin Wails).
 // ?nofps  → como si no hubiera permiso para medir FPS
 // ?nogame → sin juego abierto
+// ?atajo  → el atajo del overlay lo tiene otro programa
 // ?mal    → un PC con varias cosas mal configuradas
+// ?abre   → como si se hubiera pulsado el aviso de una partida
 (function () {
   if (window.go && window.go.main) return;
   const q = new URLSearchParams(location.search);
@@ -28,9 +30,11 @@
   const hist = { cpu: [], gpu: [], ram: [], fps: [], gpuTemp: [], cpuTemp: [], vram: [], disk: [], net: [] };
   let t = 0;
   let settings = {
-    overlay: { on: true, fpsOnly: false, corner: "ti", scale: 100, opacity: 88, gameOnly: false, low1: true, frameMs: false, cpu: true, cpuTemp: true, gpu: true, gpuTemp: true, ram: true, vram: true, clock: false, power: false, hotkey: true },
+    overlay: { on: true, fpsOnly: false, corner: "ti", scale: 100, opacity: 88, gameOnly: false, low1: true, frameMs: false, cpu: true, cpuTemp: true, gpu: true, gpuTemp: true, ram: true, vram: true, clock: false, power: false, ping: false, hotkey: true, hotkeyKey: "O", free: false, x: 0, y: 0, combo: "Ctrl+Alt+O", modeCombo: "" },
     sessions: true, turboMode: true, turboPlan: true, turboPrio: true, turboStandby: true, welcomed: true,
+    summary: "mal", warn: false, warnVram: true, warnTemp: true, warnCpu: true, warnDisk: true, segments: false, segCombo: "Ctrl+Alt+T", noStartup: false,
   };
+  let abre = q.has("abre") ? "3" : "", arranca = true;
   const wave = (a, b, s) => a + (b - a) * (0.5 + 0.5 * Math.sin(t / s)) + (Math.random() - 0.5) * (b - a) * 0.15;
   function live() {
     t++;
@@ -54,9 +58,10 @@
       diskRead: wave(0, 40e6, 3), diskWrite: wave(0, 8e6, 4), diskBusy: wave(0, 8, 3), netDown: wave(2e3, 900e3, 4), netUp: wave(1e3, 120e3, 5),
       battery: -1, plugged: true, uptime: 7200 + t, full: true,
       fps: { available: !noFPS, reason: noFPS ? "medir los FPS necesita permiso de administrador" : "", pid: 4242, exe: game ? "cyberpunk2077.exe" : "chrome.exe", name: game ? "Cyberpunk 2077" : "Google Chrome", isGame: game, presenting: game && !noFPS, fps: noFPS ? 0 : fps, low1: game && !noFPS ? Math.round(fps * 0.71) : 0, frameMs: fps ? Math.round(100000 / fps) / 100 : 0, maxMs: 21.4 },
-      session: game && !noFPS ? { game: "Cyberpunk 2077", secs: 2710 + t, fpsAvg: 131.4, low1: 92.6, turbo: true } : null,
+      session: game && !noFPS ? { game: "Cyberpunk 2077", exe: "cyberpunk2077.exe", secs: 2710 + t, fpsAvg: 131.4, low1: 92.6, turbo: settings.turboMode, gov: !!settings.governor, paused: false } : null,
       hist: JSON.parse(JSON.stringify(hist)),
-      agent: { version: "1.0.0", elevated: !noFPS, cpu: 0.08, memMB: 26.4, overlay: settings.overlay.on, histBytes: 48213, sessions: 6, task: !noFPS, hotkey: true, startedAgo: 9000 },
+      agent: { version: "1.0.0", elevated: !noFPS, cpu: 0.08, memMB: 26.4, overlay: settings.overlay.on, histBytes: 48213, sessions: 6, task: !noFPS, hotkey: settings.overlay.hotkey, hotkeyBusy: q.has("atajo") && settings.overlay.hotkey && settings.overlay.combo === "Ctrl+Alt+O", modeBusy: false, segBusy: false, startedAgo: 9000 },
+      open: abre || undefined,
     };
   }
   const R = (id, group, title, status, value, detail, extra) => Object.assign({ id, group, title, status, value, detail, weight: 5 }, extra || {});
@@ -126,6 +131,31 @@
   sessions[2].stutter = { secs: 3122, hitches: 160, stutterSecs: 140, perMin: 3.1, worst: 98.4, period: 60, periodFit: 81, suspects: [{ kind: "proc", name: "iCUE (Corsair)", share: 71, lift: 9.8, hits: 99 }] };
   sessions[0].path = "C:\\Juegos\\Cyberpunk 2077\\bin\\x64\\Cyberpunk2077.exe";
   sessions[1].gpuDriver = "566.36"; sessions[0].gpuDriver = "572.16"; sessions[2].gpuDriver = "566.36"; sessions[6].gpuDriver = "566.36"; sessions[7].gpuDriver = "566.36";
+  sessions[0].note = "con DLSS en Calidad";
+  sessions[0].segments = [{ n: 1, at: 620, secs: 74, fpsAvg: 121.8, low1: 84.2, low01: 70, hitches: 2, cpu: 47, gpu: 97, cpuTemp: 66, gpuTemp: 68 }, { n: 2, at: 1905, secs: 81, fpsAvg: 137.5, low1: 98.6, low01: 81, hitches: 0, cpu: 45, gpu: 96, cpuTemp: 65, gpuTemp: 67 }];
+  // Los arreglos: qué había antes de cada uno, para poder deshacerlo.
+  let arreglos = [], aPrueba = null;
+  const textoDe = { "hz:\\\\.\\DISPLAY1": "60 Hz → 165 Hz", plan: "Economizador → Alto rendimiento", gamemode: "desactivado → activado", dvr: "grabando siempre → desactivado", mouse: "activada → desactivada" };
+  function nota() {
+    let s = 100;
+    rep.results.forEach(r => { if (r.status === "bad") s -= r.weight; if (r.status === "warn") s -= r.weight / 2; });
+    rep.score = Math.max(0, Math.round(s));
+    return rep;
+  }
+  function arregla(id) {
+    const r = rep.results.find(r => r.fix === id);
+    const a = { id: "a" + Date.now(), check: r.id, title: r.title, text: textoDe[id] || "cambiado", at: Date.now() / 1000 | 0, state: "puesto", _antes: Object.assign({}, r) };
+    Object.assign(r, { status: "ok", fix: "", value: "Arreglado" });
+    arreglos.unshift(a);
+    return Object.assign({}, nota(), { hecho: a });
+  }
+  function deshaz(a) {
+    const r = rep.results.find(r => r.id === a.check);
+    if (r && a._antes) Object.assign(r, a._antes);
+    arreglos = arreglos.filter(x => x !== a);
+    return nota();
+  }
+  if (q.has("mal")) arreglos.push({ id: "viejo", check: "cpu_max", title: "Procesador sin límite", text: "80 % → 100 %", at: now - 86400 - 3600, state: "puesto" }, { id: "tocado", check: "startup:chat", title: "Chat", text: "Ya no arranca con Windows", at: now - 9 * 86400, state: "cambiado", now: "arranca con Windows" });
   let procs = [
     { name: "Google Chrome", exe: "chrome.exe", count: 31, cpu: 3.2, memMB: 2140, canKill: true },
     { name: "Cyberpunk 2077", exe: "cyberpunk2077.exe", count: 1, cpu: 41.5, memMB: 9820, canKill: true },
@@ -167,42 +197,73 @@
   };
   let stab = null;
   const gp = [], ip = [];
-  let bloatSt = null;
+  let bloatOld = bad ? { running: false, phase: "done", pct: 100, idle: 18.1, down: 214.0, up: 96.5, downMbps: 92, upMbps: 11, grade: "D", at: now0 - 86400 } : null; // la última que se hizo
+  let bloatSt = bloatOld;
   let thefts = q.has("mal") ? [{ time: now0 - 3600 * 5, game: "Cyberpunk 2077", exe: "ravcpl64.exe", name: "Realtek HD Audio Manager", idleMs: 8000 }, { time: now0 - 86400 * 2, game: "Counter-Strike 2", exe: "ravcpl64.exe", name: "Realtek HD Audio Manager", idleMs: 12000 }, { time: now0 - 86400 * 6, game: "Cyberpunk 2077", exe: "steamwebhelper.exe", name: "Steam", idleMs: 30000 }] : [];
   let profiles = { "cyberpunk2077.exe": { name: "Cyberpunk 2077", lockCursor: true, borderless: false } };  const wait = (v, ms) => new Promise(r => setTimeout(() => r(JSON.parse(JSON.stringify(v))), ms || 60));
   window.go = { main: { App: {
-    Live: () => wait(live(), 30),
+    Live: () => { const l = live(); abre = ""; return wait(l, 30); },
     Settings: () => wait(settings),
     SaveSettings: s => { settings = s; return wait(settings); },
     SetOverlay: on => { settings.overlay.on = on; return wait(settings); },
     Purge: () => wait({ ok: true, freed: 6.3 * GB }, 500),
-    Sessions: () => wait(sessions.map(s => Object.assign({}, s, { series: undefined }))),
+    Sessions: () => wait(sessions.filter(s => (profiles[s.exe.toLowerCase()] || {}).kind !== "no").map(s => Object.assign({}, s, { series: undefined }))),
     Session: id => wait(sessions.find(s => s.id === id)),
     DeleteSession: id => { sessions = sessions.filter(s => s.id !== id); return wait(null); },
     ClearSessions: () => { sessions = []; return wait(null); },
     Checks: () => wait(rep, 400),
-    Fix: id => { rep.results.forEach(r => { if (r.fix === id) { r.status = "ok"; r.fix = ""; r.value = "Arreglado"; } }); let s = 100; rep.results.forEach(r => { if (r.status === "bad") s -= r.weight; if (r.status === "warn") s -= r.weight / 2; }); rep.score = Math.round(s); return wait(rep, 500); },
+    Fix: id => {
+      if (!/^(hz|res):/.test(id)) return wait(arregla(id), 500);
+      const f = rep.results.find(r => r.fix === id);
+      aPrueba = { id };
+      return wait({ results: [], score: 0, prueba: { title: f.title, text: textoDe[id] || "", secs: 15, undo: false } }, 300);
+    },
+    KeepScreen: ok => { const p = aPrueba; aPrueba = null; return wait(ok && p ? (p.undo ? deshaz(p.undo) : arregla(p.id)) : rep, 300); },
+    Arreglos: () => wait(arreglos.map(a => Object.assign({}, a, { _antes: undefined }))),
+    UndoFix: (id, force) => {
+      const a = arreglos.find(x => x.id === id);
+      if (a.state === "cambiado" && !force) return wait({ results: [], score: 0, pregunta: `Después del arreglo alguien lo ha cambiado (ahora: ${a.now}). ¿Lo dejo como estaba antes de TurboMON (arranca con Windows)?` }, 200);
+      if (/^monitor_/.test(a.check)) { aPrueba = { undo: a }; return wait({ results: [], score: 0, prueba: { title: a.title, text: a.text.split(" → ").reverse().join(" → "), secs: 15, undo: true } }, 300); }
+      return wait(deshaz(a), 400);
+    },
+    NoteSession: (id, note) => { const s = sessions.find(s => s.id === id); s.note = note.trim() || undefined; return wait(Object.assign({}, s, { series: undefined })); },
+    OpenPrograms: () => wait([{ exe: "chrome.exe", name: "Google Chrome", game: false }, { exe: "cyberpunk2077.exe", name: "Cyberpunk 2077", game: true }, { exe: "emulador.exe", name: "Emulador", game: false }], 200),
+    Startup: () => wait(arranca),
+    SetStartup: on => { arranca = on; return wait(null, 200); },
+    DropFPS: () => wait(null, 600),
+    PauseHotkeys: () => wait(null),
+    CheckCombo: s => (/^(Ctrl\+|Alt\+|Mayús\+)*[A-Z0-9]$/.test(s) && s.split("+").length < 3 ? Promise.reject("con una letra o un número hacen falta dos de Ctrl, Alt y Mayús: si no, dejarías de poder usarla en los demás programas")
+      : /^(Mayús\+)?(Supr|Inicio|Fin|RePág|AvPág|Num \d)$/.test(s) ? Promise.reject("esa tecla necesita Ctrl o Alt delante: si no, dejaría de funcionar en los demás programas") : wait(s)),
+    CopyImage: () => wait(null, 200),
+    SaveImage: () => wait("Cyberpunk 2077.png", 200),
+    SaveData: () => wait("Cyberpunk 2077.csv", 200),
     Processes: () => wait(procs.map(p => Object.assign({}, p, { cpu: Math.max(0, p.cpu + (Math.random() - .5) * 2) }))),
     KillGroup: exe => { procs = procs.filter(p => p.exe !== exe); return wait(3); },
     EnableFPS: () => wait(null, 800),
     QuitAgent: () => wait(null),
+    OpenAgent: () => wait(null, 300),
+    RetryFPS: () => wait(null, 500),
     Version: () => wait("1.0.0"),
     Components: () => wait(comps, 200),
-    StartDiskTest: d => { diskTest = { running: true, disk: d, phase: "write", pct: 0, results: diskTest.results }; const t0 = Date.now(); const tick = () => { const p = (Date.now() - t0) / 30; if (p < 100) { diskTest.phase = "write"; diskTest.pct = p; } else if (p < 200) { diskTest.phase = "read"; diskTest.pct = p - 100; } else { diskTest.running = false; diskTest.results[d] = d === 1 ? { read: 212, write: 198 } : { read: 1517, write: 1484 }; return; } setTimeout(tick, 100); }; tick(); return wait(null); },
+    StartDiskTest: d => { diskTest = { running: true, disk: d, phase: "write", pct: 0, results: diskTest.results }; const t0 = Date.now(); const mio = diskTest; const tick = () => { if (diskTest !== mio) return; const p = (Date.now() - t0) / 30; if (p < 100) { diskTest.phase = "write"; diskTest.pct = p; } else if (p < 200) { diskTest.phase = "read"; diskTest.pct = p - 100; } else { diskTest.running = false; diskTest.results[d] = d === 1 ? { read: 212, write: 198, at: Date.now() / 1000 | 0 } : { read: 1517, write: 1484, at: Date.now() / 1000 | 0 }; return; } setTimeout(tick, 100); }; tick(); return wait(null); },
     DiskTest: () => wait(diskTest),
+    StopDiskTest: () => { diskTest = { running: false, results: diskTest.results }; return wait(diskTest); },
     Crashes: () => wait(crashes, 300),
     Net: () => { const p = (b) => b + Math.random() * 4; gp.push(p(23)); ip.push(p(19)); if (gp.length > 60) { gp.shift(); ip.shift(); } return wait({ active: true, elevated: !noFPS, wifiOff: false, game: noGame ? undefined : "Cyberpunk 2077", server: noGame ? undefined : { addr: "185.50.104.12:27015", udp: true, noPing: false }, gamePing: { last: gp[gp.length - 1], avg: 24.1, p95: 31, jitter: 2.3, loss: 0, count: gp.length, hist: gp }, inetPing: { last: ip[ip.length - 1], avg: 20.2, p95: 24, jitter: 1.2, loss: 0, count: ip.length, hist: ip }, procs: [{ name: "Cyberpunk 2077", exe: "cyberpunk2077.exe", down: 42000, up: 18000, game: true }, ...(q.has("mal") ? [{ name: "Steam", exe: "steam.exe", down: 38e6, up: 120000 }] : []), { name: "Discord", exe: "discord.exe", down: 12000, up: 9000 }, { name: "Google Chrome", exe: "chrome.exe", down: 3500, up: 1200 }] }); },
-    StartBloat: () => { const t0 = Date.now(); bloatSt = { running: true, phase: "idle", pct: 0 }; const tick = () => { const s = (Date.now() - t0) / 1000; bloatSt.live = 19 + Math.random() * 3 + (s > 6 ? (s < 14 ? 140 : 60) : 0); bloatSt.pct = Math.min(100, s / 22 * 100); bloatSt.phase = s < 6 ? "idle" : s < 14 ? "down" : "up"; if (s >= 22) { bloatSt = { running: false, phase: "done", pct: 100, idle: 19.4, down: 162.3, up: 71.0, downMbps: 287, upMbps: 48, grade: "C" }; return; } setTimeout(tick, 200); }; tick(); return wait(null); },
+    StartBloat: () => { const t0 = Date.now(); bloatSt = { running: true, phase: "idle", pct: 0 }; const tick = () => { if (!bloatSt || !bloatSt.running) return; const s = (Date.now() - t0) / 1000; bloatSt.live = 19 + Math.random() * 3 + (s > 6 ? (s < 14 ? 140 : 60) : 0); bloatSt.pct = Math.min(100, s / 22 * 100); bloatSt.phase = s < 6 ? "idle" : s < 14 ? "down" : "up"; if (s >= 22) { bloatSt = { running: false, phase: "done", pct: 100, idle: 19.4, down: 162.3, up: 71.0, downMbps: 287, upMbps: 48, grade: "C", at: Date.now() / 1000 | 0 }; bloatOld = bloatSt; return; } setTimeout(tick, 200); }; tick(); return wait(null); },
     Bloat: () => wait(bloatSt),
+    StopBloat: () => { bloatSt = bloatOld; return wait(null); },
     Thefts: () => wait(thefts),
     ClearThefts: () => { thefts = []; return wait(null); },
     StartupInfo: exes => wait(Object.fromEntries(exes.map(e => [e, e === "ravcpl64.exe"]))),
-    DisableStartup: () => wait(null, 300),
+    DisableStartup: exe => { arreglos.unshift({ id: "n" + Date.now(), check: "startup:" + exe, title: exe.replace(/\.exe$/, ""), text: "Ya no arranca con Windows", at: Date.now() / 1000 | 0, state: "puesto" }); return wait(null, 300); },
     Profiles: () => wait(profiles),
     SaveProfile: (exe, p) => { profiles[exe] = p; return wait(profiles); },
     Stutter: () => wait(stutterData),
     Noise: () => wait({ state: noiseSt }),
-    StartNoise: () => { const t0 = Date.now(); const cores = Array.from({ length: 16 }, (_, i) => ({ id: i, phys: i < 12 ? i >> 1 : 6 + (i - 12), class: i < 12 ? 1 : 0 })); noiseSt = { running: true, pct: 0, current: 0, cores, deep: !noFPS, drivers: [] }; const tick = () => { const k = Math.floor((Date.now() - t0) / 350); for (let i = 0; i < Math.min(k, 16); i++) { const c = noiseSt.cores[i]; if (c.done) continue; c.done = true; c.stolen = i === 0 ? 4.81 : i === 1 ? 2.94 : i === 13 ? 1.56 : 0.05 + Math.random() * 0.3; c.maxUs = i === 1 ? 1340 : i === 0 ? 102 : 30 + Math.random() * 200; c.dpc = i === 0 ? 4.18 : 0.2; c.isr = i === 0 ? 1.49 : 0.1; c.level = c.stolen >= 3 || c.maxUs >= 2000 ? "bad" : c.stolen >= 1 || c.maxUs >= 500 ? "warn" : "ok"; if (i === 0) { c.worstDrv = "nvlddmkm.sys"; c.worstDrvUs = 1240; } } noiseSt.pct = Math.min(100, k / 16 * 100); noiseSt.current = Math.min(k, 15); if (k >= 16) { noiseSt.running = false; noiseSt.at = Date.now() / 1000 | 0; if (!noFPS) noiseSt.drivers = [{ file: "nvlddmkm.sys", desc: "Driver de la gráfica NVIDIA", count: 48210, totalMs: 212.4, maxUs: 1240, over500: 12, level: "warn" }, { file: "ndis.sys", desc: "Red (Windows)", count: 9312, totalMs: 31.2, maxUs: 286, level: "ok" }, { file: "storport.sys", desc: "Discos (Windows)", count: 5120, totalMs: 12.9, maxUs: 141, level: "ok" }, { file: "HDAudBus.sys", desc: "Audio de la placa", count: 2210, totalMs: 4.1, maxUs: 88, level: "ok" }]; else noiseSt.deepErr = "para saber qué driver es, hace falta el permiso de administrador"; return; } setTimeout(tick, 150); }; tick(); return wait({ state: noiseSt }); },    Prefetch: () => wait({ "cyberpunk2077.exe": { disk: "nvme", learned: 0 }, "bg3.exe": { disk: "hdd", learned: 1.3 * GB, files: 412, runs: 3, lastWarm: { at: Date.now() / 1000 - 3 * 86400 | 0, bytes: 1.3 * GB, secs: 14.2 } }, "cs2.exe": { disk: "ssd", learned: 0, learning: false } }),
+    StartNoise: () => { const t0 = Date.now(); const cores = Array.from({ length: 16 }, (_, i) => ({ id: i, phys: i < 12 ? i >> 1 : 6 + (i - 12), class: i < 12 ? 1 : 0 })); noiseSt = { running: true, pct: 0, current: 0, cores, deep: !noFPS, drivers: [] }; const mio = noiseSt; const tick = () => { if (noiseSt !== mio) return; const k = Math.floor((Date.now() - t0) / 350); for (let i = 0; i < Math.min(k, 16); i++) { const c = noiseSt.cores[i]; if (c.done) continue; c.done = true; c.stolen = i === 0 ? 4.81 : i === 1 ? 2.94 : i === 13 ? 1.56 : 0.05 + Math.random() * 0.3; c.maxUs = i === 1 ? 1340 : i === 0 ? 102 : 30 + Math.random() * 200; c.dpc = i === 0 ? 4.18 : 0.2; c.isr = i === 0 ? 1.49 : 0.1; c.level = c.stolen >= 3 || c.maxUs >= 2000 ? "bad" : c.stolen >= 1 || c.maxUs >= 500 ? "warn" : "ok"; if (i === 0) { c.worstDrv = "nvlddmkm.sys"; c.worstDrvUs = 1240; } } noiseSt.pct = Math.min(100, k / 16 * 100); noiseSt.current = Math.min(k, 15); if (k >= 16) { noiseSt.running = false; noiseSt.at = Date.now() / 1000 | 0; if (!noFPS) noiseSt.drivers = [{ file: "nvlddmkm.sys", desc: "Driver de la gráfica NVIDIA", count: 48210, totalMs: 212.4, maxUs: 1240, over500: 12, level: "warn" }, { file: "ndis.sys", desc: "Red (Windows)", count: 9312, totalMs: 31.2, maxUs: 286, level: "ok" }, { file: "storport.sys", desc: "Discos (Windows)", count: 5120, totalMs: 12.9, maxUs: 141, level: "ok" }, { file: "HDAudBus.sys", desc: "Audio de la placa", count: 2210, totalMs: 4.1, maxUs: 88, level: "ok" }]; else noiseSt.deepErr = "para saber qué driver es, hace falta el permiso de administrador"; return; } setTimeout(tick, 150); }; tick(); return wait({ state: noiseSt }); },
+    StopNoise: () => { noiseSt = null; return wait({ state: noiseSt }); },
+    Prefetch: () => wait({ "cyberpunk2077.exe": { disk: "nvme", learned: 0 }, "bg3.exe": { disk: "hdd", learned: 1.3 * GB, files: 412, runs: 3, lastWarm: { at: Date.now() / 1000 - 3 * 86400 | 0, bytes: 1.3 * GB, secs: 14.2 } }, "cs2.exe": { disk: "ssd", learned: 0, learning: false } }),
     Lab: () => wait(labSt),
     LabAction: b => { if (b.action === "start") { const k = labSt.knobs.find(k => k.id === b.knob); if (noGame) labSt.pending = { knob: b.knob, title: k.title, pairs: 14 }; else { const t0 = Date.now(); labSt.run = { knob: b.knob, title: k.title, game: "Cyberpunk 2077", block: 1, blocks: 28, pct: 0, left: 644 }; const tick = () => { if (!labSt.run) return; const s = (Date.now() - t0) / 1000 * 40; labSt.run.pct = Math.min(100, s / 560 * 100); labSt.run.block = Math.min(28, 1 + Math.floor(s / 20)); labSt.run.left = Math.max(0, 644 - s); if (s >= 560) { labSt.history.unshift({ id: "x" + Date.now(), exe: "cyberpunk2077.exe", game: "Cyberpunk 2077", knob: b.knob, title: k.title, start: Date.now() / 1000 | 0, result: { pairs: 14, verdict: "same", fps: { a: 101.2, b: 101.6, delta: 0.3, p: 0.71 }, low1: { a: 64, b: 63.1, delta: -1.1, p: 0.6 }, stutter: { a: 1.1, b: 1.2, delta: 0.1, p: 0.8 }, diffs: [2.1, -1.4, 0.3, -3.2, 1.8, -0.6, 2.5, -2.2, 0.9, -1.1, 0.4, -0.2, 1.3, -1.9] } }); labSt.run = null; return; } setTimeout(tick, 250); }; tick(); } } else if (b.action === "stop") { labSt.run = null; labSt.pending = null; } else if (b.action === "apply") { const r = labSt.history.find(r => r.id === b.id); if (r) r.applied = b.on; } else if (b.action === "delete") { labSt.history = labSt.history.filter(r => r.id !== b.id); } return wait(labSt); },    Stability: () => wait({ state: stab }),
     StartStability: () => { const t0 = Date.now(); const th = 16; stab = { running: true, phase: "single", pct: 0, current: 0, ramMB: 2048, cores: Array.from({ length: th }, (_, i) => ({ logical: i, errors: 0, items: 0 })) }; const tick = () => { const s = (Date.now() - t0) / 1000; if (s < 16 * 0.6) { const c = Math.floor(s / 0.6); stab.current = c; for (let i = 0; i < c; i++) stab.cores[i].items = 1800; stab.pct = c / 16 * 60; } else if (s < 14) { stab.phase = "all"; stab.cores.forEach(c => c.items = 4200); stab.pct = 60 + (s - 9.6) / 4.4 * 25; } else if (s < 17) { stab.phase = "ram"; stab.pct = 85 + (s - 14) / 3 * 15; } else { stab.running = false; stab.phase = "done"; stab.finished = Date.now() / 1000 | 0; if (location.search.includes("mal")) stab.cores[7].errors = 3; return; } setTimeout(tick, 200); }; tick(); return wait({ state: stab }); },

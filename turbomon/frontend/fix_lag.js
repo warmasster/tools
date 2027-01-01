@@ -10,10 +10,17 @@ const gradeTxt = {
 };
 const gradeCls = g => ({ "A+": "good", "A": "good", "B": "good", "C": "hot", "D": "vhot", "F": "vhot" })[g] || "";
 
+// bloatBad: por qué no vale una prueba de conexión («» si vale). Sin carga no se sabe nada.
+function bloatBad(b) {
+  if (!b || b.running) return "";
+  return b.error || (b.grade && !(b.downMbps > 0 && b.upMbps > 0) ? "No se ha podido llenar la conexión, así que no se sabe si aguanta una descarga." : "");
+}
+
 fixPanels.lag = {
   title: "Me va con lag",
   sub: "El ping de verdad, qué programa usa internet mientras juegas y si tu conexión aguanta descargas.",
   load: async open => {
+    if (!state.bloat) try { state.bloat = await App.Bloat(); render(); } catch (e) { } // la nota de la última vez
     if (open || state.sub.fix === "lag") {
       try { state.net = await App.Net(); } catch (e) { }
       if (!state.comps) loadComps();
@@ -23,7 +30,7 @@ fixPanels.lag = {
     }
   },
   status: () => {
-    const b = state.bloat;
+    const b = bloatBad(state.bloat) ? null : state.bloat;
     if (b && b.grade && ["C", "D", "F"].includes(b.grade)) return { level: "warn", text: `Tu conexión: nota ${b.grade} con descargas` };
     const nt = state.net;
     if (nt && nt.inetPing && nt.inetPing.loss > 3) return { level: "warn", text: `Se pierden paquetes (${n(nt.inetPing.loss, 1)} %)` };
@@ -61,25 +68,28 @@ fixPanels.lag = {
     let bloat;
     if (b && b.running) {
       bloat = `<div class="bloat-run"><div class="bloat-live"><b>${b.live ? n(b.live) : "—"}</b><span>ms ahora</span></div><div class="t"><b>${{ idle: "Midiendo el ping en reposo…", down: "Descargando a tope…", up: "Subiendo a tope…" }[b.phase] || "Midiendo…"}</b>${pctBar(b.pct)}</div></div>`;
+    } else if (bloatBad(b)) {
+      bloat = `<div class="bloat-res"><div class="grade">?</div><div class="t"><b>No se ha podido medir</b><p>${esc(bloatBad(b).replace(/^No se ha podido medir: /, "").replace(/^./, c => c.toUpperCase()))}</p></div></div>`;
     } else if (b && b.grade) {
+      const lost = v => (v >= 1 ? ` · <b class="vhot">${n(v)} % perdidos</b>` : "");
       const [gt, gd] = gradeTxt[b.grade] || ["", ""];
       bloat = `<div class="bloat-res"><div class="grade ${gradeCls(b.grade)}">${esc(b.grade)}</div><div class="t"><b>${gt}</b><p>${gd}</p>
-          <div class="bl-nums"><div><b>${n(b.idle)}</b><span>ms en reposo</span></div><div><b class="${b.down - b.idle > 60 ? "vhot" : ""}">${n(b.down)}</b><span>ms descargando (${n(b.downMbps)} Mbps)</span></div><div><b class="${b.up - b.idle > 60 ? "vhot" : ""}">${n(b.up)}</b><span>ms subiendo (${n(b.upMbps)} Mbps)</span></div></div></div></div>
+          <div class="bl-nums"><div><b>${n(b.idle)}</b><span>ms en reposo</span></div><div><b class="${b.down - b.idle > 60 ? "vhot" : ""}">${n(b.down)}</b><span>ms descargando (${n(b.downMbps)} Mbps)${lost(b.downLoss)}</span></div><div><b class="${b.up - b.idle > 60 ? "vhot" : ""}">${n(b.up)}</b><span>ms subiendo (${n(b.upMbps)} Mbps)${lost(b.upLoss)}</span></div></div></div></div>
+        ${b.at ? `<p class="note">Medida ${dia(b.at)}.</p>` : ""}
         ${["C", "D", "F"].includes(b.grade) ? `<div class="note"><b>Cómo se arregla:</b> en la configuración del router busca «QoS», «SQM» o «Gestión de ancho de banda» y actívalo (pon la velocidad un 10 % por debajo de la que te da tu operador). Si no lo tiene, limita las descargas de Steam (Configuración &gt; Descargas &gt; Limitar el ancho de banda) mientras juegas.</div>` : ""}`;
     } else {
       bloat = `<p class="sub" style="margin:0 0 12px">Mide el ping en reposo, descargando a tope y subiendo a tope (unos 25 segundos). Si sube mucho, cualquier descarga de fondo te mete lag. Usa unos cientos de MB de datos.</p>`;
     }
-    if (b && b.error) bloat += `<div class="note hot">${esc(b.error)}</div>`;
     const wifi = def && def.kind === "wifi" ? `<div class="card mt"><div class="card-h"><div class="ic">${PIC.wifi}</div><h2>Juegas por wifi</h2><span class="meta">${esc([def.wifiStd, def.wifiBand, def.wifiSignal ? "señal " + def.wifiSignal + " %" : ""].filter(Boolean).join(" · "))}</span></div>
         <div class="opt"><div class="t"><b>Apagar la búsqueda de redes mientras juegas</b><p>Windows busca redes wifi cada minuto, y cada búsqueda mete un salto de ping de 100-300 ms. TurboMON la apaga solo durante la partida y la vuelve a encender al acabar.</p></div>
-          <button class="sw sm ${state.settings && state.settings.wifiNoScan ? "on" : ""}" data-act="flag" data-arg="wifiNoScan"></button></div>
+          ${sw("flag", "wifiNoScan", state.settings && state.settings.wifiNoScan, "Apagar la búsqueda de redes mientras juegas")}</div>
         ${nt && nt.wifiOff ? `<div class="chips">${chipOk("Apagada ahora (estás jugando)")}</div>` : ""}</div>` : "";
     return `${tiles}
       <div class="card mt"><div class="card-h"><div class="ic">${IC.net}</div><h2>Qué usa internet ahora</h2></div>
         <div class="netps">${procList}</div>
         ${hog ? `<div class="part-note warn">${IC.warn}<span><b>${esc(hog.name)}</b> está moviendo ${rate(hog.down + hog.up)}: si juegas online, eso te sube el ping. Ciérralo o páusalo mientras juegas.</span></div>` : ""}</div>
       <div class="card mt"><div class="card-h"><div class="ic">${IC.fps}</div><h2>¿Aguanta tu conexión una descarga?</h2>
-        ${b && b.running ? "" : `<button class="btn sm primary" data-act="bloat">${b && b.grade ? "Repetir" : "Hacer la prueba"}</button>`}</div>${bloat}</div>
+        ${b && b.running ? `<button class="btn sm ghost" data-act="bloatstop">Parar</button>` : `<button class="btn sm primary" data-act="bloat">${b && (b.grade || b.error) ? "Repetir" : "Hacer la prueba"}</button>`}</div>${bloat}</div>
       ${wifi}`;
   },
 };
@@ -94,5 +104,9 @@ Object.assign(actions, {
   bloat: async () => {
     try { await App.StartBloat(); } catch (e) { return toast(errMsg(e), true); }
     pollBloat();
+  },
+  bloatstop: async () => {
+    try { await App.StopBloat(); } catch (e) { return toast(errMsg(e), true); }
+    toast("Prueba parada");
   },
 });

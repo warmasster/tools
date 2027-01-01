@@ -41,7 +41,7 @@ type State struct {
 	Pct       float64      `json:"pct"`
 	Current   int          `json:"current"` // hilo que se está probando
 	Cores     []CoreResult `json:"cores"`
-	RAMMB     int          `json:"ramMB"`
+	RAMMB     int          `json:"ramMB"` // la probada (0 = no se ha podido probar)
 	RAMErrors int          `json:"ramErrors"`
 	Started   int64        `json:"started"`
 	Finished  int64        `json:"finished"`
@@ -222,8 +222,15 @@ func (t *Test) run(o Options) {
 	// Fase 3: RAM.
 	if !t.stop.Load() && o.RAMMB > 0 {
 		t.set(func(s *State) { s.Phase = "ram"; s.Pct = 85 })
-		errs := t.ramTest(o.RAMMB, o.Threads, func(p float64) { t.set(func(s *State) { s.Pct = 85 + p*15 }) })
-		t.set(func(s *State) { s.RAMErrors = errs })
+		errs, ok := t.ramTest(o.RAMMB, o.Threads, func(p float64) { t.set(func(s *State) { s.Pct = 85 + p*15 }) })
+		t.set(func(s *State) {
+			s.RAMErrors = errs
+			if !ok {
+				s.RAMMB = 0 // no se ha probado: que no diga que está bien
+			}
+		})
+	} else {
+		t.set(func(s *State) { s.RAMMB = 0 })
 	}
 }
 
@@ -259,12 +266,23 @@ func (t *Test) runOn(logical int, d time.Duration) (errs, n int) {
 	return
 }
 
-// ramTest escribe un patrón distinto en cada pasada y lo comprueba.
-func (t *Test) ramTest(mb, threads int, progress func(float64)) int {
+// Bad dice si ha salido algún error.
+func (s State) Bad() bool {
+	for _, c := range s.Cores {
+		if c.Errors > 0 {
+			return true
+		}
+	}
+	return s.RAMErrors > 0
+}
+
+// ramTest escribe un patrón distinto en cada pasada y lo comprueba. ok es false si no hay
+// memoria libre bastante para hacerlo o se ha parado antes de comprobar nada.
+func (t *Test) ramTest(mb, threads int, progress func(float64)) (bad int, ok bool) {
 	size := uintptr(mb) << 20
 	p, err := windows.VirtualAlloc(0, size, windows.MEM_COMMIT|windows.MEM_RESERVE, windows.PAGE_READWRITE)
 	if err != nil {
-		return 0
+		return 0, false
 	}
 	defer windows.VirtualFree(p, 0, windows.MEM_RELEASE)
 	words := unsafe.Slice((*uint64)(*(*unsafe.Pointer)(unsafe.Pointer(&p))), size/8)
@@ -297,8 +315,9 @@ func (t *Test) ramTest(mb, threads int, progress func(float64)) int {
 				}(w)
 			}
 			wg.Wait()
+			ok = ok || phase == 1
 			progress(float64(pass*2+phase+1) / float64(passes*2))
 		}
 	}
-	return int(errs.Load())
+	return int(errs.Load()), ok
 }

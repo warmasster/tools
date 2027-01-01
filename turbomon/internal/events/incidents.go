@@ -33,7 +33,8 @@ type Report struct {
 	Crashes   int        `json:"crashes"`   // juegos cerrados de golpe
 	GPUResets int        `json:"gpuResets"` // cuelgues de la gráfica
 	Reboots   int        `json:"reboots"`   // reinicios de golpe o pantallazos
-	HWErrors  int        `json:"hwErrors"`  // errores de hardware corregidos
+	HWErrors  int        `json:"hwErrors"`  // errores del procesador o la RAM corregidos
+	PCIe      int        `json:"pcie"`      // errores de conexión PCIe corregidos (suelen ser inofensivos)
 	OtherApps int        `json:"otherApps"` // cierres de programas que no son juegos
 	Unstable  bool       `json:"unstable"`  // hay señales de inestabilidad
 	Advice    string     `json:"advice,omitempty"`
@@ -163,7 +164,7 @@ func analyze(o Options, all []Event) Report {
 			gpuTimes = append(gpuTimes, e.Time)
 		}
 	}
-	whea := map[string]*Incident{} // por día y tipo
+	whea := map[string]int{} // por día y tipo: en qué puesto de out está
 	bsodAt := map[int64]bool{}
 	for _, e := range all {
 		switch {
@@ -250,8 +251,8 @@ func analyze(o Options, all []Event) Report {
 		case e.Provider == "Microsoft-Windows-WHEA-Logger":
 			kind := map[int]string{17: "conexión PCIe", 18: "error grave del procesador", 19: "procesador", 47: "memoria"}[e.ID]
 			day := e.Time.Format("2006-01-02") + kind
-			if in, ok := whea[day]; ok {
-				in.Count++
+			if i, ok := whea[day]; ok {
+				out[i].Count++
 				continue
 			}
 			lvl := "warn"
@@ -276,8 +277,8 @@ func analyze(o Options, all []Event) Report {
 			if unst {
 				in.Steps = stepsUnstable
 			}
+			whea[day] = len(out)
 			add(in)
-			whea[day] = &out[len(out)-1]
 		}
 	}
 	// Números y consejo general.
@@ -293,7 +294,11 @@ func analyze(o Options, all []Event) Report {
 		case "bsod", "reboot":
 			rep.Reboots++
 		case "hw":
-			rep.HWErrors += max(1, in.Count)
+			if in.Level == "info" {
+				rep.PCIe += max(1, in.Count)
+			} else {
+				rep.HWErrors += max(1, in.Count)
+			}
 		}
 		if in.Unstable {
 			unstable++

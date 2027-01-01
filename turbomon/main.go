@@ -3,6 +3,7 @@
 //
 //	TurboMON.exe                  la ventana (arranca el agente si no está)
 //	TurboMON.exe --agent          el agente de la bandeja (arranca con Windows)
+//	TurboMON.exe --vigila-pantalla  devuelve la pantalla a como estaba si nadie dice que se ve bien
 //	TurboMON.exe setup|uninstall  lo que usa TurboSETUP
 //	TurboMON.exe setup-admin …    lo que se hace con permiso de administrador
 package main
@@ -42,6 +43,8 @@ func main() {
 		switch strings.ToLower(args[0]) {
 		case "--agent":
 			os.Exit(runAgent())
+		case "--vigila-pantalla":
+			os.Exit(vigilaPantalla())
 		case "--noise-probe":
 			os.Exit(noise.RunProbe(args[1:], os.Stdout))
 		case "setup":

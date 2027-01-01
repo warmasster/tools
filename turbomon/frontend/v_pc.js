@@ -11,7 +11,7 @@ function renderSensors() {
     <dl class="kv"><dt>Núcleos / hilos</dt><dd>${c.cores || "—"} / ${c.threads}</dd><dt>Hilo más ocupado</dt><dd>${n(c.maxCore)} %</dd>
     <dt>Frecuencia base</dt><dd>${n(c.baseMHz / 1000, 2)} GHz</dd>${c.powerW ? `<dt>Consumo</dt><dd>${n(c.powerW)} W</dd>` : ""}
     <dt>Temperatura</dt><dd>${c.temp ? n(c.temp, 1) + " °C" + " (HWiNFO)" : "—"}</dd></dl>
-    ${c.temp ? "" : `<div class="note">Windows no da la temperatura del procesador sin un driver especial. Si tienes <b>HWiNFO</b> abierto con «Shared Memory Support» activado, TurboMON la lee de ahí.</div>`}
+    ${c.temp ? "" : `<div class="note">Windows no da la temperatura del procesador, pero TurboMON la puede leer de HWiNFO. <button class="link" data-act="hwinfo">Cómo activarlo</button></div>`}
     <div class="chart">${spark(l.hist.cpu, 100, undefined, 70)}</div></div>`;
   const gpuCards = (l.gpus || []).map(g => `<div class="card"><div class="card-h"><div class="ic">${IC.gpu}</div><h2>Gráfica</h2><span class="meta">${esc(g.name)}</span></div>
     <div class="bigline"><span class="v">${n(g.usage)}<small>%</small></span>${g.temp ? `<span class="v2 ${tempCls(g.temp)}">${n(g.temp)}<small>°C</small></span>` : ""}${g.clockMHz ? `<span class="v2">${n(g.clockMHz)}<small>MHz</small></span>` : ""}</div>
@@ -33,11 +33,15 @@ function renderSensors() {
     <dl class="kv"><dt>Red: bajada</dt><dd>${rate(l.netDown)}</dd><dt>Red: subida</dt><dd>${rate(l.netUp)}</dd></dl>
     <div class="chart" style="height:44px">${spark(l.hist.net, undefined, undefined, 44)}</div>
     <dl class="kv"><dt>Encendido desde hace</dt><dd>${dur(l.uptime)}</dd>${l.battery >= 0 ? `<dt>Batería</dt><dd>${l.battery} % · ${l.plugged ? "enchufado" : "sin cargador"}</dd>` : ""}</dl></div>`;
-  const fpsCard = `<div class="card"><div class="card-h"><div class="ic">${IC.fps}</div><h2>FPS de lo que tienes delante</h2><span class="meta">${esc(f.name || f.exe || "")}</span></div>
-    ${!f.available ? `<div class="empty">Para medir FPS hace falta dar permiso de administrador una vez. <button class="link" data-act="enablefps">Activar FPS</button></div>` : `
+  const off = fpsOff(l), ses = l.session && !f.isGame ? l.session : null; // jugando, pero mirando esta ventana
+  const fpsCard = `<div class="card"><div class="card-h"><div class="ic">${IC.fps}</div><h2>${ses ? "FPS de la partida" : "FPS de lo que tienes delante"}</h2><span class="meta">${esc(ses ? ses.game : f.name || f.exe || "")}</span></div>
+    ${off ? `<div class="empty"><b>${off.title}</b> ${esc(off.text)}<div class="btns-inline">${fpsBtn(off)}</div></div>` : ses ? `
+    <div class="bigline"><span class="v ${ses.fpsAvg ? fpsCls(ses.fpsAvg) : ""}">${ses.fpsAvg ? n(ses.fpsAvg) : "—"}<small>FPS de media</small></span>${ses.low1 ? `<span class="v2">${n(ses.low1)}<small>1 % bajo</small></span>` : ""}</div>
+    <div class="chart" style="height:90px">${spark(l.hist.fps, undefined, undefined, 90)}</div>
+    <div class="note">En pausa: los FPS en directo salen con el juego delante (o con el overlay).</div>` : `
     <div class="bigline"><span class="v ${f.presenting ? fpsCls(f.fps) : ""}">${f.presenting ? n(f.fps) : "—"}<small>FPS</small></span>${f.presenting ? `<span class="v2">${n(f.low1)}<small>1 % bajo</small></span><span class="v2">${n(f.frameMs, 1)}<small>ms</small></span>` : ""}</div>
     <div class="chart" style="height:90px">${spark(l.hist.fps, undefined, undefined, 90)}</div>
-    <dl class="kv"><dt>Programa</dt><dd>${esc(f.exe || "—")}</dd><dt>Peor fotograma (10 s)</dt><dd>${f.presenting ? n(f.maxMs, 1) + " ms" : "—"}</dd><dt>¿Es un juego?</dt><dd>${f.isGame ? "Sí: se está apuntando la partida" : "No (o aún no)"}</dd></dl>
+    <dl class="kv"><dt>Programa</dt><dd>${esc(f.exe || "—")}</dd><dt>Peor fotograma (10 s)</dt><dd>${f.presenting ? n(f.maxMs, 1) + " ms" : "—"}</dd><dt>¿Es un juego?</dt><dd>${f.isGame ? (sessionsOff() ? "Sí, pero las partidas están apagadas en Ajustes" : "Sí: se está apuntando la partida") : "No (o aún no)"}</dd></dl>
     <div class="note">El <b>1 % bajo</b> son los FPS de los fotogramas más lentos: es lo que notas como tirones. Cuanto más cerca de los FPS medios, más suave.</div>`}</div>`;
   return `<div class="grid g2">${cpuCard}${gpuCards || ""}${memCard}${fpsCard}${ioCard}</div>`;
 }
@@ -146,9 +150,9 @@ function renderParts() {
     if (h && h.reallocated) facts.push(`<span class="hot">${h.reallocated} sectores dañados</span>`);
     let speed = "";
     if (running) speed = `<div class="dtest"><span>${state.diskTest.phase === "read" ? "Midiendo lectura…" : "Midiendo escritura…"}</span>${pctBar(state.diskTest.pct)}</div>`;
-    else if (test) speed = `<div class="dspeed"><div><b>${n(test.read)}</b><span>MB/s leyendo</span></div><div><b>${n(test.write)}</b><span>MB/s escribiendo</span></div>${d.maxMBps ? `<div class="dmax">tope de su conexión: ~${n(d.maxMBps)} MB/s</div>` : ""}</div>`;
+    else if (test) speed = `<div class="dspeed"><div><b>${n(test.read)}</b><span>MB/s leyendo</span></div><div><b>${n(test.write)}</b><span>MB/s escribiendo</span></div>${d.maxMBps ? `<div class="dmax">tope de su conexión: ~${n(d.maxMBps)} MB/s</div>` : ""}${test.at > 1e6 ? `<div class="dmax">medido ${when(test.at)}</div>` : ""}</div>`;
     return `<div class="disk"><div class="disk-h"><div class="disk-ic ${d.kind}">${IC.disk}</div><div class="disk-t"><b>${esc(d.model || "Disco")}</b><span>${sizeTB(d.size)}${d.maker && !(d.model || "").toLowerCase().startsWith(d.maker.toLowerCase()) ? " · " + esc(d.maker) : ""}</span></div>
-      <button class="btn sm ghost" data-act="disktest" data-arg="${d.number}" ${state.diskTest && state.diskTest.running ? "disabled" : ""}>${PIC.speed}${test ? "Repetir" : "Medir velocidad"}</button></div>
+      ${running ? `<button class="btn sm ghost" data-act="diskstop">Parar</button>` : `<button class="btn sm ghost" data-act="disktest" data-arg="${d.number}" ${state.diskTest && state.diskTest.running ? "disabled" : ""}>${PIC.speed}${test ? "Repetir" : "Medir velocidad"}</button>`}</div>
       <div class="chips">${chips.join("")}</div>${health}${facts.length ? `<div class="facts">${facts.join(" · ")}</div>` : ""}${speed}</div>`;
   }).join("");
   const diskCard = partCard(IC.disk, "Discos", `${(c.disks || []).length} disco${(c.disks || []).length === 1 ? "" : "s"}`, `<div class="disks">${disks}</div>
@@ -194,12 +198,20 @@ async function loadComps(force) {
   render();
 }
 
-views.pc = { render: renderPC, enter: () => loadComps() };
+views.pc = { render: renderPC, enter: () => { loadComps(); loadDiskTest(); } };
+
+// Lo que ya se midió (otros días también) sale sin tener que volver a escribir 1 GB.
+async function loadDiskTest() {
+  try { state.diskTest = await App.DiskTest(); } catch (e) { return; }
+  render();
+  if (state.diskTest && state.diskTest.running) pollDiskTest();
+}
 
 async function pollDiskTest() {
+  clearTimeout(pollDiskTest.t);
   try { state.diskTest = await App.DiskTest(); } catch (e) { }
   render();
-  if (state.diskTest && state.diskTest.running) setTimeout(pollDiskTest, 400);
+  if (state.diskTest && state.diskTest.running) pollDiskTest.t = setTimeout(pollDiskTest, 400);
   else if (state.diskTest && state.diskTest.error) toast(state.diskTest.error, true);
 }
 
@@ -208,17 +220,25 @@ Object.assign(actions, {
     try { await App.StartDiskTest(+a); } catch (e) { return toast(errMsg(e), true); }
     pollDiskTest();
   },
+  diskstop: async () => {
+    try { state.diskTest = await App.StopDiskTest(); toast("Prueba parada: el archivo ya está borrado"); } catch (e) { toast(errMsg(e), true); }
+    render();
+  },
   mousetest: () => mouseTest(),
+  hwinfo: async () => {
+    $("#modal-card").innerHTML = `<h2>Temperatura y vatios del procesador</h2><p>Windows no los da sin un driver especial. HWiNFO (gratis) sí los lee, y TurboMON los coge de ahí mientras esté abierto:</p>
+      <ol class="tips"><li>Abre HWiNFO y elige «Sensors-only».</li><li>En sus ajustes («Settings») marca «Shared Memory Support».</li><li>Déjalo abierto: en unos segundos salen aquí.</li></ol>
+      <div class="btns"><button class="btn ghost" data-r="0">Cerrar</button><button class="btn primary" data-r="1">Abrir su página</button></div>`;
+    openModal(b => { if (b === "1") RT.BrowserOpenURL("https://www.hwinfo.com/download/"); });
+  },
 });
 
 // Mide cuántas veces por segundo manda el ratón su posición (con los eventos
 // «en bruto» del navegador, que llegan sin agrupar).
 function mouseTest() {
-  const m = $("#modal");
   $("#modal-card").innerHTML = `<h2>Mide tu ratón</h2><p>Mueve el ratón rápido, en círculos, dentro del recuadro durante 3 segundos.</p>
     <div class="mtest" id="mtest"><b id="mhz">—</b><span>actualizaciones por segundo</span></div>
     <div class="btns"><button class="btn ghost" data-r="0">Cerrar</button></div>`;
-  m.hidden = false;
   const area = $("#mtest");
   const times = [];
   let best = 0;
@@ -239,11 +259,8 @@ function mouseTest() {
     }
   };
   area.addEventListener(evName, onMove);
-  m.onclick = e => {
-    const b = e.target.closest("[data-r]");
-    if (!b && e.target !== m) return;
+  openModal(() => {
     area.removeEventListener(evName, onMove);
-    m.hidden = true;
     if (best) { state.mouseHz = best; render(); }
-  };
+  });
 }

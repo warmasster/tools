@@ -1,0 +1,4 @@
+{
+  "carreras.exe": { "name": "Carreras", "lockCursor": true, "borderless": false, "priority": "high", "prefetch": true, "gpuHigh": true },
+  "puzles.exe": { "name": "Puzles", "lockCursor": false, "borderless": true, "prefetch": false }
+}

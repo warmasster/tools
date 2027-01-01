@@ -200,15 +200,27 @@ func applyKnob(h windows.Handle, knob string, base procCfg, on bool) error {
 	return fmt.Errorf("ajuste desconocido")
 }
 
-// applyGameProfile pone al empezar la partida lo que el juego tiene guardado del laboratorio.
-func applyGameProfile(pid uint32, p GameProfile) {
+// hasKnob dice si el perfil de un juego ya lleva puesto ese ajuste.
+func (p GameProfile) hasKnob(knob string) bool {
+	switch knob {
+	case "high":
+		return p.Priority == "high"
+	case "gpuhigh":
+		return p.GPUHigh
+	}
+	return strings.EqualFold(p.Cores, knob)
+}
+
+// applyGameProfile pone al empezar la partida lo que el juego tiene guardado del
+// laboratorio. Devuelve cómo estaba antes y si se le ha puesto algo.
+func applyGameProfile(pid uint32, p GameProfile) (procCfg, bool) {
 	if p.Cores == "" && p.Priority == "" && !p.GPUHigh {
-		return
+		return procCfg{}, false
 	}
 	h, err := openGame(pid)
 	if err != nil {
 		logf("perfil: no se puede tocar el juego: %v", err)
-		return
+		return procCfg{}, false
 	}
 	defer windows.CloseHandle(h)
 	base := readCfg(h)
@@ -225,6 +237,7 @@ func applyGameProfile(pid uint32, p GameProfile) {
 		setGPUPrio(h, 4)
 	}
 	logf("perfil aplicado: núcleos %q, prioridad %q, gráfica alta %v", p.Cores, p.Priority, p.GPUHigh)
+	return base, true
 }
 
 // ---------- el experimento ----------
@@ -249,6 +262,7 @@ type labRun struct {
 	pid    uint32
 	h      windows.Handle
 	base   procCfg
+	had    bool // el juego ya llevaba puesto este ajuste: al acabar se le vuelve a poner
 	order  []int
 	idx    int
 	settle int
@@ -291,11 +305,11 @@ func readLab() []LabRecord {
 	return out
 }
 
-func writeLab(list []LabRecord) {
+func writeLab(list []LabRecord) error {
 	if len(list) > 40 {
 		list = list[len(list)-40:]
 	}
-	guardaOAvisa(labPath(), list)
+	return guardaOAvisa(labPath(), list)
 }
 
 // labStart empieza el experimento con el juego en curso. Con labMu cogido.
@@ -305,14 +319,26 @@ func (a *Agent) labStart(c *liveSession, plan labPlan) error {
 		return fmt.Errorf("este juego no deja cambiar sus ajustes (suele ser por el antitrampas)")
 	}
 	base := readCfg(h)
+	had := c.hasCfg0 && c.prof.hasKnob(plan.Knob)
+	if had { // se compara con el juego sin el ajuste, no con él puesto
+		switch plan.Knob {
+		case "high":
+			base.prio = c.cfg0.prio
+		case "gpuhigh":
+			base.gpu, base.hasGP = c.cfg0.gpu, c.cfg0.hasGP
+		default:
+			base.mask = c.cfg0.mask
+		}
+	}
 	if err := applyKnob(h, plan.Knob, base, false); err != nil {
 		windows.CloseHandle(h)
 		return fmt.Errorf("este juego no deja cambiar sus ajustes: %v", err)
 	}
 	r := rand.New(rand.NewSource(time.Now().UnixNano()))
-	run := &labRun{pid: c.pid, h: h, base: base, order: lab.Order(plan.Pairs, r), settle: labSettleSecs,
+	run := &labRun{pid: c.pid, h: h, base: base, had: had, order: lab.Order(plan.Pairs, r), settle: labSettleSecs,
 		rec: LabRecord{ID: fmt.Sprintf("%d", time.Now().Unix()), Exe: c.exe, Game: c.game, Knob: plan.Knob, Title: plan.Title, Start: time.Now().Unix(), Planned: plan.Pairs}}
 	if err := applyKnob(h, plan.Knob, base, run.order[0] == 1); err != nil {
+		applyKnob(h, plan.Knob, base, had)
 		windows.CloseHandle(h)
 		return fmt.Errorf("no se ha podido poner el ajuste: %v", err)
 	}
@@ -371,6 +397,13 @@ func (a *Agent) labTick(c *liveSession, frames []float32) {
 	run.settle = labSettleSecs
 }
 
+// labEn: hay un experimento a medias en ese juego.
+func labEn(pid uint32) bool {
+	labMu.Lock()
+	defer labMu.Unlock()
+	return labCur != nil && labCur.pid == pid
+}
+
 // labAway: el juego no está delante; el bloque en curso no vale y se repite.
 func (a *Agent) labAway() {
 	labMu.Lock()
@@ -378,6 +411,30 @@ func (a *Agent) labAway() {
 	if labCur != nil && !labPaused {
 		labPaused = true
 		labCur.frames, labCur.secs, labCur.settle = labCur.frames[:0], 0, labSettleSecs
+	}
+}
+
+// labPausa: un descanso largo. El juego se queda como estaba sin el experimento, que sigue
+// donde iba al volver.
+func (a *Agent) labPausa(c *liveSession) {
+	labMu.Lock()
+	defer labMu.Unlock()
+	if run := labCur; run != nil && run.pid == c.pid {
+		applyKnob(run.h, run.rec.Knob, run.base, run.had)
+		labPaused = true
+		run.frames, run.secs, run.settle = run.frames[:0], 0, labSettleSecs
+	}
+}
+
+// labSigue: se vuelve del descanso, con lo demás ya puesto.
+func (a *Agent) labSigue(c *liveSession) {
+	labMu.Lock()
+	defer labMu.Unlock()
+	if run := labCur; run != nil && run.pid == c.pid {
+		if err := applyKnob(run.h, run.rec.Knob, run.base, run.order[run.idx] == 1); err != nil {
+			run.err = err.Error()
+			a.labFinish(true)
+		}
 	}
 }
 
@@ -397,7 +454,7 @@ func (a *Agent) labFinish(early bool) {
 	if run == nil {
 		return
 	}
-	applyKnob(run.h, run.rec.Knob, run.base, false)
+	applyKnob(run.h, run.rec.Knob, run.base, run.had)
 	windows.CloseHandle(run.h)
 	run.rec.End = time.Now().Unix()
 	run.rec.Partial = early
@@ -431,6 +488,10 @@ func (a *Agent) hLab(w http.ResponseWriter, r *http.Request) {
 			}
 			if !ok {
 				http.Error(w, "ese ajuste no vale en este PC", 400)
+				return
+			}
+			if a.etw == nil { // sin ver los fotogramas no hay partidas: no empezaría nunca
+				http.Error(w, "TurboMON no puede ver los juegos: "+a.fpsErr, http.StatusConflict)
 				return
 			}
 			if b.Pairs < 4 || b.Pairs > 30 {
@@ -482,7 +543,10 @@ func (a *Agent) hLab(w http.ResponseWriter, r *http.Request) {
 						p.Cores = ""
 					}
 				}
-				setProfile(rec.Exe, p)
+				if err := setProfile(rec.Exe, p); err != nil {
+					http.Error(w, "no se ha podido guardar: "+err.Error(), 500)
+					return
+				}
 			}
 		case "delete":
 			var keep []LabRecord
@@ -491,7 +555,10 @@ func (a *Agent) hLab(w http.ResponseWriter, r *http.Request) {
 					keep = append(keep, rec)
 				}
 			}
-			writeLab(keep)
+			if err := writeLab(keep); err != nil {
+				http.Error(w, "no se ha podido borrar: "+err.Error(), 500)
+				return
+			}
 		}
 	}
 	out := map[string]any{"knobs": labKnobs(), "elevated": a.elevated}
@@ -517,16 +584,7 @@ func (a *Agent) hLab(w http.ResponseWriter, r *http.Request) {
 	for i := len(hist) - 1; i >= 0; i-- {
 		rec := hist[i]
 		p, _ := getProfile(rec.Exe)
-		applied := false
-		switch rec.Knob {
-		case "high":
-			applied = p.Priority == "high"
-		case "gpuhigh":
-			applied = p.GPUHigh
-		default:
-			applied = strings.EqualFold(p.Cores, rec.Knob)
-		}
-		views = append(views, recView{rec, applied})
+		views = append(views, recView{rec, p.hasKnob(rec.Knob)})
 	}
 	out["history"] = views
 	writeJSON(w, out)

@@ -2,7 +2,7 @@ package main
 
 // Icono de la bandeja (junto a la flechita de la barra de tareas): un clic pone
 // o quita el overlay, doble clic abre la ventana y el botón derecho enseña el
-// menú. También atiende el atajo Ctrl+Alt+O. Comparte hilo con el overlay.
+// menú. También atiende los atajos de teclado. Comparte hilo con el overlay.
 
 import (
 	_ "embed"
@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -41,7 +42,6 @@ const (
 	tpmReturnCmd       = 0x0100
 	tpmRightButton     = 0x0002
 	tpmNoNotify        = 0x0080
-	hotkeyID           = 1
 )
 
 type notifyIconData struct {
@@ -70,11 +70,19 @@ type ui struct {
 	iconOn     uintptr
 	iconOff    uintptr
 	taskbarMsg uint32
-	hotkey     bool
+	hotkeys    [4]string      // los atajos registrados con Windows («» si ninguno), por su id
+	hotkeyBad  [4]atomic.Bool // se quiere, pero lo tiene cogido otro programa
 	done       chan struct{}
 	mu         sync.Mutex
-	notes      [][2]string
+	notes      []nota
+	alPulsar   func() // lo que hace un clic en el último aviso
 	lastClick  time.Time
+}
+
+// nota es un aviso de Windows junto a la bandeja.
+type nota struct {
+	title, text string
+	pulsa       func() // al pulsarlo (nil = nada)
 }
 
 var trayCallback = windows.NewCallback(trayWndProc)
@@ -156,7 +164,7 @@ func (u *ui) run(ready chan struct{}) {
 	u.ov = newOverlay(inst)
 	hookForeground()
 	u.addIcon()
-	u.applyHotkey()
+	u.applyHotkeys()
 	close(ready)
 
 	var msg msgT
@@ -191,7 +199,7 @@ func (u *ui) iconAndTip() (uintptr, string) {
 	if s.Overlay.On {
 		tip := "TurboMON · overlay puesto"
 		if s.Overlay.Hotkey {
-			tip += " (Ctrl+Alt+O)"
+			tip += " (" + s.Overlay.Combo + ")"
 		}
 		return u.iconOn, tip + "\nClic: quitarlo · Doble clic: abrir"
 	}
@@ -219,22 +227,35 @@ func (u *ui) updateIcon() {
 	procShellNotifyIcon.Call(nimModify, uintptr(unsafe.Pointer(&d)))
 }
 
-func (u *ui) applyHotkey() {
-	want := getSettings().Overlay.Hotkey
-	if want == u.hotkey {
+func (u *ui) applyHotkeys() {
+	s, pausa := getSettings(), u.a.atajosEnPausa()
+	for _, at := range atajos { // primero se sueltan: uno puede querer la tecla que deja otro
+		if u.hotkeys[at.id] != "" && (pausa || at.quiere(s) != u.hotkeys[at.id]) {
+			procUnregisterHotKey.Call(u.hwnd, at.id)
+			u.hotkeys[at.id] = ""
+		}
+	}
+	if pausa {
 		return
 	}
-	if want {
-		r, _, _ := procRegisterHotKey.Call(u.hwnd, hotkeyID, 0x0001|0x0002|0x4000, 'O') // ALT CONTROL NOREPEAT
-		u.hotkey = r != 0
-		if r == 0 {
-			logf("no se pudo registrar Ctrl+Alt+O (lo usa otro programa)")
+	for _, at := range atajos {
+		want := at.quiere(s)
+		if want != "" && u.hotkeys[at.id] == "" {
+			mods, vk, _, err := leeCombo(want)
+			if err == nil {
+				if r, _, _ := procRegisterHotKey.Call(u.hwnd, at.id, uintptr(mods|modNoRepeat), uintptr(vk)); r != 0 {
+					u.hotkeys[at.id] = want
+				} else if !u.hotkeyBad[at.id].Load() {
+					logf("no se pudo registrar %s (lo usa otro programa)", want)
+				}
+			}
 		}
-	} else {
-		procUnregisterHotKey.Call(u.hwnd, hotkeyID)
-		u.hotkey = false
+		u.hotkeyBad[at.id].Store(u.hotkeys[at.id] != want)
 	}
 }
+
+// hotkeyBusy: ese atajo está puesto en los ajustes, pero Windows no nos lo da.
+func (u *ui) hotkeyBusy(id int) bool { return u != nil && u.hotkeyBad[id].Load() }
 
 // refresh: icono, atajo y overlay al día con los ajustes (desde cualquier goroutine).
 func (u *ui) refresh() {
@@ -243,12 +264,15 @@ func (u *ui) refresh() {
 	}
 }
 
-func (u *ui) notify(title, text string) {
+func (u *ui) notify(title, text string) { u.notifyDo(title, text, nil) }
+
+// notifyDo es notify con algo que hacer si se pulsa.
+func (u *ui) notifyDo(title, text string, pulsa func()) {
 	if u == nil || u.hwnd == 0 {
 		return
 	}
 	u.mu.Lock()
-	u.notes = append(u.notes, [2]string{title, text})
+	u.notes = append(u.notes, nota{title, text, pulsa})
 	u.mu.Unlock()
 	procPostMessage.Call(u.hwnd, msgNotify, 0, 0)
 }
@@ -259,10 +283,11 @@ func (u *ui) showNotes() {
 	u.notes = nil
 	u.mu.Unlock()
 	for _, n := range notes {
+		u.alPulsar = n.pulsa
 		d := u.baseData()
 		d.Flags = nifInfo
-		setText(d.InfoTitle[:], n[0])
-		setText(d.Info[:], n[1])
+		setText(d.InfoTitle[:], n.title)
+		setText(d.Info[:], n.text)
 		d.InfoFlags = 0x01 | 0x20 // NIIF_INFO | NIIF_LARGE_ICON
 		procShellNotifyIcon.Call(nimModify, uintptr(unsafe.Pointer(&d)))
 	}
@@ -316,17 +341,21 @@ func (u *ui) menu() {
 	add(h, mfSeparator, 0, "")
 	hk := ""
 	if s.Overlay.Hotkey {
-		hk = "\tCtrl+Alt+O"
+		hk = "\t" + s.Overlay.Combo
 	}
 	add(h, mfString|check(s.Overlay.On), cmdOverlay, "Overlay en pantalla"+hk)
-	add(h, mfString|check(s.Overlay.FPSOnly), cmdFPSOnly, "Solo el contador de FPS")
+	mk := ""
+	if s.Overlay.ModeCombo != "" {
+		mk = "\t" + s.Overlay.ModeCombo
+	}
+	add(h, mfString|check(s.Overlay.FPSOnly), cmdFPSOnly, "Solo el contador de FPS"+mk)
 	add(h, mfString|check(s.Overlay.GameOnly), cmdGameOnly, "Solo con un juego delante")
 	sub, _, _ := procCreatePopupMenu.Call()
 	for _, it := range []struct {
 		id    uintptr
 		label string
 	}{{cmdCornerTI, "Arriba a la izquierda"}, {cmdCornerTD, "Arriba a la derecha"}, {cmdCornerBI, "Abajo a la izquierda"}, {cmdCornerBD, "Abajo a la derecha"}} {
-		add(sub, mfString|check(cornerCmds[it.id] == s.Overlay.Corner), it.id, it.label)
+		add(sub, mfString|check(!s.Overlay.Free && cornerCmds[it.id] == s.Overlay.Corner), it.id, it.label)
 	}
 	add(h, mfPopup, sub, "Posición del overlay")
 	add(h, mfSeparator, 0, "")
@@ -347,12 +376,12 @@ func (u *ui) menu() {
 	case cmdOverlay:
 		u.a.toggleOverlay()
 	case cmdFPSOnly:
-		u.a.changeSettings(func(s *Settings) { s.Overlay.FPSOnly = !s.Overlay.FPSOnly; s.Overlay.On = true })
+		u.a.changeSettings(func(s *Settings) { s.Overlay.FPSOnly = !s.Overlay.FPSOnly })
 	case cmdGameOnly:
 		u.a.changeSettings(func(s *Settings) { s.Overlay.GameOnly = !s.Overlay.GameOnly })
 	case cmdCornerTI, cmdCornerTD, cmdCornerBI, cmdCornerBD:
 		c := cornerCmds[cmd]
-		u.a.changeSettings(func(s *Settings) { s.Overlay.Corner = c; s.Overlay.On = true })
+		u.a.changeSettings(func(s *Settings) { s.Overlay.Corner, s.Overlay.Free = c, false })
 	case cmdOpen:
 		go u.a.openWindow()
 	case cmdPurge:
@@ -367,6 +396,7 @@ func (u *ui) menu() {
 	case cmdEnableFPS:
 		go u.a.enableFPS()
 	case cmdQuit:
+		setClosed(true) // que la ventana, si está abierta, no lo vuelva a arrancar
 		go u.a.shutdown()
 	}
 }
@@ -387,6 +417,10 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 			// poco para no poner y quitar el overlay al abrir la ventana.
 			u.lastClick = time.Now()
 			procSetTimer.Call(hwnd, 2, 260, 0)
+		case ninBalloonClick:
+			if f := u.alPulsar; f != nil {
+				go f()
+			}
 		case wmLButtonDblClk:
 			u.lastClick = time.Time{}
 			go u.a.openWindow()
@@ -402,13 +436,15 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		}
 		return 0
 	case wmHotkey:
-		if wparam == hotkeyID {
-			u.a.toggleOverlay()
+		for _, at := range atajos {
+			if at.id == wparam {
+				at.hace(u.a)
+			}
 		}
 		return 0
 	case msgRefreshTray:
 		u.updateIcon()
-		u.applyHotkey()
+		u.applyHotkeys()
 		return 0
 	case msgNotify:
 		u.showNotes()
@@ -416,8 +452,10 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	case msgQuit:
 		d := u.baseData()
 		procShellNotifyIcon.Call(nimDelete, uintptr(unsafe.Pointer(&d)))
-		if u.hotkey {
-			procUnregisterHotKey.Call(hwnd, hotkeyID)
+		for id, h := range u.hotkeys {
+			if h != "" {
+				procUnregisterHotKey.Call(hwnd, uintptr(id))
+			}
 		}
 		if u.ov != nil && u.ov.hwnd != 0 {
 			procDestroyWindow.Call(u.ov.hwnd)
@@ -430,9 +468,7 @@ func trayWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	case 0x0016: // WM_ENDSESSION
 		if wparam != 0 {
 			// La partida en curso se guarda antes de que Windows cierre el agente.
-			u.a.st.mu.Lock()
-			u.a.st.finish()
-			u.a.st.mu.Unlock()
+			u.a.st.cierraTodo()
 			logf("Windows se apaga: partida guardada")
 		}
 		return 0

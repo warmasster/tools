@@ -55,8 +55,8 @@ func (p *prefState) isKnown(exe string) bool {
 		for _, s := range readSessions(false) {
 			p.known[strings.ToLower(s.Exe)] = true
 		}
-		for k := range loadProfiles() {
-			p.known[k] = true
+		for k, x := range loadProfiles() {
+			p.known[k] = x.Kind != notAGame
 		}
 		p.knownAt = time.Now()
 	}

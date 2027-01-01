@@ -1,6 +1,6 @@
 package checks
 
-// Cambiar la pantalla a sus hercios máximos o a su resolución nativa.
+// Cambiar los hercios o la resolución de una pantalla.
 
 import (
 	"errors"
@@ -32,7 +32,7 @@ const (
 	cdsUpdateReg = 0x1
 )
 
-func changeMode(device string, w, h, hz int) error {
+func changeMode(device string, w, h, hz int, flags uintptr) error {
 	devp, _ := windows.UTF16PtrFromString(device)
 	dm, ok := parts.EnumMode(devp, parts.EnumCurrent)
 	if !ok {
@@ -43,40 +43,8 @@ func changeMode(device string, w, h, hz int) error {
 	if r, _, _ := pChangeSettings.Call(uintptr(unsafe.Pointer(devp)), uintptr(unsafe.Pointer(&dm)), 0, cdsTest, 0); int32(r) != 0 {
 		return fmt.Errorf("la pantalla no acepta %d×%d a %d Hz", w, h, hz)
 	}
-	if r, _, _ := pChangeSettings.Call(uintptr(unsafe.Pointer(devp)), uintptr(unsafe.Pointer(&dm)), 0, cdsUpdateReg, 0); int32(r) != 0 {
+	if r, _, _ := pChangeSettings.Call(uintptr(unsafe.Pointer(devp)), uintptr(unsafe.Pointer(&dm)), 0, flags, 0); int32(r) != 0 {
 		return fmt.Errorf("Windows no ha podido cambiar la pantalla (código %d)", int32(r))
 	}
 	return nil
-}
-
-// SetMaxHz pone una pantalla a su máximo de hercios (en la resolución actual).
-func SetMaxHz(device string) error {
-	for _, m := range Monitors() {
-		if m.Device == device {
-			return changeMode(device, m.Width, m.Height, m.MaxHz)
-		}
-	}
-	return errors.New("no se encuentra la pantalla")
-}
-
-// SetNativeRes pone una pantalla a su resolución máxima, con los hercios más altos que admita en ella.
-func SetNativeRes(device string) error {
-	devp, _ := windows.UTF16PtrFromString(device)
-	for _, m := range Monitors() {
-		if m.Device != device {
-			continue
-		}
-		best := 0
-		for i := uint32(0); i < 2000; i++ {
-			dm, ok := parts.EnumMode(devp, i)
-			if !ok {
-				break
-			}
-			if int(dm.PelsWidth) == m.MaxWidth && int(dm.PelsHeight) == m.MaxHeight && dm.DisplayFlags&dmInterlaced == 0 && int(dm.Frequency) > best {
-				best = int(dm.Frequency)
-			}
-		}
-		return changeMode(device, m.MaxWidth, m.MaxHeight, best)
-	}
-	return errors.New("no se encuentra la pantalla")
 }

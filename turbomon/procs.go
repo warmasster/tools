@@ -56,7 +56,7 @@ func (p *procSampler) sample() []ProcGroup {
 	defer p.mu.Unlock()
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return nil
+		return []ProcGroup{}
 	}
 	defer windows.CloseHandle(snap)
 	var e windows.ProcessEntry32

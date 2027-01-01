@@ -38,7 +38,7 @@ func (a *Agent) stutterCtx(c *liveSession, snap *sensors.Snapshot) stutter.Conte
 	ctx := stutter.Context{}
 	if snap != nil {
 		ctx.DPC = snap.CPU.DPC
-		ctx.Limited = snap.CPU.PerfCap > 0 && snap.CPU.PerfCap < 90
+		ctx.Limited = c.frenado(snap)
 		for _, d := range snap.Decode {
 			if d.PID != c.pid {
 				ctx.Decode = true
@@ -109,6 +109,11 @@ type StutterSummary struct {
 	Stutter  *stutter.Report `json:"stutter"`
 }
 
+func stutterSummary(s SessionRecord) StutterSummary {
+	rep := stutterReport(*s.Stutter)
+	return StutterSummary{ID: s.ID, Game: s.Game, Start: s.Start, Secs: s.Secs, FPSAvg: s.FPSAvg, Low1: s.Low1, Monitors: s.Monitors, Stutter: &rep}
+}
+
 func (a *Agent) hStutter(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"monitors": monitorCount(), "elevated": a.elevated}
 	a.st.mu.Lock()
@@ -119,11 +124,9 @@ func (a *Agent) hStutter(w http.ResponseWriter, r *http.Request) {
 	a.st.mu.Unlock()
 	var list []StutterSummary
 	for _, s := range readSessionsFull(12) {
-		if s.Stutter == nil {
-			continue
+		if s.Stutter != nil {
+			list = append(list, stutterSummary(s))
 		}
-		rep := stutterReport(*s.Stutter)
-		list = append(list, StutterSummary{ID: s.ID, Game: s.Game, Start: s.Start, Secs: s.Secs, FPSAvg: s.FPSAvg, Low1: s.Low1, Monitors: s.Monitors, Stutter: &rep})
 	}
 	if list == nil {
 		list = []StutterSummary{}
@@ -134,7 +137,7 @@ func (a *Agent) hStutter(w http.ResponseWriter, r *http.Request) {
 
 // readSessionsFull lee las últimas n partidas con todo (series y tirones).
 func readSessionsFull(n int) []SessionRecord {
-	all := readSessions(true)
+	all := visibles(readSessions(true))
 	if len(all) > n {
 		all = all[:n]
 	}
@@ -169,7 +172,14 @@ func noiseCores() []noise.LP {
 func (a *Agent) hNoise(w http.ResponseWriter, r *http.Request) {
 	noiseMu.Lock()
 	defer noiseMu.Unlock()
-	if r.Method == "POST" && (noiseTest == nil || !noiseTest.Get().Running) {
+	if r.Method == "POST" && r.URL.Query().Get("stop") == "1" {
+		if noiseTest != nil {
+			noiseTest.Stop()
+			for i := 0; i < 40 && noiseTest.Get().Running; i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+	} else if r.Method == "POST" && (noiseTest == nil || !noiseTest.Get().Running) {
 		if a.st.active() {
 			http.Error(w, "cierra el juego antes: la prueba usa los núcleos uno a uno", http.StatusConflict)
 			return
@@ -181,6 +191,10 @@ func (a *Agent) hNoise(w http.ResponseWriter, r *http.Request) {
 				time.Sleep(500 * time.Millisecond)
 			}
 			s := t.Get()
+			if s.Stopped {
+				logf("mapa de ruido: parado")
+				return
+			}
 			guardaCache(noisePath(), s)
 			logf("mapa de ruido: acaba (%d núcleos, %d drivers, %s)", len(s.Cores), len(s.Drivers), s.Error)
 		}(noiseTest)

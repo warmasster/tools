@@ -152,6 +152,8 @@ fixPanels.stutter = {
     const s = state.stutter;
     if (!s) return `<div class="empty">Abriendo…</div>`;
     const list = (s.live ? [s.live] : []).concat(s.sessions || []);
+    const pin = state.stutPin; // la que se estaba mirando en Juegos
+    if (pin && pin.stutter && pin.id === state.stutSel && !list.some(x => x.id === pin.id)) list.unshift(pin);
     const sel = list.find(x => (x.id || "live") === state.stutSel) || list[0];
     let top;
     if (!sel) {
@@ -160,7 +162,9 @@ fixPanels.stutter = {
     } else {
       top = renderStutterSession(sel);
       if (list.length > 1) {
-        top += `<div class="stut-pick">${list.slice(0, 8).map(x => {
+        const pick = list.slice(0, 8);
+        if (!pick.includes(sel)) pick[7] = sel;
+        top += `<div class="stut-pick">${pick.map(x => {
           const id = x.id || "live";
           return `<button class="chip ${x === sel ? "on" : ""}" data-act="stutsel" data-arg="${esc(id)}">${esc(x.game)} <small class="${stLevel(x.stutter.perMin)}">${n(x.stutter.perMin, 1)}/min</small></button>`;
         }).join("")}</div>`;
@@ -173,7 +177,7 @@ fixPanels.stutter = {
         <div class="drv-v"><b>${d.maxUs >= 1000 ? n(d.maxUs / 1000, 1) + "<small>ms</small>" : n(d.maxUs) + "<small>µs</small>"}</b><span>el peor</span></div></div>`).join("")}</div>
         <p class="note">Por debajo de 0,5 ms no se nota. Si un driver pasa de 1-2 ms a menudo, actualízalo (o el de la placa base, si es de audio, red o USB).</p>` : "";
     const noiseCard = `<div class="card mt"><div class="card-h"><div class="ic">${IC.cpu}</div><h2>Mapa de ruido de tus núcleos</h2>
-        ${running ? `<span class="meta">midiendo el hilo ${ns.current}…</span>` : `<button class="btn sm primary" data-act="noise">${ns ? "Repetir" : "Hacer el mapa"}</button>`}</div>
+        ${running ? `<span class="meta">midiendo el hilo ${ns.current}…</span><button class="btn sm ghost" data-act="noisestop">Parar</button>` : `<button class="btn sm primary" data-act="noise">${ns ? "Repetir" : "Hacer el mapa"}</button>`}</div>
       ${ns ? "" : `<p class="sub" style="margin:0">Mide, hilo a hilo, cuánto tiempo le quitan al juego los drivers y las interrupciones de Windows (unos ${(state.live && state.live.cpu.threads) || 16} segundos). ${s.elevated ? "Dice también qué driver es." : ""}</p>`}
       ${ns ? (running ? pctBar(ns.pct) : "") + noiseMap(ns) : ""}
       ${ns && !running ? noiseVerdict(ns) : ""}
@@ -245,5 +249,9 @@ Object.assign(actions, {
     if (!await confirmBox("¿Hacer el mapa de ruido?", `Tarda unos ${(state.live && state.live.cpu.threads) || 16} segundos y va ocupando los núcleos uno a uno. Mejor sin juegos abiertos.`, "Empezar")) return;
     try { const r = await App.StartNoise(); state.noise = r && r.state; } catch (e) { return toast(errMsg(e), true); }
     fixPanels.stutter.load(true);
+  },
+  noisestop: async () => {
+    try { const r = await App.StopNoise(); state.noise = r && r.state; toast("Prueba parada"); } catch (e) { toast(errMsg(e), true); }
+    render();
   },
 });

@@ -157,8 +157,12 @@ func readThefts(days int) []Theft {
 func (a *Agent) hThefts(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "POST" && r.URL.Query().Get("clear") == "1" {
 		theftMu.Lock()
-		os.Remove(theftsPath())
+		err := os.Remove(theftsPath())
 		theftMu.Unlock()
+		if err != nil && !os.IsNotExist(err) {
+			http.Error(w, "No se ha podido borrar: "+err.Error(), 500)
+			return
+		}
 	}
 	writeJSON(w, readThefts(60))
 }

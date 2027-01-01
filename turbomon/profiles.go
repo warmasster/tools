@@ -21,6 +21,37 @@ type GameProfile struct {
 	Priority   string `json:"priority,omitempty"` // normal, above, high
 	Prefetch   bool   `json:"prefetch"`
 	GPUHigh    bool   `json:"gpuHigh,omitempty"` // prioridad alta en la gráfica (del laboratorio)
+
+	Kind    string       `json:"kind,omitempty"`    // lo que ha dicho el usuario: game, no, o nada (que lo decida TurboMON)
+	Goal    int          `json:"goal,omitempty"`    // los FPS a los que quiere llegar (-1 = los hercios de su pantalla)
+	Overlay *GameOverlay `json:"overlay,omitempty"` // el overlay en este juego (nil = como siempre)
+}
+
+const (
+	isAGame  = "game"
+	notAGame = "no"
+)
+
+// GameOverlay es el overlay de un juego: qué enseña y dónde. El tamaño, la opacidad y los
+// atajos son los de siempre.
+type GameOverlay struct {
+	Mode string `json:"mode"` // mine (a mi manera) o never (nunca)
+	OverlaySettings
+}
+
+// overlayDe es el overlay que toca con ese juego delante.
+func overlayDe(o OverlaySettings, exe string) (OverlaySettings, bool) {
+	p, ok := getProfile(exe)
+	if !ok || p.Overlay == nil {
+		return o, true
+	}
+	if p.Overlay.Mode == "never" {
+		return o, false
+	}
+	m := p.Overlay.OverlaySettings
+	m.normalize()
+	m.On, m.GameOnly, m.Scale, m.Opacity = o.On, o.GameOnly, o.Scale, o.Opacity
+	return m, true
 }
 
 var (
@@ -52,12 +83,22 @@ func getProfile(exe string) (GameProfile, bool) {
 	return p, ok
 }
 
-func setProfile(exe string, p GameProfile) {
+func setProfile(exe string, p GameProfile) error {
 	loadProfiles()
 	profMu.Lock()
 	defer profMu.Unlock()
-	profiles[strings.ToLower(exe)] = p
-	guardaOAvisa(profilesPath(), profiles)
+	exe = strings.ToLower(exe)
+	prev, had := profiles[exe]
+	profiles[exe] = p
+	err := guardaOAvisa(profilesPath(), profiles)
+	if err != nil { // lo que no se ha guardado no se queda puesto
+		if had {
+			profiles[exe] = prev
+		} else {
+			delete(profiles, exe)
+		}
+	}
+	return err
 }
 
 func (a *Agent) hProfiles(w http.ResponseWriter, r *http.Request) {
@@ -70,10 +111,31 @@ func (a *Agent) hProfiles(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "perfil", 400)
 			return
 		}
-		setProfile(b.Exe, b.Profile)
+		prev, _ := getProfile(b.Exe)
+		if err := setProfile(b.Exe, b.Profile); err != nil {
+			http.Error(w, "No se ha podido guardar: "+err.Error(), 500)
+			return
+		}
+		if prev.Kind != b.Profile.Kind {
+			a.esJuego(b.Exe, b.Profile.Kind)
+		}
 		a.kick()
 	}
 	writeJSON(w, loadProfiles())
+}
+
+// esJuego: el usuario ha dicho que un programa es un juego, o que no lo es.
+func (a *Agent) esJuego(exe, kind string) {
+	a.mu.Lock()
+	a.procs = map[uint32]procInfo{} // se vuelve a mirar qué es cada programa abierto
+	a.mu.Unlock()
+	if kind == notAGame {
+		a.st.mu.Lock()
+		if c := a.st.cur; c != nil && strings.EqualFold(c.exe, exe) {
+			a.st.acaba(false) // no se guarda: guarda() lo ve en el perfil
+		}
+		a.st.mu.Unlock()
+	}
 }
 
 // ---------- ratón y ventana ----------

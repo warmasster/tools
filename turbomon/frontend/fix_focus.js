@@ -6,6 +6,9 @@ function gamesKnown() {
   for (const s of state.sessions || []) if (s.exe && !seen.has(s.exe.toLowerCase())) seen.set(s.exe.toLowerCase(), s.game);
   const l = state.live;
   if (l && l.session && l.fps && l.fps.exe && !seen.has(l.fps.exe.toLowerCase())) seen.set(l.fps.exe.toLowerCase(), l.session.game);
+  // Los que tienen algo encendido salen siempre: si no, al borrar sus partidas no habría dónde apagarlo.
+  for (const [exe, p] of Object.entries(state.profiles || {})) if ((p.lockCursor || p.borderless) && !seen.has(exe)) seen.set(exe, p.name || exe);
+  for (const [exe, p] of Object.entries(state.profiles || {})) if (p.kind === "no") seen.delete(exe);
   return [...seen.entries()].map(([exe, name]) => ({ exe, name }));
 }
 
@@ -87,8 +90,8 @@ fixPanels.window = {
     const rows = games.map(g => {
       const pr = p[g.exe] || {};
       return `<div class="opt"><div class="t"><b>${esc(g.name)}</b><p>${esc(g.exe)}</p></div>
-        <span class="optlbl">Ratón encerrado</span><button class="sw sm ${pr.lockCursor ? "on" : ""}" data-act="prof" data-arg="${esc(g.exe)}" data-key="lockCursor" data-name="${esc(g.name)}"></button>
-        <span class="optlbl">Sin bordes</span><button class="sw sm ${pr.borderless ? "on" : ""}" data-act="prof" data-arg="${esc(g.exe)}" data-key="borderless" data-name="${esc(g.name)}"></button></div>`;
+        <span class="optlbl">Ratón encerrado</span>${sw("prof", g.exe, pr.lockCursor, `Ratón encerrado en ${g.name}`, { key: "lockCursor", name: g.name })}
+        <span class="optlbl">Sin bordes</span>${sw("prof", g.exe, pr.borderless, `Sin bordes en ${g.name}`, { key: "borderless", name: g.name })}</div>`;
     }).join("");
     return `<div class="grid g2">
         <div class="card"><div class="card-h"><div class="ic">${PIC.mouse}</div><h2>Ratón encerrado</h2></div>
@@ -102,17 +105,43 @@ fixPanels.window = {
 
 Object.assign(actions, {
   nostartup: async exe => {
-    try { await App.DisableStartup(exe); toast("Ya no arrancará con Windows"); } catch (e) { toast(errMsg(e), true); }
+    const antes = new Set((state.arreglos || []).map(x => x.id));
+    let fallo = "";
+    try { await App.DisableStartup(exe); } catch (e) { fallo = errMsg(e); }
+    await loadArreglos();
+    const nuevo = state.arreglos.find(x => !antes.has(x.id));
+    toast(fallo || "Ya no arrancará con Windows", !!fallo, nuevo && deshacerBtn(nuevo));
     fixPanels.focus.load();
   },
-  clearthefts: async () => { try { await App.ClearThefts(); } catch (e) { } fixPanels.focus.load(); },
-  prof: async (exe, el) => {
-    const key = el.dataset.key;
-    const p = Object.assign({ name: el.dataset.name }, (state.profiles || {})[exe] || {});
-    p[key] = !p[key];
-    state.profiles = Object.assign({}, state.profiles, { [exe]: p });
-    render();
-    try { state.profiles = await App.SaveProfile(exe, p); } catch (e) { toast(errMsg(e), true); }
-    render();
+  clearthefts: async () => {
+    if (!await confirmBox("¿Borrar la lista?", "Se olvida qué programas te han sacado del juego en los últimos 60 días. No se puede deshacer.", "Borrar la lista", true)) return;
+    try { await App.ClearThefts(); } catch (e) { toast(errMsg(e), true); }
+    fixPanels.focus.load();
   },
+  prof: (exe, el) => saveProfile(exe, el.dataset.name, p => { p[el.dataset.key] = !p[el.dataset.key]; }),
 });
+
+// saveProfile cambia los ajustes de un juego. Se ve al momento; si no se puede guardar, vuelve
+// a como estaba. Con varios cambios seguidos, manda el último.
+async function saveProfile(exe, name, mut) {
+  const seq = saveProfile.seq = (saveProfile.seq || 0) + 1;
+  const all = state.profiles || {}, p = Object.assign({ name }, all[exe]);
+  mut(p);
+  state.profiles = Object.assign({}, all, { [exe]: p });
+  render();
+  let ok = true;
+  try {
+    const r = await App.SaveProfile(exe, p);
+    if (seq === saveProfile.seq) state.profiles = r;
+  } catch (e) {
+    ok = false;
+    toast(errMsg(e), true);
+    if (seq === saveProfile.seq) {
+      state.profiles = all;
+      render();
+      await loadProfiles(); // lo que hay guardado de verdad
+    }
+  }
+  render();
+  return ok;
+}

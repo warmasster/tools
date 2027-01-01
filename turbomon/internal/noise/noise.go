@@ -12,6 +12,7 @@ package noise
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -155,6 +156,7 @@ type State struct {
 	Deep    bool     `json:"deep"`              // con drivers (administrador)
 	DeepErr string   `json:"deepErr,omitempty"` // por qué no hay drivers
 	Error   string   `json:"error,omitempty"`
+	Stopped bool     `json:"stopped,omitempty"` // la ha parado el usuario
 	At      int64    `json:"at"`
 	Secs    float64  `json:"secs"`
 }
@@ -173,9 +175,14 @@ type Options struct {
 
 // Test es una prueba en marcha o acabada.
 type Test struct {
-	mu sync.Mutex
-	st State
+	mu   sync.Mutex
+	st   State
+	ctx  context.Context
+	para context.CancelFunc
 }
+
+// Stop la para (cierra el proceso que mide).
+func (t *Test) Stop() { t.para() }
 
 // Get devuelve el estado.
 func (t *Test) Get() State {
@@ -199,6 +206,7 @@ func Start(o Options) *Test {
 		o.PerCore = time.Second
 	}
 	t := &Test{st: State{Running: true, Current: -1}}
+	t.ctx, t.para = context.WithCancel(context.Background())
 	for _, c := range o.Cores {
 		t.st.Cores = append(t.st.Cores, Core{ID: c.ID, Phys: c.Phys, Class: c.Class})
 	}
@@ -242,6 +250,9 @@ func (t *Test) run(o Options) {
 	defer t.set(func(s *State) {
 		s.Running, s.Pct, s.Current, s.At = false, 100, -1, time.Now().Unix()
 		s.Secs = math.Round(time.Since(start).Seconds())
+		if s.Stopped = t.ctx.Err() != nil; s.Stopped {
+			s.Error = ""
+		}
 	})
 	if len(o.Cores) == 0 {
 		t.set(func(s *State) { s.Error = "no se han podido leer los núcleos" })
@@ -262,7 +273,7 @@ func (t *Test) run(o Options) {
 	for i, c := range o.Cores {
 		ids[i] = strconv.Itoa(c.ID)
 	}
-	cmd := exec.Command(o.Exe, "--noise-probe", strconv.Itoa(int(o.PerCore/time.Millisecond)), strings.Join(ids, ","))
+	cmd := exec.CommandContext(t.ctx, o.Exe, "--noise-probe", strconv.Itoa(int(o.PerCore/time.Millisecond)), strings.Join(ids, ","))
 	cmd.Env = append(os.Environ(), "GODEBUG=asyncpreemptoff=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 	out, err := cmd.StdoutPipe()

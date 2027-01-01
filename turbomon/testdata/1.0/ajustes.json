@@ -1,0 +1,4 @@
+{
+  "overlay": { "on": true, "fpsOnly": false, "corner": "bd", "scale": 120, "opacity": 70, "gameOnly": true, "low1": true, "frameMs": true, "cpu": true, "cpuTemp": false, "gpu": true, "gpuTemp": true, "ram": false, "vram": true, "clock": false, "power": false, "ping": true, "hotkey": true },
+  "sessions": true, "turboMode": true, "turboPlan": true, "turboPrio": false, "turboStandby": true, "wifiNoScan": true, "governor": false, "welcomed": true
+}

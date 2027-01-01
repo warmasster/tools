@@ -6,7 +6,6 @@
 package checks
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -15,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/windows/registry"
 
@@ -114,7 +112,7 @@ func checkDualMonitor(ms []Monitor) (Result, bool) {
 	}
 	if len(hz) > 1 {
 		r.Status = Info
-		r.Detail = "Tus pantallas van a hercios distintos. Es lo normal, pero con un vídeo en la otra pantalla a algunos PC les da tirones en el juego (MPO " + mpo + "). Si te pasa, TurboMON lo detecta en «Solucionar» > «Dos pantallas»."
+		r.Detail = "Tus pantallas van a hercios distintos. Es lo normal, pero con un vídeo en la otra pantalla a algunos PC les da tirones en el juego (MPO " + mpo + "). Si te pasa, TurboMON lo detecta en «Solucionar» > «Tirones con dos pantallas»."
 	} else {
 		r.Status = OK
 		r.Detail = "Las pantallas van a los mismos hercios: es lo que menos problemas da con un vídeo en la otra."
@@ -712,51 +710,8 @@ func countStartup() int {
 	return n
 }
 
-// ---------- arreglos ----------
+// Los arreglos están en cambios.go.
 
 var (
 	pSysParams = modUser.NewProc("SystemParametersInfoW")
 )
-
-// Fix aplica el arreglo de una comprobación. laptop decide qué plan de energía poner.
-func Fix(id string) error {
-	switch {
-	case strings.HasPrefix(id, "hz:"):
-		return SetMaxHz(strings.TrimPrefix(id, "hz:"))
-	case strings.HasPrefix(id, "res:"):
-		return SetNativeRes(strings.TrimPrefix(id, "res:"))
-	case id == "plan":
-		has, _, _ := sensors.Battery()
-		if !has {
-			if p, ok := BestPlan(); ok {
-				return SetPlan(p.GUID)
-			}
-		}
-		return SetPlan(PlanBalanced)
-	case id == "cpumax":
-		return SetProcessorMax100()
-	case id == "gamemode":
-		k, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Microsoft\GameBar`, registry.SET_VALUE)
-		if err != nil {
-			return err
-		}
-		defer k.Close()
-		k.SetDWordValue("AllowAutoGameMode", 1)
-		return k.SetDWordValue("AutoGameModeEnabled", 1)
-	case id == "dvr":
-		k, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\GameDVR`, registry.SET_VALUE)
-		if err != nil {
-			return err
-		}
-		defer k.Close()
-		return k.SetDWordValue("HistoricalCaptureEnabled", 0)
-	case id == "mouse":
-		// SPI_SETMOUSE con umbrales y aceleración a 0, guardado en el perfil y avisando a los programas.
-		v := [3]int32{0, 0, 0}
-		if r, _, e := pSysParams.Call(0x0004, 0, uintptr(unsafe.Pointer(&v[0])), 0x1|0x2); r == 0 {
-			return e
-		}
-		return nil
-	}
-	return errors.New("esto no se puede arreglar desde aquí")
-}

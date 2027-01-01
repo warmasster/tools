@@ -99,6 +99,7 @@ const (
 	msgQuit         = wmApp + 5
 	ninSelect       = 0x0400
 	ninKeySelect    = 0x0401
+	ninBalloonClick = 0x0405      // NIN_BALLOONUSERCLICK
 	htTransparent   = ^uintptr(0) // -1
 )
 

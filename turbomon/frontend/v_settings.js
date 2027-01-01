@@ -1,72 +1,70 @@
 "use strict";
 // ---------- ajustes ----------
-function ovPreview(s, l) {
-  const o = s.overlay;
-  const g = mainGPU(l) || {};
-  const f = l && l.fps && l.fps.presenting ? l.fps : { fps: 144, low1: 101, frameMs: 6.9 };
-  const fc = v => v >= 60 ? "#62d49c" : v >= 30 ? "#f0b849" : "#ff8f85";
-  const rows = [];
-  let top = `<span class="f" style="color:${fc(f.fps)}">${n(f.fps)}</span><span class="s">FPS</span>`;
-  if (!o.fpsOnly && o.low1) top += `<span class="s">&nbsp; 1 %</span><span class="n" style="color:${fc(f.low1)}">${n(f.low1)}</span>`;
-  if (!o.fpsOnly && o.frameMs) top += `<span class="s">&nbsp; ${n(f.frameMs, 1)} ms</span>`;
-  rows.push(`<div class="r">${top}</div>`);
-  if (!o.fpsOnly) {
-    const c = l ? l.cpu : { usage: 41, temp: 66, mhz: 4600 };
-    let cpu = "";
-    if (o.cpu) cpu += `<span class="n">${n(c.usage)} %</span>`;
-    if (o.cpuTemp && c.temp) cpu += `<span class="n">&nbsp;${n(c.temp)}°</span>`;
-    if (o.clock && c.mhz) cpu += `<span class="s">&nbsp;${n(c.mhz / 1000, 1)} GHz</span>`;
-    if (cpu) rows.push(`<div class="r"><span class="l">CPU</span>${cpu}</div>`);
-    let gp = "";
-    if (o.gpu) gp += `<span class="n">${n(g.usage || 97)} %</span>`;
-    if (o.gpuTemp && (g.temp || !l)) gp += `<span class="n">&nbsp;${n(g.temp || 68)}°</span>`;
-    if (o.clock && g.clockMHz) gp += `<span class="s">&nbsp;${n(g.clockMHz)} MHz</span>`;
-    if (gp) rows.push(`<div class="r"><span class="l">GPU</span>${gp}</div>`);
-    if (o.ram && l) rows.push(`<div class="r"><span class="l">RAM</span><span class="n">${gb(l.mem.used)}</span><span class="s">/ ${gb(l.mem.total, 0)} GB</span></div>`);
-    if (o.vram && g.vram) rows.push(`<div class="r"><span class="l">VRAM</span><span class="n">${gb(g.vramUsed)}</span><span class="s">/ ${gb(g.vram, 0)} GB</span></div>`);
-  }
-  const k = o.scale / 100 * 0.82;
-  const pos = { ti: "top:10px;left:10px", td: "top:10px;right:10px;transform-origin:top right", bi: "bottom:10px;left:10px;transform-origin:bottom left", bd: "bottom:10px;right:10px;transform-origin:bottom right" }[o.corner];
-  return `<div class="ov-preview"><div class="scene"></div>${o.on ? `<div class="ovbox" style="${pos};transform:scale(${k.toFixed(2)});opacity:${o.opacity / 100}">${rows.join("")}</div>` : ""}</div>`;
-}
+const cogidoTxt = `<span class="hot">Lo está usando otro programa y no funciona: pulsa sobre él y elige otro.</span>`;
 
 function renderSettings() {
   const s = state.settings, l = state.live;
   if (!s) return `<div class="empty">Cargando…</div>`;
   const o = s.overlay;
-  const chip = (k, label) => `<button class="chip ${o[k] ? "on" : ""}" data-act="ovflag" data-arg="${k}">${label}</button>`;
-  const sw = (act, arg, on) => `<button class="sw sm ${on ? "on" : ""}" data-act="${act}" data-arg="${arg}"></button>`;
-  const a = l ? l.agent : null;
+  const a = l ? l.agent : null, off = fpsOff(l);
+  const warnChip = (k, label) => `<button class="chip ${s[k] ? "on" : ""}" aria-pressed="${!!s[k]}" data-act="flag" data-arg="${k}">${label}</button>`;
   return `<div class="head"><div><h1>Ajustes</h1><p class="sub">Los cambios se guardan y se aplican al momento.</p></div></div>
     <div class="grid g2">
-      <div class="card"><div class="card-h"><div class="ic">${IC.fps}</div><h2>Overlay</h2>${sw("overlay", "", o.on)}</div>
-        ${ovPreview(s, l)}
-        <div class="opt" style="margin-top:8px"><div class="t"><b>Qué enseña</b></div>
-          <button class="chip ${!o.fpsOnly ? "on" : ""}" data-act="ovmode" data-arg="full">Completo</button><button class="chip ${o.fpsOnly ? "on" : ""}" data-act="ovmode" data-arg="fps">Solo FPS</button></div>
-        <div class="chips" style="opacity:${o.fpsOnly ? .4 : 1}">${chip("low1", "1 % bajo")}${chip("frameMs", "Milisegundos")}${chip("cpu", "Uso de CPU")}${chip("cpuTemp", "Temp. CPU")}${chip("gpu", "Uso de gráfica")}${chip("gpuTemp", "Temp. gráfica")}${chip("ram", "RAM")}${chip("vram", "VRAM")}${chip("clock", "Frecuencias")}</div>
-        <div class="opt"><div class="t"><b>Dónde</b><p>Esquina de la pantalla en la que está el juego.</p></div>
-          <div class="corners">${["ti", "td", "bi", "bd"].map(c => `<button data-c="${c}" class="${o.corner === c ? "on" : ""}" data-act="corner" data-arg="${c}" title="${{ ti: "Arriba a la izquierda", td: "Arriba a la derecha", bi: "Abajo a la izquierda", bd: "Abajo a la derecha" }[c]}"></button>`).join("")}</div></div>
-        <div class="opt"><div class="t"><b>Tamaño</b></div><div class="range" style="width:240px"><input type="range" min="75" max="200" step="5" value="${o.scale}" data-range="scale"><span>${o.scale} %</span></div></div>
-        <div class="opt"><div class="t"><b>Opacidad</b></div><div class="range" style="width:240px"><input type="range" min="40" max="100" step="2" value="${o.opacity}" data-range="opacity"><span>${o.opacity} %</span></div></div>
-        <div class="opt"><div class="t"><b>Solo con un juego delante</b><p>Se esconde en el escritorio, el navegador…</p></div>${sw("ovflag", "gameOnly", o.gameOnly)}</div>
-        <div class="opt"><div class="t"><b>Atajo <span class="kbd">Ctrl+Alt+O</span></b><p>Pone y quita el overlay desde el juego.</p></div>${sw("ovflag", "hotkey", o.hotkey)}</div>
+      <div class="card"><div class="card-h"><div class="ic">${IC.fps}</div><h2>Overlay</h2>${sw("overlay", "", o.on, "Overlay en el juego")}</div>
+        ${ovPreview("")}
+        ${ovOpciones("")}
+        <div class="opt"><div class="t"><b>Tamaño</b></div><div class="range"><input type="range" aria-label="Tamaño del overlay" min="75" max="200" step="5" value="${o.scale}" data-range="scale"><span>${o.scale} %</span></div></div>
+        <div class="opt"><div class="t"><b>Opacidad</b></div><div class="range"><input type="range" aria-label="Opacidad del overlay" min="40" max="100" step="2" value="${o.opacity}" data-range="opacity"><span>${o.opacity} %</span></div></div>
+        <div class="opt"><div class="t"><b>Solo con un juego delante</b><p>Se esconde en el escritorio, el navegador…</p></div>${sw("ovflag", "gameOnly", o.gameOnly, "Overlay solo con un juego delante")}</div>
+        <div class="opt"><div class="t"><b>Avisarme en el juego</b><p>Una línea durante unos segundos si algo lo está frenando, una vez por partida. Sale aunque el overlay esté quitado.</p></div>${sw("flag", "warn", s.warn, "Avisarme en el juego")}</div>
+        ${s.warn ? `<div class="chips ov-chips">${warnChip("warnVram", "Memoria de la gráfica llena")}${warnChip("warnTemp", "Gráfica muy caliente")}${warnChip("warnCpu", "Procesador frenado")}${warnChip("warnDisk", "Otro programa con el disco")}</div>` : ""}
+        <div class="opt"><div class="t"><b>Atajo para ponerlo y quitarlo</b><p>${o.hotkey && atajoCogido("combo") ? cogidoTxt : "Pulsa sobre él para cambiarlo."}</p></div>${o.hotkey ? atajoBtn("combo") : ""}${sw("ovflag", "hotkey", o.hotkey, "Atajo para poner y quitar el overlay")}</div>
+        <div class="opt"><div class="t"><b>Atajo para «Solo FPS» o «Completo»</b>${o.modeCombo && atajoCogido("modeCombo") ? `<p>${cogidoTxt}</p>` : ""}</div>${atajoBtn("modeCombo")}${o.modeCombo ? `<button class="link" data-act="atajoquita">Quitar</button>` : ""}</div>
         <div class="note">El overlay se ve encima de los juegos en <b>ventana</b> o <b>pantalla completa sin bordes</b>. En «pantalla completa exclusiva» Windows no deja poner nada encima: cámbialo en las opciones gráficas del juego (casi todos lo tienen). No se mete en el juego, así que no da problemas con los antitrampas.</div>
       </div>
-      <div style="display:flex;flex-direction:column;gap:14px">
+      <div class="pila">
         <div class="card"><div class="card-h"><div class="ic">${IC.shield}</div><h2>Medida de FPS</h2></div>
-          ${a && a.elevated ? `<div class="allgood">${IC.ok}<div><b>Activada.</b> TurboMON arranca con Windows con permiso para ver los fotogramas (sin preguntarte cada vez).</div></div>`
-            : `<p class="sub" style="margin:0 0 12px">Para medir los FPS, Windows exige permiso de administrador (es lo mismo que necesitan MSI Afterburner o PresentMon). Se pide <b>una vez</b> y TurboMON arranca así con Windows.</p><button class="btn amber" data-act="enablefps">${IC.shield}Activar FPS</button>`}</div>
-        <div class="card"><div class="card-h"><div class="ic">${IC.game}</div><h2>Partidas</h2>${sw("flag", "sessions", s.sessions)}</div>
+          ${off && off.act !== "enablefps" ? `<p class="sub" style="margin:0 0 12px"><b>${off.title}</b> ${esc(off.text)}</p>${fpsBtn(off, "btn amber")}` : a && a.elevated ? `<div class="allgood">${IC.ok}<div><b>Activada.</b> TurboMON tiene permiso para ver los fotogramas (sin preguntarte cada vez).</div></div>
+            <div class="note"><button class="link" data-act="dropfps" ${state.busy.dropfps ? "disabled" : ""}>Quitar el permiso</button></div>`
+            : `<p class="sub" style="margin:0 0 12px">Para medir los FPS, Windows exige permiso de administrador (es lo mismo que necesitan MSI Afterburner o PresentMon). Se pide <b>una vez</b> y TurboMON se reinicia un momento.</p><button class="btn amber" data-act="enablefps">${IC.shield}Activar FPS</button>`}</div>
+        <div class="card"><div class="card-h"><div class="ic">${IC.game}</div><h2>Partidas</h2>${sw("flag", "sessions", s.sessions, "Apuntar las partidas")}</div>
           <p class="sub" style="margin:0 0 10px">Apuntar cada partida (FPS, CPU, gráfica, temperaturas). Ocupa unos 3-15 KB por partida.</p>
-          <dl class="kv"><dt>Guardadas</dt><dd>${state.sessions ? state.sessions.length : "—"}</dd><dt>Espacio</dt><dd>${a ? size(a.histBytes) : "—"}</dd></dl>
+          ${s.sessions ? `<div class="opt"><div class="t"><b>Avisarme al acabar</b><p>Un resumen al cerrar el juego. Al pulsarlo se abre esa partida.</p></div></div>
+            ${seg("resumen", [["no", "Nunca"], ["mal", "Si algo ha ido mal"], ["siempre", "Siempre"]], s.summary, "Avisarme al acabar")}
+            <div class="opt mt-s"><div class="t"><b>Medir un tramo con una tecla</b><p>${s.segments && atajoCogido("segCombo") ? cogidoTxt : "Púlsala al empezar una carrera o un combate y otra vez al acabar: sale el resultado y se guarda en la partida."}</p></div>${s.segments ? atajoBtn("segCombo") : ""}${sw("flag", "segments", s.segments, "Medir un tramo con una tecla")}</div>` : ""}
+          <dl class="kv mt-s"><dt>Guardadas</dt><dd>${state.sessions ? state.sessions.length : "—"}</dd><dt>Espacio</dt><dd>${a ? size(a.histBytes) : "—"}</dd></dl>
           <div style="margin-top:12px"><button class="btn sm danger" data-act="cleargames">${IC.trash}Borrar todas las partidas</button></div></div>
         <div class="card"><div class="card-h"><div class="ic">${IC.info}</div><h2>TurboMON</h2></div>
-          <dl class="kv"><dt>Versión</dt><dd>${a ? esc(a.version) : "—"}</dd><dt>Lo que gasta en segundo plano</dt><dd>${a ? `${n(a.cpu, 2)} % CPU · ${n(a.memMB)} MB` : "—"}</dd>
+          <div class="opt"><div class="t"><b>Arrancar con Windows</b><p>Se queda junto a la flechita de la barra de tareas. Si no, solo funciona cuando lo abras tú.</p></div>${sw("boot", "", state.boot, "Arrancar TurboMON con Windows")}</div>
+          <dl class="kv mt-s"><dt>Versión</dt><dd>${a ? esc(a.version) : "—"}</dd><dt>Lo que gasta en segundo plano</dt><dd>${a ? `${n(a.cpu, 2)} % CPU · ${n(a.memMB)} MB` : "—"}</dd>
           <dt>Abierto desde hace</dt><dd>${a ? dur(a.startedAgo) : "—"}</dd></dl>
-          <div class="note">Sin nada mirando (ni overlay, ni esta ventana, ni un juego), solo lee procesador y memoria cada 5 s. Al cerrar esta ventana, ella deja de gastar del todo: TurboMON sigue junto a la flechita de la barra de tareas.</div>
+          <div class="note">Sin nada mirando (ni overlay, ni esta ventana, ni un juego), solo lee procesador y memoria cada 5 s. Al cerrar esta ventana, ella deja de gastar del todo.</div>
           <div style="margin-top:12px"><button class="btn sm ghost" data-act="quitall">Cerrar TurboMON del todo</button></div></div>
       </div>
     </div>`;
 }
 
-views.settings = { render: renderSettings, enter: () => loadSessions() };
+async function loadBoot() {
+  try { state.boot = await App.Startup(); render(); } catch (e) { }
+}
+
+views.settings = { render: renderSettings, enter: () => { loadSessions(); loadBoot(); } };
+
+Object.assign(actions, {
+  resumen: a => saveSettings(s => { s.summary = a; }),
+  boot: async () => {
+    if (state.busy.boot) return;
+    const on = !state.boot;
+    state.busy.boot = true; state.boot = on; render();
+    try { await App.SetStartup(on); toast(on ? "TurboMON arrancará con Windows" : "TurboMON ya no arranca con Windows"); } catch (e) { toast(errMsg(e), true); }
+    delete state.busy.boot;
+    await loadBoot();
+  },
+  dropfps: async () => {
+    const ses = state.live && state.live.session;
+    if (!await confirmBox("¿Quitar el permiso de los FPS?", `TurboMON deja de medir los FPS y de apuntar partidas, y se reinicia un momento.${ses ? ` La partida de ${ses.game} se guarda hasta aquí.` : ""} Lo demás sigue igual, y puedes volver a darlo cuando quieras.`, "Quitar el permiso", true)) return;
+    state.busy.dropfps = true; render();
+    try { await App.DropFPS(); toast("Permiso quitado"); } catch (e) { toast(errMsg(e), true); }
+    delete state.busy.dropfps; render();
+  },
+});

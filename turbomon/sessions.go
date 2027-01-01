@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -78,6 +79,8 @@ type SessionRecord struct {
 	GPUDrv   string          `json:"gpuDriver,omitempty"` // versión del driver de la gráfica
 	WinBuild string          `json:"winBuild,omitempty"`  // versión de Windows
 	NetHogs  []NetHog        `json:"netHogs,omitempty"`
+	Note     string          `json:"note,omitempty"`     // lo que haya apuntado el usuario
+	Segments []Tramo         `json:"segments,omitempty"` // tramos medidos con la tecla
 	Series   *Series         `json:"series,omitempty"`
 }
 
@@ -121,6 +124,7 @@ func (a acc) stat(round float64) Stat {
 
 type liveSession struct {
 	pid      uint32
+	born     int64 // cuándo arrancó ese proceso: Windows reutiliza los números
 	game     string
 	exe      string
 	path     string
@@ -155,6 +159,19 @@ type liveSession struct {
 	gov      *govRun
 	gpuDrv   string
 	winBuild string
+	prof     GameProfile // lo del laboratorio que se le ha puesto al empezar
+	cfg0     procCfg     // y cómo estaba el juego antes de ponérselo
+	hasCfg0  bool
+
+	pausada   bool // más de 5 minutos fuera: nada de lo de la partida está puesto
+	tuvoTurbo bool
+	govs      *GovStat // lo que hizo el ahorro antes de la última pausa
+	ping      *PingStat
+	pingN     int // cuántas medidas hay detrás
+	hogs      []NetHog
+	vigia     vigia
+	tramo     *tramoVivo
+	tramos    []Tramo
 }
 
 type sessionTracker struct {
@@ -163,6 +180,7 @@ type sessionTracker struct {
 	cur       *liveSession
 	candPid   uint32
 	candSince time.Time
+	aparcadas map[uint32]*liveSession // partidas en pausa con otro juego delante
 }
 
 // SessionView es lo que se enseña de la partida en curso.
@@ -172,6 +190,9 @@ type SessionView struct {
 	FPSAvg float64 `json:"fpsAvg"`
 	Low1   float64 `json:"low1"`
 	Turbo  bool    `json:"turbo"`
+	Gov    bool    `json:"gov"`
+	Paused bool    `json:"paused"`
+	Exe    string  `json:"exe"`
 }
 
 func (t *sessionTracker) view() *SessionView {
@@ -180,13 +201,15 @@ func (t *sessionTracker) view() *SessionView {
 	if t.cur == nil {
 		return nil
 	}
-	return &SessionView{Game: t.cur.game, Secs: t.cur.secs, FPSAvg: t.cur.hist.AvgFPS(), Low1: t.cur.hist.Low(0.01), Turbo: t.cur.turbo != nil}
+	return &SessionView{Game: t.cur.game, Secs: t.cur.secs, FPSAvg: t.cur.hist.AvgFPS(), Low1: t.cur.hist.Low(0.01), Turbo: t.cur.turbo != nil,
+		Gov: t.cur.gov != nil, Paused: t.cur.pausada, Exe: t.cur.exe}
 }
 
+// active: hay una partida que medir (en una pausa larga, no).
 func (t *sessionTracker) active() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.cur != nil
+	return t.cur != nil && !t.cur.pausada
 }
 
 // update se llama una vez por segundo.
@@ -194,17 +217,27 @@ func (t *sessionTracker) update(fgPid uint32, info procInfo, fgHwnd uintptr, st 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := time.Now()
-	if c := t.cur; c != nil {
-		if !processAlive(c.pid) || now.Sub(c.lastFg) > 5*time.Minute {
-			t.finish()
-			return
+	if t.cur != nil && !t.cur.vivo() {
+		t.acaba(true)
+		return
+	}
+	if len(t.aparcadas) > 0 {
+		if t.cur != nil && t.cur.pid != fgPid && t.aparcadas[fgPid] != nil {
+			t.aparca() // se vuelve al juego de antes
 		}
-		if fgPid != c.pid {
-			c.away = true
-			t.a.labAway()
-			return // en el escritorio, en Discord…: la partida sigue, pero no cuenta
+		t.revisaAparcadas(fgPid)
+	}
+	c := t.cur
+	if c != nil && fgPid != c.pid {
+		// En el escritorio, en Discord…: la partida sigue, pero no cuenta.
+		c.away = true
+		t.a.labAway()
+		if now.Sub(c.lastFg) > pausaLarga {
+			t.a.pausa(c)
 		}
-		c.lastFg = now
+	} else if c != nil {
+		t.a.reanuda(c)
+		c.lastFg, t.candPid = now, 0
 		c.secs++
 		tnow := fps.Now()
 		c.buf, c.ts = t.a.tracker.CollectTS(c.pid, c.buf[:0], c.ts[:0])
@@ -215,11 +248,16 @@ func (t *sessionTracker) update(fgPid uint32, info procInfo, fgHwnd uintptr, st 
 		} else {
 			c.hist.Add(c.buf)
 			c.stut.Frames(c.buf, c.ts)
-			c.stut.Second(tnow, t.a.stutterCtx(c, snap))
+			ctx := t.a.stutterCtx(c, snap)
+			c.stut.Second(tnow, ctx)
+			c.tramo.suma(c.buf, snap)
+			if s := c.vigia.mira(getSettings(), snap, ctx); s != "" {
+				t.a.dilo(s, colMid, avisoDura)
+			}
 			t.a.labTick(c, c.buf)
 			t.a.govTick(c.gov, c.buf, st.FPS, snap)
 		}
-		if snap != nil && snap.Full && snap.CPU.PerfCap > 0 && snap.CPU.PerfCap < 90 {
+		if c.frenado(snap) {
 			c.limited++
 		}
 		if c.secs%10 == 0 && snap != nil && len(snap.GPUs) > 1 {
@@ -249,26 +287,17 @@ func (t *sessionTracker) update(fgPid uint32, info procInfo, fgHwnd uintptr, st 
 	if now.Sub(t.candSince) < 10*time.Second {
 		return
 	}
-	// Empieza la partida.
-	c := &liveSession{pid: fgPid, game: info.game, exe: info.exe, path: info.path, start: t.candSince, lastFg: now, series: Series{Step: 5},
+	// Empieza la partida (si había otra, el juego sigue abierto y se queda en pausa).
+	t.aparca()
+	c = &liveSession{pid: fgPid, born: procBorn(fgPid), game: info.game, exe: info.exe, path: info.path, start: t.candSince, lastFg: now, series: Series{Step: 5},
 		stut: stutter.New(fps.Freq(), fps.Now()), ts: make([]int64, 0, 1024), monitors: monitorCount(), gpuSeen: map[string]int{}}
 	t.a.tracker.Collect(fgPid, nil) // lo de antes no cuenta
-	if c.monitors > 1 {
-		t.a.smu.Lock()
-		t.a.sampler.WatchDecode(true) // ¿hay un vídeo en la otra pantalla?
-		t.a.smu.Unlock()
-	}
-	if p, ok := getProfile(c.exe); ok {
-		applyGameProfile(c.pid, p)
-	}
-	t.a.labSessionStart(c)
+	t.a.miraVideo(c, true)
+	t.a.tuneGame(c)
 	t.a.prefSessionStart(c, info.path)
 	t.cur = c
 	t.candPid = 0
 	logf("partida: %s (%s, pid %d)", c.game, c.exe, c.pid)
-	if s := getSettings(); s.TurboMode {
-		c.turbo = t.a.turboStart(c.pid)
-	}
 	c.gov = t.a.govStart() // después del modo Turbo: copia el plan que haya puesto
 	go func() {            // versiones del driver y de Windows (para ver si una actualización cambia los FPS)
 		comp := parts.Read(0)
@@ -286,6 +315,34 @@ func (t *sessionTracker) update(fgPid uint32, info procInfo, fgHwnd uintptr, st 
 	t.a.net.gamePing.Reset()
 	t.a.net.inetPing.Reset()
 	go t.a.wifiSessionStart()
+}
+
+// tuneGame prepara el juego al empezar la partida. El orden importa: primero el modo Turbo
+// (vale para todos), encima lo que este juego ganó en el laboratorio, y al final el
+// experimento que hubiera esperando, que parte de como haya quedado.
+func (a *Agent) tuneGame(c *liveSession) {
+	if getSettings().TurboMode {
+		c.turbo = a.turboStart(c.pid)
+	}
+	a.ponPerfil(c)
+	a.labSessionStart(c)
+}
+
+func (a *Agent) ponPerfil(c *liveSession) {
+	if p, ok := getProfile(c.exe); ok {
+		if base, ok := applyGameProfile(c.pid, p); ok {
+			if c.hasCfg0 { // al volver de una pausa ya lo llevaba: «antes» es lo del principio
+				base = c.cfg0
+			}
+			c.prof, c.cfg0, c.hasCfg0 = p, base, true
+		}
+	}
+}
+
+// ponTurbo pone el modo Turbo con la partida ya en marcha (lo del laboratorio sigue mandando).
+func (a *Agent) ponTurbo(c *liveSession) {
+	c.turbo = a.turboStart(c.pid)
+	a.ponPerfil(c)
 }
 
 func (t *sessionTracker) sample(c *liveSession, st fps.Stats, snap *sensors.Snapshot) {
@@ -332,6 +389,15 @@ func (t *sessionTracker) sample(c *liveSession, st fps.Stats, snap *sensors.Snap
 	}
 }
 
+// frenado: el procesador va más despacio de lo que puede, por calor o por potencia. Con el
+// ahorro inteligente puesto el que lo baja es TurboMON, así que no cuenta como que vaya mal.
+func (c *liveSession) frenado(snap *sensors.Snapshot) bool {
+	if c.gov != nil && c.gov.cap > 0 {
+		return false
+	}
+	return snap != nil && snap.Full && snap.CPU.PerfCap > 0 && snap.CPU.PerfCap < 90
+}
+
 func halve(v []float32) []float32 {
 	out := v[:0]
 	for i := 0; i+1 < len(v); i += 2 {
@@ -340,25 +406,20 @@ func halve(v []float32) []float32 {
 	return out
 }
 
-// finish cierra la partida en curso y la guarda (con t.mu cogido).
-func (t *sessionTracker) finish() {
+// acaba cierra la partida en curso y la guarda. Con t.mu cogido. avisa: el juego se ha
+// cerrado, así que se puede enseñar el resumen.
+func (t *sessionTracker) acaba(avisa bool) {
 	c := t.cur
 	t.cur = nil
-	if c == nil {
-		return
+	if c != nil {
+		t.guarda(c, avisa)
 	}
+}
+
+func (t *sessionTracker) guarda(c *liveSession, avisa bool) {
 	t.a.labSessionEnd(c)
-	gov := t.a.govEnd(c.gov) // antes que el modo Turbo: vuelve a su plan
-	if c.turbo != nil {
-		t.a.turboEnd(c.turbo)
-	}
-	go t.a.wifiSessionEnd()
-	if c.monitors > 1 {
-		t.a.smu.Lock()
-		t.a.sampler.WatchDecode(false)
-		t.a.smu.Unlock()
-	}
-	if c.secs < 60 || c.hist.Count < 100 || !getSettings().Sessions {
+	t.a.pausa(c) // deja todo como estaba y recoge lo medido
+	if p, _ := getProfile(c.exe); c.secs < 60 || c.hist.Count < 100 || !getSettings().Sessions || p.Kind == notAGame {
 		logf("partida de %s descartada (%d s)", c.game, c.secs)
 		return
 	}
@@ -368,19 +429,17 @@ func (t *sessionTracker) finish() {
 		CPU: c.cpu.stat(10), GPU: c.gpu.stat(10), RAM: c.ram.stat(100), VRAM: c.vram.stat(100),
 		RAMTot: math.Round(c.ramTot*10) / 10, VRAMTot: math.Round(c.vramTot*10) / 10,
 		CPUTemp: c.cpuT.stat(1), GPUTemp: c.gpuT.stat(1), GPUName: c.gpuName,
-		Purges: c.purges, Turbo: c.turbo != nil,
+		Purges: c.purges, Turbo: c.tuvoTurbo, Ping: c.ping, NetHogs: c.hogs, Gov: c.govs, Segments: c.tramos,
 	}
 	if c.core.n > 0 {
 		rec.MaxCore = math.Round(c.core.sum / float64(c.core.n))
 	}
 	rec.Limit, rec.Cap = limitOf(rec, c)
-	rec.Ping, rec.NetHogs = t.a.sessionNet(c)
 	if c.stut != nil {
 		rep := c.stut.Report()
 		rec.Stutter = &rep
 	}
 	rec.Monitors = c.monitors
-	rec.Gov = gov
 	rec.GPUDrv, rec.WinBuild = c.gpuDrv, c.winBuild
 	if c.secs > 0 {
 		rec.Throttle = math.Round(float64(c.limited) / float64(c.secs) * 100)
@@ -390,23 +449,45 @@ func (t *sessionTracker) finish() {
 	rec.Series = &s
 	if err := appendSession(rec); err != nil {
 		logf("no se pudo guardar la partida: %v", err)
+	} else if avisa {
+		go t.a.avisaResumen(rec)
 	}
 	logf("partida guardada: %s, %d s, %.0f FPS (1 %% %.0f)", rec.Game, rec.Secs, rec.FPSAvg, rec.Low1)
 }
 
 var commonCaps = []int{30, 60, 72, 75, 90, 100, 120, 144, 165, 170, 180, 200, 240, 280, 300, 360}
 
+// capOf dice en cuántos FPS están clavados (0 si en ninguno). Las cifras de siempre
+// (sincronización vertical, topes de los juegos) admiten algo más de baile; en las demás
+// (el tope por debajo de los hercios de una pantalla con G-Sync, el que se haya puesto a
+// mano) tienen que estar de verdad quietos.
+func capOf(mean, sd float64) int {
+	if mean < 20 {
+		return 0
+	}
+	for _, cp := range commonCaps {
+		if c := float64(cp); math.Abs(mean-c) <= c*0.03 && sd <= c*0.04 {
+			if math.Abs(mean-c) <= c*0.015 {
+				return cp
+			}
+			return int(math.Round(mean))
+		}
+	}
+	if sd <= mean*0.02 {
+		return int(math.Round(mean))
+	}
+	return 0
+}
+
 // limitOf dice qué frena los FPS: la gráfica (va al máximo), el procesador
-// (algún hilo al máximo y la gráfica sobrada) o un límite (FPS clavados en una
-// cifra redonda: sincronización vertical o un tope del juego).
+// (algún hilo al máximo y la gráfica sobrada) o un límite (FPS clavados con la
+// gráfica sobrada: sincronización vertical o un tope).
 func limitOf(r SessionRecord, c *liveSession) (string, int) {
 	if c.fpsSec.n > 30 {
 		mean := c.fpsSec.sum / float64(c.fpsSec.n)
 		sd := math.Sqrt(math.Max(0, c.fpsSq/float64(c.fpsSec.n)-mean*mean))
-		for _, cp := range commonCaps {
-			if math.Abs(mean-float64(cp)) <= float64(cp)*0.03 && sd <= float64(cp)*0.04 && r.GPU.Avg < 95 {
-				return "cap", cp
-			}
+		if cp := capOf(mean, sd); cp > 0 && r.GPU.Avg < 95 {
+			return "cap", cp
 		}
 	}
 	switch {
@@ -450,6 +531,7 @@ type procInfo struct {
 	game     string
 	excluded bool
 	inGames  bool
+	forced   bool // «Esto es un juego»
 }
 
 func newProcInfo(pid uint32) procInfo {
@@ -457,6 +539,9 @@ func newProcInfo(pid uint32) procInfo {
 	pi := procInfo{path: path, exe: exeName(path)}
 	lp := strings.ToLower(path)
 	pi.excluded = path == "" || notGames[pi.exe] || strings.HasPrefix(lp, strings.ToLower(os.Getenv("SystemRoot"))+`\`)
+	if p, ok := getProfile(pi.exe); ok && path != "" && p.Kind != "" { // lo que diga el usuario manda
+		pi.excluded, pi.forced = p.Kind == notAGame, p.Kind == isAGame
+	}
 	for _, d := range gameDirs {
 		if strings.Contains(lp, d) {
 			pi.inGames = true
@@ -470,6 +555,9 @@ func newProcInfo(pid uint32) procInfo {
 // isGame: está delante, presenta fotogramas de verdad y o bien ocupa toda la
 // pantalla o bien está instalado donde se instalan los juegos.
 func isGame(pi procInfo, hwnd uintptr, st fps.Stats) bool {
+	if pi.forced {
+		return st.Presenting && st.FPS >= 5
+	}
 	if pi.excluded || !st.Presenting || st.FPS < 15 {
 		return false
 	}
@@ -655,6 +743,54 @@ func rewriteSessions(keep func(SessionRecord) bool) error {
 		return err
 	}
 	return escribeSeguro(sessionsPath(), b.Bytes())
+}
+
+// noteSession apunta (o quita) la nota de una partida. Solo se toca ese dato: lo demás de la
+// línea se queda como está, también lo que esta versión no entienda.
+func noteSession(id, note string) error {
+	sessFileMu.Lock()
+	defer sessFileMu.Unlock()
+	raw, err := leeConPaciencia(sessionsPath())
+	if err != nil {
+		return err
+	}
+	var b bytes.Buffer
+	hecho := false
+	err = eachSession(bytes.NewReader(raw), func(line []byte, r SessionRecord, ok bool) {
+		if ok && r.ID == id {
+			var m map[string]json.RawMessage
+			if json.Unmarshal(line, &m) == nil {
+				if delete(m, "note"); note != "" {
+					m["note"], _ = json.Marshal(note)
+				}
+				if j, err := json.Marshal(m); err == nil {
+					line, hecho = j, true
+				}
+			}
+		}
+		b.Write(line)
+		b.WriteByte('\n')
+	})
+	if err != nil {
+		return err
+	}
+	if !hecho {
+		return errors.New("esa partida ya no está")
+	}
+	return escribeSeguro(sessionsPath(), b.Bytes())
+}
+
+// visibles quita las partidas de lo que el usuario ha dicho que no es un juego (siguen
+// guardadas: si cambia de idea, vuelven).
+func visibles(l []SessionRecord) []SessionRecord {
+	p := loadProfiles()
+	out := []SessionRecord{}
+	for _, s := range l {
+		if p[strings.ToLower(s.Exe)].Kind != notAGame {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // clearSessions borra todas las partidas (lo pide el usuario en Partidas).

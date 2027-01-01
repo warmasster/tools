@@ -29,6 +29,20 @@ func TestEDID(t *testing.T) {
 	}
 }
 
+// La resolución de fábrica sale del primer modo detallado: 2560×1440.
+func TestEDIDNativeSize(t *testing.T) {
+	e := make([]byte, 128)
+	copy(e, []byte{0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0})
+	copy(e[54:], []byte{0x56, 0x5E, 0x00, 0xA0, 0xA0, 0xA0, 0x29, 0x50, 0x30, 0x20, 0x35, 0x00})
+	if got := parseEDID(e); got == nil || got.w != 2560 || got.h != 1440 {
+		t.Fatalf("EDID: %+v", got)
+	}
+	e[54], e[55] = 0, 0 // sin modo detallado, no se inventa
+	if got := parseEDID(e); got.w != 0 || got.h != 0 {
+		t.Fatalf("EDID sin modo: %+v", got)
+	}
+}
+
 func TestShortNames(t *testing.T) {
 	if s := shortCPU("Intel(R) Core(TM) i5-14400F"); s != "Intel Core i5-14400F" {
 		t.Fatal(s)

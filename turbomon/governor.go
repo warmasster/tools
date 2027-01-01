@@ -60,6 +60,7 @@ type govRun struct {
 	on, off   [3]acc // MHz, vatios, temperatura
 	capSum    float64
 	dead      bool
+	limit     int // el tope de FPS visto en esta partida
 }
 
 func govMarker() string { return filepath.Join(dataDir(), "ahorro-plan.txt") }
@@ -122,8 +123,11 @@ func p99(frames [][]float32) float64 {
 	return all[int(float64(len(all))*0.99)]
 }
 
-// liveCap: si los FPS de los últimos 10 s están clavados en una cifra redonda.
-func liveCap(fps []float64) int {
+// liveCap: si los FPS de los últimos 10 s están clavados. known es el tope que ya se ha
+// visto en esta partida: vuelve a valer en cuanto los FPS están en él. Con una cifra que
+// no sea de las de siempre, 10 s quietos no bastan si la gráfica va llena o un hilo va al
+// máximo: puede ser que el equipo no dé más.
+func liveCap(fps []float64, known int, gpu, maxCore float64) int {
 	if len(fps) < 8 {
 		return 0
 	}
@@ -134,10 +138,17 @@ func liveCap(fps []float64) int {
 	}
 	mean := s / float64(len(fps))
 	sd := math.Sqrt(math.Max(0, q/float64(len(fps))-mean*mean))
-	for _, cp := range commonCaps {
-		if math.Abs(mean-float64(cp)) <= float64(cp)*0.03 && sd <= float64(cp)*0.04 {
+	if known > 0 && math.Abs(mean-float64(known)) <= float64(known)*0.02 && sd <= float64(known)*0.04 {
+		return known
+	}
+	cp := capOf(mean, sd)
+	for _, c := range commonCaps {
+		if cp > 0 && math.Abs(mean-float64(c)) <= float64(c)*0.03 {
 			return cp
 		}
+	}
+	if cp > 0 && sd <= mean*0.01 && gpu < 90 && maxCore < 90 {
+		return cp
 	}
 	return 0
 }
@@ -182,7 +193,11 @@ func (a *Agent) govTick(g *govRun, frames []float32, fps float64, snap *sensors.
 		g.cap = 0
 		return
 	}
-	cp, changed := g.ctl.Step(governor.Input{FPS: fps, P99: p99(g.frames), Cap: liveCap(g.fpsWin), GPU: gpu, MHz: snap.CPU.MHz})
+	limit := liveCap(g.fpsWin, g.limit, gpu, snap.CPU.MaxCore)
+	if limit > 0 {
+		g.limit = limit
+	}
+	cp, changed := g.ctl.Step(governor.Input{FPS: fps, P99: p99(g.frames), Cap: limit, GPU: gpu, MHz: snap.CPU.MHz})
 	if changed {
 		if err := writeProcFreq(g.dup, cp); err != nil {
 			g.dead = true

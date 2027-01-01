@@ -33,6 +33,11 @@ function when(ts) {
   if (diff === 1) return "ayer, " + hm;
   return d.toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" }) + ", " + hm;
 }
+// dia: «hoy», «ayer» o «el 3 de mayo», para frases.
+function dia(ts) {
+  const t = when(ts).split(", ");
+  return t[0] === "hoy" || t[0] === "ayer" ? t[0] : "el " + new Date(ts * 1000).toLocaleDateString("es-ES", { day: "numeric", month: "long" });
+}
 const fpsCls = v => v >= 60 ? "good" : v >= 30 ? "hot" : "vhot";
 const tempCls = v => v >= 85 ? "vhot" : v >= 75 ? "hot" : "";
 const pctBar = (v, cls = "") => `<div class="bar ${cls}"><i style="width:${Math.max(0, Math.min(100, v || 0)).toFixed(1)}%"></i></div>`;
@@ -57,6 +62,10 @@ const IC = {
   refresh: '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.3L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.3L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg>',
   shield: '<svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
   net: '<svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>',
+  dots: '<svg viewBox="0 0 24 24"><path d="M12 5h.01M12 12h.01M12 19h.01" stroke-width="3"/></svg>',
+  share: '<svg viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>',
+  vs: '<svg viewBox="0 0 24 24"><path d="M8 3v18M4 7l4-4 4 4"/><path d="M16 21V3M12 17l4 4 4-4"/></svg>',
+  undo: '<svg viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M3 13a9 9 0 1 0 3-7.7L3 8"/></svg>',
   game: '<svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="6"/><path d="M6 12h4M8 10v4"/></svg>',
 };
 
@@ -72,13 +81,13 @@ function spark(vals, max, color = "url(#sg)", h = 38) {
   const pts = vals.map((v, i) => [(i / (vals.length - 1)) * 100, h - 2 - ((Math.min(v, hi) - lo) / span) * (h - 4)]);
   const line = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(2) + " " + p[1].toFixed(2)).join(" ");
   const id = "g" + Math.random().toString(36).slice(2, 7);
-  return `<svg viewBox="0 0 100 ${h}" preserveAspectRatio="none"><defs><linearGradient id="${id}f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#eef0f3" stop-opacity=".14"/><stop offset="1" stop-color="#eef0f3" stop-opacity="0"/></linearGradient></defs>
-    <path d="${line} L100 ${h} L0 ${h} Z" fill="url(#${id}f)" stroke="none"/><path d="${line}" stroke="${color === "url(#sg)" ? "#eef0f3" : color}" stroke-width="1.8" vector-effect="non-scaling-stroke"/></svg>`;
+  return `<svg viewBox="0 0 100 ${h}" preserveAspectRatio="none"><defs><linearGradient id="${id}f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--txt)" stop-opacity=".14"/><stop offset="1" stop-color="var(--txt)" stop-opacity="0"/></linearGradient></defs>
+    <path d="${line} L100 ${h} L0 ${h} Z" fill="url(#${id}f)" stroke="none"/><path d="${line}" stroke="${color === "url(#sg)" ? "var(--txt)" : color}" stroke-width="1.8" vector-effect="non-scaling-stroke"/></svg>`;
 }
 
 function ring(score, size = 118) {
   const r = 52, c = 2 * Math.PI * r;
-  const col = score >= 90 ? "#62d49c" : score >= 75 ? "#eef0f3" : score >= 50 ? "#f0b849" : "#ff8f85";
+  const col = score >= 90 ? "var(--ok)" : score >= 75 ? "var(--txt)" : score >= 50 ? "var(--warn)" : "var(--bad)";
   const off = c * (1 - (score || 0) / 100);
   return `<div class="ring" style="width:${size}px;height:${size}px"><svg viewBox="0 0 120 120"><circle class="bgc" cx="60" cy="60" r="${r}"/><circle class="fgc" cx="60" cy="60" r="${r}" stroke="${col}" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" stroke-linecap="round"/></svg>
     <div class="val"><div><b class="num">${score == null ? "…" : score}</b><span>de 100</span></div></div></div>`;
@@ -114,31 +123,92 @@ function patchChildren(a, b) {
   for (let i = an.length - 1; i >= bn.length; i--) a.removeChild(an[i]);
 }
 
-function toast(msg, err) {
+// toast: un aviso corto abajo. Con b ({ label, act, arg }) lleva un botón y dura más.
+function toast(msg, err, b) {
   const t = $("#toast");
   t.textContent = msg;
-  t.className = "toast on" + (err ? " err" : "");
+  if (b) t.insertAdjacentHTML("beforeend", `<button class="link" data-act="${b.act}" data-arg="${esc(b.arg)}">${esc(b.label)}</button>`);
+  t.className = "toast on" + (err ? " err" : "") + (b ? " conboton" : "");
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => (t.className = "toast"), 3600);
+  toast.t = setTimeout(toastFuera, b ? 9000 : Math.max(3600, msg.length * 55));
+}
+function toastFuera(ya) {
+  const t = $("#toast");
+  if (!ya && t.contains(document.activeElement)) { toast.t = setTimeout(toastFuera, 3000); return; } // se está a punto de pulsar
+  t.className = "toast";
+  setTimeout(() => { if (!t.classList.contains("on")) t.textContent = ""; }, 260); // el botón no se queda al alcance del tabulador
+}
+
+// sw: un interruptor. label es lo que leen los lectores de pantalla; data, más «data-…».
+function sw(act, arg, on, label, data = {}, cls = "sm") {
+  const d = Object.entries(data).map(([k, v]) => ` data-${k}="${esc(v)}"`).join("");
+  return `<button class="sw ${cls} ${on ? "on" : ""}" role="switch" aria-checked="${!!on}" aria-label="${esc(label)}" data-act="${act}" data-arg="${esc(arg)}"${d}></button>`;
+}
+// seg: elegir una entre varias. items = [[valor, texto]…].
+function seg(act, items, cur, label, data = {}) {
+  const d = Object.entries(data).map(([k, v]) => ` data-${k}="${esc(v)}"`).join("");
+  return `<div class="seg" role="group" aria-label="${esc(label)}">${items.map(([v, t]) => `<button class="${v === cur ? "on" : ""}" aria-pressed="${v === cur}" data-act="${act}" data-arg="${esc(v)}"${d}>${esc(t)}</button>`).join("")}</div>`;
+}
+// fold: algo que se abre y se cierra pulsando su título. Se acuerda en state.open.
+function fold(id, title, meta, body) {
+  const open = state.open.has(id);
+  return `<div class="fold ${open ? "open" : ""}" data-key="${esc(id)}"><button class="fold-h" data-act="toggle" data-arg="${esc(id)}" aria-expanded="${open}"><span class="chev">${IC.chev}</span><b>${esc(title)}</b><span class="meta">${meta || ""}</span></button>
+    ${open ? `<div class="fold-b">${body()}</div>` : ""}</div>`;
 }
 
 window.avisar = t => toast(t, true);
 
-function confirmBox(title, text, ok, danger) {
+// confirmBox pregunta antes de algo. Devuelve true o false; con un tercer botón (other), «otra»
+// si es ese el que se pulsa.
+function confirmBox(title, text, ok, danger, other) {
   return new Promise(res => {
-    const m = $("#modal");
-    $("#modal-card").innerHTML = `<h2>${esc(title)}</h2><p>${esc(text)}</p><div class="btns"><button class="btn ghost" data-r="0">Cancelar</button><button class="btn ${danger ? "danger" : "primary"}" data-r="1">${esc(ok)}</button></div>`;
-    m.hidden = false;
-    m.onclick = e => {
-      const b = e.target.closest("[data-r]");
-      if (!b && e.target !== m) return;
-      m.hidden = true;
-      res(b ? b.dataset.r === "1" : false);
-    };
+    $("#modal-card").innerHTML = `<h2>${esc(title)}</h2><p>${esc(text)}</p><div class="btns"><button class="btn ghost" data-r="0">Cancelar</button>${other ? `<button class="btn ghost" data-r="2">${esc(other)}</button>` : ""}<button class="btn ${danger ? "danger" : "primary"}" data-r="1">${esc(ok)}</button></div>`;
+    openModal(b => res(!b || b === "0" ? false : b === "1" ? true : "otra"));
   });
 }
 
+// openModal enseña lo que haya en #modal-card, con el foco dentro, y avisa al cerrarse con el
+// botón pulsado («» si se cierra pulsando fuera o con Escape). El foco vuelve a donde estaba.
+function openModal(done) {
+  const m = $("#modal"), from = document.activeElement;
+  if (!m.hidden && m.onclick) m.onclick({ target: m });
+  m.hidden = false;
+  (m.querySelector("[data-first]") || m.querySelector("[data-r]")).focus(); // el de no hacer nada
+  m.onclick = e => {
+    const b = e.target.closest("[data-r]");
+    if (!b && e.target !== m) return;
+    m.hidden = true; m.onclick = null;
+    if (from && from.isConnected) from.focus({ preventScroll: true });
+    done(b ? b.dataset.r : "");
+  };
+}
+document.addEventListener("keydown", e => {
+  const m = $("#modal");
+  if (m.hidden) return;
+  if (e.key === "Escape" && m.onclick) { e.preventDefault(); return m.onclick({ target: m }); } // como si se pulsara fuera
+  if (e.key !== "Tab") return;
+  const list = [...m.querySelectorAll("button:not(:disabled)")];
+  const k = list.indexOf(document.activeElement);
+  e.preventDefault(); // el tabulador no se sale de la pregunta
+  if (list.length) list[(k + (e.shiftKey ? -1 : 1) + list.length) % list.length].focus();
+});
+
 const errMsg = e => (e && e.message) || String(e || "error");
+const copy = v => JSON.parse(JSON.stringify(v));
+
+// hotkeyName: el atajo del overlay, «» si está apagado o lo tiene cogido otro programa.
+const hotkeyKey = () => { const o = state.settings && state.settings.overlay; return o ? o.combo || "Ctrl+Alt+" + (o.hotkeyKey || "O") : ""; };
+const hotkeyBusy = () => !!(state.live && state.live.agent.hotkeyBusy && state.settings && state.settings.overlay.hotkey);
+const hotkeyName = () => (state.settings && state.settings.overlay.hotkey && !hotkeyBusy() ? hotkeyKey() : "");
+
+// fpsOff dice por qué no se pueden medir los FPS y qué botón lo arregla (null si se pueden).
+function fpsOff(l) {
+  if (!l || l.fps.available) return null;
+  if (!l.agent.elevated) return { title: "Los FPS están desactivados.", text: "Windows pide permiso de administrador una vez para poder verlos, y TurboMON se reinicia un momento. El resto funciona igual.", act: "enablefps", label: "Activar FPS" };
+  const why = l.fps.reason || "Windows no ha dicho por qué";
+  return { title: "Ahora mismo no se pueden medir los FPS.", text: `El permiso está dado, pero ha fallado: ${why.replace(/\.$/, "")}.`, act: "retryfps", label: "Volver a intentarlo" };
+}
+const fpsBtn = (o, cls = "btn sm amber") => `<button class="${cls}" data-act="${o.act}" ${state.busy[o.act] ? "disabled" : ""}>${o.act === "enablefps" ? IC.shield : IC.refresh}${o.label}</button>`;
 
 
 // Acciones de los botones (data-act): cada vista añade las suyas.

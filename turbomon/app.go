@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2"
@@ -30,9 +31,14 @@ import (
 const windowClass = "TurboMONWindow"
 
 type App struct {
-	ctx   context.Context
-	procs *procSampler
-	bloat *netmon.Bloat
+	ctx     context.Context
+	procs   *procSampler
+	bloatMu sync.Mutex
+	bloat   *netmon.Bloat
+
+	abiertosMu sync.Mutex
+
+	revisa func() checks.Report // la revisión (nil = la de verdad; las pruebas ponen otra)
 }
 
 func userTag() string {
@@ -44,7 +50,7 @@ func userTag() string {
 
 func runUI() {
 	app := &App{procs: newProcSampler()}
-	err := wails.Run(&options.App{
+	err := wails.Run(aspectoAplicar("turbomon", &options.App{
 		Title:            "TurboMON",
 		Width:            1180,
 		Height:           780,
@@ -52,8 +58,9 @@ func runUI() {
 		MinHeight:        640,
 		Frameless:        true,
 		BackgroundColour: &options.RGBA{R: 16, G: 18, B: 22, A: 255},
-		AssetServer:      &assetserver.Options{Assets: assets},
+		AssetServer:      &assetserver.Options{Middleware: aspectoServir("turbomon"), Assets: assets},
 		OnStartup:        app.startup,
+		OnShutdown:       func(context.Context) { vuelvePantalla(false) }, // un cambio de pantalla sin contestar no se queda puesto
 		Bind:             []interface{}{app},
 		DragAndDrop:      &options.DragAndDrop{DisableWebViewDrop: true},
 		SingleInstanceLock: &options.SingleInstanceLock{
@@ -62,6 +69,7 @@ func runUI() {
 				if app.ctx != nil {
 					runtime.WindowUnminimise(app.ctx)
 					runtime.Show(app.ctx)
+					go app.OpenAgent() // si se había cerrado, abrirlo otra vez lo pone en marcha
 				}
 			},
 		},
@@ -71,7 +79,7 @@ func runUI() {
 			DisablePinchZoom:    true,
 			WindowClassName:     windowClass,
 		},
-	})
+	}))
 	if err != nil {
 		messageBox("TurboMON", "No se pudo abrir TurboMON:\n\n"+err.Error(), true)
 	}
@@ -79,14 +87,31 @@ func runUI() {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	go ensureAgent()
+	go vuelvePantalla(true) // si se quedó algo a prueba y nadie lo quitó
+	go a.OpenAgent()
+}
+
+// OpenAgent pone TurboMON en marcha aunque se hubiera cerrado a propósito.
+func (a *App) OpenAgent() error {
+	setClosed(false)
+	return ensureAgent()
+}
+
+// RetryFPS reinicia el agente, para volver a intentar medir los FPS cuando han fallado.
+func (a *App) RetryFPS() error {
+	stopAgent()
+	setClosed(false)
+	return ensureAgent()
 }
 
 func (a *App) raw(method, path string, body any, timeout time.Duration) (json.RawMessage, error) {
 	var out json.RawMessage
 	err := agentCall(method, path, body, &out, timeout)
 	if err != nil {
-		// El agente se ha cerrado (o aún no ha arrancado): se arranca y se reintenta una vez.
+		if closedOnPurpose() {
+			return nil, errClosed
+		}
+		// El agente se ha caído (o aún no ha arrancado): se arranca y se reintenta una vez.
 		if ensureAgent() == nil {
 			err = agentCall(method, path, body, &out, timeout)
 		}
@@ -137,8 +162,34 @@ func (a *App) ClearSessions() error {
 	return err
 }
 
+// NoteSession apunta una nota en una partida («con DLSS»).
+func (a *App) NoteSession(id, note string) (json.RawMessage, error) {
+	return a.raw("POST", "/session?id="+urlEscape(id), map[string]string{"note": note}, 5*time.Second)
+}
+
+// PauseHotkeys suelta los atajos mientras se teclea uno nuevo.
+func (a *App) PauseHotkeys(on bool) error {
+	q := "0"
+	if on {
+		q = "1"
+	}
+	_, err := a.raw("POST", "/hotkeys?pause="+q, nil, 3*time.Second)
+	return err
+}
+
+// CheckCombo dice si un atajo vale y cómo se escribe.
+func (a *App) CheckCombo(s string) (string, error) {
+	mods, vk, c, err := leeCombo(s)
+	if err == nil && mods&(modCtrl|modAlt) == modCtrl|modAlt {
+		if t := escribeConAltGr(vk, mods&modShift != 0); t != "" {
+			return "", fmt.Errorf("en tu teclado, Alt Gr con esa tecla escribe «%s», y dejaría de hacerlo: elige otro", t)
+		}
+	}
+	return c, err
+}
+
 // Checks hace la revisión del equipo (con las piezas que lee el agente, que ve también la salud de los discos).
-func (a *App) Checks() checks.Report { return checks.Run(a.comps()) }
+func (a *App) Checks() checks.Report { return a.report() }
 
 func (a *App) comps() *parts.Components {
 	var c parts.Components
@@ -159,18 +210,14 @@ func (a *App) StartDiskTest(disk int) error {
 	return err
 }
 
+// StopDiskTest la para y borra el archivo de prueba.
+func (a *App) StopDiskTest() (json.RawMessage, error) {
+	return a.raw("POST", "/disktest?stop=1", nil, 5*time.Second)
+}
+
 // DiskTest: cómo va la prueba de velocidad.
 func (a *App) DiskTest() (json.RawMessage, error) {
 	return a.raw("GET", "/disktest", nil, 3*time.Second)
-}
-
-// Fix arregla una comprobación y vuelve a revisar.
-func (a *App) Fix(id string) (checks.Report, error) {
-	if err := checks.Fix(id); err != nil {
-		return checks.Run(a.comps()), err
-	}
-	time.Sleep(300 * time.Millisecond) // la pantalla tarda un poco en dar los hercios nuevos
-	return checks.Run(a.comps()), nil
 }
 
 // Processes: lo que más gasta ahora.
@@ -188,7 +235,8 @@ func (a *App) EnableFPS() error {
 		return err
 	}
 	setRunKey(false)
-	stopAgent()
+	stopAgent() // antes de cerrarse guarda la partida en curso
+	setClosed(false)
 	if err := startAgentTask(); err != nil {
 		return err
 	}
@@ -197,6 +245,7 @@ func (a *App) EnableFPS() error {
 
 // QuitAgent cierra TurboMON del todo (el overlay y la bandeja también).
 func (a *App) QuitAgent() error {
+	setClosed(true)
 	stopAgent()
 	runtime.Quit(a.ctx)
 	return nil
@@ -267,19 +316,51 @@ func (a *App) SaveProfile(exe string, p json.RawMessage) (json.RawMessage, error
 // Net: qué programa usa la red y el ping (lo mide el agente).
 func (a *App) Net() (json.RawMessage, error) { return a.raw("GET", "/net", nil, 3*time.Second) }
 
+func bloatPath() string { return filepath.Join(dataDir(), "conexion.json") }
+
 // StartBloat empieza la prueba de ping con la conexión cargada (usa unos cientos de MB).
 func (a *App) StartBloat() {
-	if a.bloat == nil || !a.bloat.Get().Running {
-		a.bloat = netmon.StartBloat(netip.MustParseAddr("8.8.8.8"))
+	a.bloatMu.Lock()
+	defer a.bloatMu.Unlock()
+	if a.bloat != nil && a.bloat.Get().Running {
+		return
+	}
+	b := netmon.StartBloat(netip.MustParseAddr("8.8.8.8"))
+	a.bloat = b
+	go func() {
+		for b.Get().Running {
+			time.Sleep(200 * time.Millisecond)
+		}
+		if s := b.Get(); s.Grade != "" {
+			guardaCache(bloatPath(), s)
+		}
+	}()
+}
+
+// StopBloat la para.
+func (a *App) StopBloat() {
+	a.bloatMu.Lock()
+	defer a.bloatMu.Unlock()
+	if a.bloat != nil {
+		a.bloat.Stop()
 	}
 }
 
-// Bloat: cómo va la prueba.
+// Bloat: cómo va la prueba o, si no hay ninguna en marcha, lo que salió la última vez.
 func (a *App) Bloat() *netmon.BloatState {
-	if a.bloat == nil {
+	a.bloatMu.Lock()
+	b := a.bloat
+	a.bloatMu.Unlock()
+	if b != nil {
+		if s := b.Get(); !s.Stopped {
+			return &s
+		}
+	}
+	var s netmon.BloatState
+	if leeCache(bloatPath(), &s) != nil || s.Grade == "" {
 		return nil
 	}
-	s := a.bloat.Get()
+	s.Running = false
 	return &s
 }
 
@@ -292,6 +373,11 @@ func (a *App) Noise() (json.RawMessage, error) { return a.raw("GET", "/noise", n
 // StartNoise empieza el mapa de ruido (un segundo por núcleo).
 func (a *App) StartNoise() (json.RawMessage, error) {
 	return a.raw("POST", "/noise", nil, 5*time.Second)
+}
+
+// StopNoise lo para.
+func (a *App) StopNoise() (json.RawMessage, error) {
+	return a.raw("POST", "/noise?stop=1", nil, 5*time.Second)
 }
 
 // Lab: los ajustes que se pueden probar, el experimento en marcha y los resultados.

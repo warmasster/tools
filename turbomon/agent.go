@@ -3,7 +3,7 @@ package main
 // El agente: lo único de TurboMON que está siempre abierto. Vive en la bandeja,
 // escucha los fotogramas (ETW), lee los sensores una vez por segundo solo si
 // alguien los mira (overlay, ventana o una partida) y si no, uno ligero cada 5 s,
-// y apunta las partidas. No tiene ventana web: unos 15 MB de memoria.
+// y apunta las partidas. No tiene ventana web, para ocupar poca memoria.
 
 import (
 	"context"
@@ -59,6 +59,9 @@ type AgentView struct {
 	Sessions   int     `json:"sessions"`
 	Task       bool    `json:"task"` // arranca con Windows como administrador
 	Hotkey     bool    `json:"hotkey"`
+	HotkeyBusy bool    `json:"hotkeyBusy"` // está puesto, pero lo tiene cogido otro programa
+	ModeBusy   bool    `json:"modeBusy"`   // lo mismo con el de «Solo FPS / Completo»
+	SegBusy    bool    `json:"segBusy"`    // y con el de los tramos
 	StartedAgo int64   `json:"startedAgo"`
 }
 
@@ -69,6 +72,7 @@ type Live struct {
 	Session *SessionView         `json:"session"`
 	Hist    map[string][]float32 `json:"hist"`
 	Agent   AgentView            `json:"agent"`
+	Open    string               `json:"open,omitempty"` // la partida que hay que enseñar (una vez)
 }
 
 // Agent es el proceso de la bandeja.
@@ -105,6 +109,12 @@ type Agent struct {
 	win       windowCtl
 	net       *netState
 	pstat     *procstat.Sampler // qué gasta cada proceso (solo en partida, desde el bucle)
+
+	notaMu    sync.Mutex
+	nota      notaOv
+	abrir     string // la partida que tiene que abrir la ventana (se ha pulsado su aviso)
+	abrirAt   time.Time
+	atajosOff time.Time // hasta cuándo están sueltos los atajos (se está tecleando uno nuevo)
 }
 
 func runAgent() int {
@@ -144,8 +154,11 @@ func runAgent() int {
 	a.st = &sessionTracker{a: a}
 	a.net = newNetState()
 	os.MkdirAll(dataDir(), 0o755)
+	setClosed(false)
 	logf("agente %s arrancado (administrador: %v)", version, a.elevated)
-	restoreGovernor() // primero: su plan «de antes» puede ser el del modo Turbo
+	go sueltaMemoria()
+	go vuelvePantalla(true) // un cambio de pantalla que se quedó sin contestar
+	restoreGovernor()       // primero: su plan «de antes» puede ser el del modo Turbo
 	restorePlan()
 	restoreWifi()
 	a.sampler = sensors.NewSampler()
@@ -167,7 +180,7 @@ func runAgent() int {
 	a.ui = startUI(a)
 	if s := getSettings(); !s.Welcomed {
 		updateSettings(func(s *Settings) { s.Welcomed = true })
-		a.ui.notify("TurboMON está aquí abajo", "Un clic en este icono pone o quita el overlay de FPS (o Ctrl+Alt+O). Doble clic abre TurboMON.")
+		a.ui.notify("TurboMON está aquí abajo", "Un clic en este icono pone o quita el overlay de FPS (o "+s.Overlay.Combo+"). Doble clic abre TurboMON.")
 	}
 	go vigilaAvisos(context.Background(), func(t string) { a.ui.notify("TurboMON: tus datos", t) })
 	a.startProcessWatch()
@@ -176,9 +189,7 @@ func runAgent() int {
 	go a.pingLoop()
 	<-a.quit
 	a.ui.close()
-	a.st.mu.Lock()
-	a.st.finish() // si había una partida, se guarda
-	a.st.mu.Unlock()
+	a.st.cierraTodo() // si había una partida, se guarda
 	a.etw.Stop()
 	a.sampler.Close()
 	if a.ln != nil {
@@ -266,6 +277,18 @@ func (a *Agent) step(tick int, last sensors.Snapshot) sensors.Snapshot {
 	a.netTick()
 	if tick%30 == 0 {
 		a.tracker.Prune(now)
+		if a.ui.hotkeyBusy(1) || a.ui.hotkeyBusy(2) || a.ui.hotkeyBusy(3) {
+			a.ui.refresh() // ¿lo ha soltado ya el otro programa?
+		}
+	}
+	a.mu.Lock()
+	vuelve := !a.atajosOff.IsZero() && time.Now().After(a.atajosOff)
+	if vuelve {
+		a.atajosOff = time.Time{}
+	}
+	a.mu.Unlock()
+	if vuelve {
+		a.ui.refresh() // nadie ha dicho que había acabado de teclear el atajo
 	}
 	if tick%5 == 1 {
 		a.measureSelf()
@@ -297,16 +320,41 @@ func (a *Agent) step(tick int, last sensors.Snapshot) sensors.Snapshot {
 	}
 	a.live = Live{Snapshot: snap, FPS: fv, Hist: a.hist, Agent: AgentView{
 		Version: version, Elevated: a.elevated, CPU: a.selfCPU, MemMB: a.selfMemMB, Overlay: s.Overlay.On,
-		Task: taskInstalled(), Hotkey: s.Overlay.Hotkey, StartedAgo: int64(time.Since(a.started).Seconds()),
+		Task: taskInstalled(), Hotkey: s.Overlay.Hotkey, HotkeyBusy: a.ui.hotkeyBusy(1), ModeBusy: a.ui.hotkeyBusy(2), SegBusy: a.ui.hotkeyBusy(3), StartedAgo: int64(time.Since(a.started).Seconds()),
 	}}
 	a.mu.Unlock()
 
-	if s.Overlay.On || a.lastOv {
-		ping, srv := a.overlayPing()
-		a.ui.ov.set(buildOverlay(&snap, fv, s.Overlay, hwnd, gameFg, ping, srv))
-		a.lastOv = s.Overlay.On
+	if n := a.notaOverlay(); s.Overlay.On || a.lastOv || n.text != "" {
+		o, si := s.Overlay, true
+		if gameFg {
+			o, si = overlayDe(o, info.exe)
+		}
+		c := ovContent{}
+		if si {
+			ping, srv := a.overlayPing()
+			c = ponNota(buildOverlay(&snap, fv, o, hwnd, gameFg, ping, srv), o, hwnd, n)
+		} else if n.pedida {
+			c = ponNota(c, o, hwnd, n)
+		}
+		a.ui.ov.set(c)
+		a.lastOv = s.Overlay.On || c.show
 	}
 	return snap
+}
+
+// notaOverlay: la línea suelta que toca, o la del tramo que se está midiendo.
+func (a *Agent) notaOverlay() notaOv {
+	a.st.mu.Lock()
+	c := a.st.cur
+	midiendo, secs := c != nil && c.tramo != nil, 0
+	if midiendo {
+		secs = c.tramo.secs()
+	}
+	a.st.mu.Unlock()
+	if n := a.notaAhora(); n.text != "" || !midiendo {
+		return n
+	}
+	return notaOv{text: fmt.Sprintf("Midiendo… %d:%02d", secs/60, secs%60), color: colAccent, pedida: true}
 }
 
 // measureSelf mide lo que gasta el propio agente (para enseñarlo).
@@ -355,6 +403,28 @@ func (a *Agent) toggleOverlay() {
 	logf("overlay %v", s.Overlay.On)
 }
 
+// toggleMode cambia entre «Solo FPS» y «Completo» lo que se esté viendo: si el juego de
+// delante tiene su propio overlay, el suyo.
+func (a *Agent) toggleMode() {
+	a.mu.Lock()
+	exe := ""
+	if a.live.FPS.IsGame {
+		exe = a.live.FPS.Exe
+	}
+	a.mu.Unlock()
+	if p, ok := getProfile(exe); ok && exe != "" && p.Overlay != nil && p.Overlay.Mode == "mine" {
+		o := *p.Overlay
+		o.FPSOnly = !o.FPSOnly
+		p.Overlay = &o
+		if err := setProfile(exe, p); err != nil {
+			logf("overlay de %s: %v", exe, err)
+		}
+		a.kick()
+		return
+	}
+	a.changeSettings(func(s *Settings) { s.Overlay.FPSOnly = !s.Overlay.FPSOnly })
+}
+
 func (a *Agent) changeSettings(f func(*Settings)) Settings {
 	s := updateSettings(f)
 	a.ui.refresh()
@@ -398,10 +468,7 @@ func (a *Agent) overlayPing() (float64, bool) {
 	n.mu.Lock()
 	on, has, no := n.on, n.hasSrv, n.noICMP
 	n.mu.Unlock()
-	if !on {
-		return 0, false
-	}
-	if has && !no {
+	if on && has && !no {
 		if s := n.gamePing.Stats(); s.Last > 0 {
 			return s.Last, true
 		}
@@ -454,7 +521,7 @@ func tempColor(v float64) uint32 {
 }
 
 func buildOverlay(snap *sensors.Snapshot, fv FPSView, o OverlaySettings, anchor uintptr, isGame bool, pingMs float64, pingSrv bool) ovContent {
-	c := ovContent{show: o.On && (!o.GameOnly || isGame), anchor: anchor, corner: o.Corner, scale: o.Scale, opacity: o.Opacity}
+	c := ovContent{show: o.On && (!o.GameOnly || isGame), anchor: anchor, corner: o.Corner, free: o.Free, x: o.X, y: o.Y, scale: o.Scale, opacity: o.Opacity}
 	if !c.show {
 		return c
 	}
@@ -478,7 +545,7 @@ func buildOverlay(snap *sensors.Snapshot, fv FPSView, o OverlaySettings, anchor 
 	if o.FPSOnly {
 		return c
 	}
-	if o.CPU || o.CPUTemp || o.Clock {
+	if o.CPU || o.CPUTemp || o.Clock || o.Power {
 		var s []seg
 		if o.CPU {
 			s = append(s, seg{text: dec(snap.CPU.Usage, 0) + " %", color: colValue, font: fontNormal})
@@ -584,6 +651,11 @@ func (a *Agent) serve() error {
 	mux.HandleFunc("/live", a.hLive)
 	mux.HandleFunc("/settings", a.hSettings)
 	mux.HandleFunc("/overlay", a.hOverlay)
+	mux.HandleFunc("/startup", a.hStartup)
+	mux.HandleFunc("/hotkeys", func(w http.ResponseWriter, r *http.Request) {
+		a.pausaAtajos(r.URL.Query().Get("pause") == "1")
+		writeJSON(w, map[string]bool{"ok": true})
+	})
 	mux.HandleFunc("/purge", a.hPurge)
 	mux.HandleFunc("/sessions", a.hSessions)
 	mux.HandleFunc("/session", a.hSession)
@@ -631,9 +703,14 @@ func (a *Agent) hLive(w http.ResponseWriter, r *http.Request) {
 		a.kick() // la ventana acaba de abrirse: lectura completa ya
 		time.Sleep(60 * time.Millisecond)
 	}
+	ses := a.st.view() // antes de coger a.mu: al cerrar una partida se cogen al revés y se quedarían los dos esperando
 	a.mu.Lock()
 	l := a.live
-	l.Session = a.st.view()
+	if a.abrir != "" && time.Since(a.abrirAt) < time.Minute {
+		l.Open = a.abrir
+	}
+	a.abrir = ""
+	l.Session = ses
 	l.Agent.HistBytes = sessionsSize()
 	hist := map[string][]float32{}
 	for k, v := range a.hist {
@@ -651,8 +728,14 @@ func (a *Agent) hSettings(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), 400)
 			return
 		}
-		s.Welcomed = true
-		saveSettings(s)
+		prev := getSettings()
+		s.Welcomed, s.NoStartup = true, prev.NoStartup // lo de arrancar con Windows va por su lado
+		if err := saveSettings(s); err != nil {
+			useSettings(prev) // lo que no se ha guardado no se queda puesto
+			http.Error(w, "No se ha podido guardar: "+err.Error(), 500)
+			return
+		}
+		a.ajustesEnPartida(prev, getSettings())
 		a.ui.refresh()
 		a.kick()
 	}
@@ -682,11 +765,7 @@ func (a *Agent) hSessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	list := readSessions(false)
-	if list == nil {
-		list = []SessionRecord{}
-	}
-	writeJSON(w, list)
+	writeJSON(w, visibles(readSessions(false)))
 }
 
 func (a *Agent) hSession(w http.ResponseWriter, r *http.Request) {
@@ -699,12 +778,38 @@ func (a *Agent) hSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]bool{"ok": true})
 		return
 	}
+	if r.Method == "POST" {
+		var b struct {
+			Note string `json:"note"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			http.Error(w, "nota", 400)
+			return
+		}
+		if err := noteSession(id, limpiaNota(b.Note)); err != nil {
+			http.Error(w, "No se ha podido guardar la nota: "+err.Error(), 500)
+			return
+		}
+	}
 	s, ok := findSession(id)
 	if !ok {
 		http.Error(w, "no existe", 404)
 		return
 	}
+	if s.Stutter != nil {
+		rep := stutterReport(*s.Stutter)
+		s.Stutter = &rep
+	}
 	writeJSON(w, s)
+}
+
+// limpiaNota: una línea corta.
+func limpiaNota(s string) string {
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	if len(r) > 80 {
+		r = r[:80]
+	}
+	return strings.TrimSpace(string(r))
 }
 
 // ---------- registro ----------

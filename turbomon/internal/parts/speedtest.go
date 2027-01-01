@@ -5,6 +5,7 @@ package parts
 // cargar) y lo borra.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -22,6 +23,9 @@ const (
 	fileFlagWriteThrough = 0x80000000
 	chunk                = 4 << 20
 )
+
+// ErrStopped: la prueba se ha parado a medias.
+var ErrStopped = errors.New("prueba parada")
 
 // SpeedResult es lo medido.
 type SpeedResult struct {
@@ -50,8 +54,8 @@ func testDir(letter string) string {
 }
 
 // SpeedTest mide un disco por una de sus letras. progress recibe la fase
-// («write», «read») y el avance (0-100).
-func SpeedTest(letter string, sizeMB int, progress func(phase string, pct float64)) (SpeedResult, error) {
+// («write», «read») y el avance (0-100). Si ctx se cancela, para y borra el archivo.
+func SpeedTest(ctx context.Context, letter string, sizeMB int, progress func(phase string, pct float64)) (SpeedResult, error) {
 	var res SpeedResult
 	if sizeMB < 64 {
 		sizeMB = 64
@@ -76,6 +80,10 @@ func SpeedTest(letter string, sizeMB int, progress func(phase string, pct float6
 	start := time.Now()
 	var done int64
 	for done < total {
+		if ctx.Err() != nil {
+			windows.CloseHandle(h)
+			return res, ErrStopped
+		}
 		var n uint32
 		if err := windows.WriteFile(h, buf, &n, nil); err != nil {
 			windows.CloseHandle(h)
@@ -113,7 +121,7 @@ func SpeedTest(letter string, sizeMB int, progress func(phase string, pct float6
 			if _, err := windows.Seek(rh, off, 0); err != nil {
 				return
 			}
-			for got := int64(0); got < part; {
+			for got := int64(0); got < part && ctx.Err() == nil; {
 				var n uint32
 				if err := windows.ReadFile(rh, b, &n, nil); err != nil || n == 0 {
 					break
@@ -127,6 +135,9 @@ func SpeedTest(letter string, sizeMB int, progress func(phase string, pct float6
 		}(w)
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return res, ErrStopped
+	}
 	if firstErr != nil {
 		return res, firstErr
 	}

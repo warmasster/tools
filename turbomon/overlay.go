@@ -59,6 +59,8 @@ type ovContent struct {
 	show    bool
 	anchor  uintptr // ventana de delante (para saber en qué pantalla va)
 	corner  string
+	free    bool // en x, y (% del hueco) y no en una esquina
+	x, y    float64
 	scale   int // %
 	opacity int // %
 }
@@ -217,14 +219,7 @@ func (o *overlay) layout() {
 	}
 	procReleaseDC.Call(0, dc)
 	w, h := maxW+pad, y+pad-px(1)
-	margin := px(10)
-	x0, y0 := int(mon.Left)+margin, int(mon.Top)+margin
-	if c.corner == "td" || c.corner == "bd" {
-		x0 = int(mon.Right) - margin - w
-	}
-	if c.corner == "bi" || c.corner == "bd" {
-		y0 = int(mon.Bottom) - margin - h
-	}
+	x0, y0 := sitio(mon, w, h, px(10), c)
 	if w != o.w || h != o.h {
 		r := px(10)
 		rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(r), uintptr(r))
@@ -239,6 +234,24 @@ func (o *overlay) layout() {
 	procSetWindowPos.Call(o.hwnd, ^uintptr(0), uintptr(x0), uintptr(y0), uintptr(w), uintptr(h), 0x10|0x40) // NOACTIVATE SHOWWINDOW
 	o.visible = true
 	procInvalidateRect.Call(o.hwnd, 0, 0)
+}
+
+// sitio: dónde va la caja en su pantalla.
+func sitio(mon rect, w, h, margin int, c ovContent) (x, y int) {
+	px, py := c.x, c.y
+	if !c.free {
+		px, py = 0, 0
+		if c.corner == "td" || c.corner == "bd" {
+			px = 100
+		}
+		if c.corner == "bi" || c.corner == "bd" {
+			py = 100
+		}
+	}
+	hueco := func(a, b int32, lado int, p float64) int {
+		return int(a) + margin + int(math.Round(float64(max(0, int(b-a)-2*margin-lado))*p/100))
+	}
+	return hueco(mon.Left, mon.Right, w, px), hueco(mon.Top, mon.Bottom, h, py)
 }
 
 func (o *overlay) paint(hwnd uintptr) {

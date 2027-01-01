@@ -26,16 +26,26 @@ type BloatState struct {
 	Up       float64 `json:"up"`   // ping subiendo
 	DownMbps float64 `json:"downMbps"`
 	UpMbps   float64 `json:"upMbps"`
+	DownLoss float64 `json:"downLoss"` // % de pings que no vuelven descargando
+	UpLoss   float64 `json:"upLoss"`
 	Grade    string  `json:"grade"` // A+ … F
 	Error    string  `json:"error,omitempty"`
-	Live     float64 `json:"live"` // último ping
+	Stopped  bool    `json:"stopped,omitempty"` // la ha parado el usuario: no hay nota
+	Live     float64 `json:"live"`              // último ping
 	At       int64   `json:"at"`
 }
 
 // Bloat es una prueba.
 type Bloat struct {
-	mu sync.Mutex
-	st BloatState
+	mu   sync.Mutex
+	st   BloatState
+	ctx  context.Context
+	para context.CancelFunc
+
+	// lo que las pruebas cambian para no usar la conexión de verdad
+	ping func(netip.Addr, time.Duration) (time.Duration, error)
+	load func(context.Context, bool, *atomic.Int64)
+	unit time.Duration // cuánto dura «un segundo»
 }
 
 // Get devuelve el estado.
@@ -78,34 +88,48 @@ func grade(added float64) string {
 
 // StartBloat lanza la prueba (unos 25 s). target es a quién se hace ping.
 func StartBloat(target netip.Addr) *Bloat {
-	b := &Bloat{st: BloatState{Running: true, Phase: "idle"}}
+	b := &Bloat{st: BloatState{Running: true, Phase: "idle"}, ping: Ping, load: load, unit: time.Second}
+	b.ctx, b.para = context.WithCancel(context.Background())
 	go b.run(target)
 	return b
 }
 
-const (
+// Stop la para: deja de usar la conexión y no da nota.
+func (b *Bloat) Stop() {
+	if b.para != nil {
+		b.para()
+	}
+}
+
+var (
 	downURL = "https://speed.cloudflare.com/__down?bytes=100000000"
 	upURL   = "https://speed.cloudflare.com/__up"
 )
 
-func (b *Bloat) pings(target netip.Addr, d time.Duration, every time.Duration, base float64, span float64) []float64 {
-	var out []float64
+// lostPing es lo que cuenta un ping que no vuelve en un segundo: jugando, es peor que uno lento.
+const lostPing = 1000
+
+// pings mide durante d y devuelve cada ping y cuántos no han vuelto (que cuentan como lostPing).
+func (b *Bloat) pings(target netip.Addr, d time.Duration, every time.Duration, base float64, span float64) (out []float64, lost int) {
 	end := time.Now().Add(d)
 	start := time.Now()
-	for time.Now().Before(end) {
+	for time.Now().Before(end) && b.ctx.Err() == nil {
 		t0 := time.Now()
-		if rtt, err := Ping(target, time.Second); err == nil {
-			ms := float64(rtt.Microseconds()) / 1000
-			out = append(out, ms)
-			b.set(func(s *BloatState) { s.Live = math.Round(ms*10) / 10 })
+		ms := float64(lostPing)
+		if rtt, err := b.ping(target, b.unit); err == nil {
+			ms = float64(rtt.Microseconds()) / 1000
+		} else {
+			lost++
 		}
+		out = append(out, ms)
+		b.set(func(s *BloatState) { s.Live = math.Round(ms*10) / 10 })
 		p := base + span*time.Since(start).Seconds()/d.Seconds()
 		b.set(func(s *BloatState) { s.Pct = math.Min(p, 100) })
 		if w := every - time.Since(t0); w > 0 {
 			time.Sleep(w)
 		}
 	}
-	return out
+	return out, lost
 }
 
 // load mete carga (descarga o subida) con 4 conexiones mientras dura ctx.
@@ -117,8 +141,9 @@ func load(ctx context.Context, upload bool, moved *atomic.Int64) {
 			defer wg.Done()
 			for ctx.Err() == nil {
 				var req *http.Request
+				body := &countingReader{ctx: ctx, moved: moved, left: 50 << 20}
 				if upload {
-					req, _ = http.NewRequestWithContext(ctx, "POST", upURL, &countingReader{ctx: ctx, moved: moved, left: 50 << 20})
+					req, _ = http.NewRequestWithContext(ctx, "POST", upURL, body)
 					req.ContentLength = 50 << 20
 				} else {
 					req, _ = http.NewRequestWithContext(ctx, "GET", downURL, nil)
@@ -130,6 +155,14 @@ func load(ctx context.Context, upload bool, moved *atomic.Int64) {
 						return
 					}
 					time.Sleep(200 * time.Millisecond)
+					continue
+				}
+				if resp.StatusCode != http.StatusOK { // no la deja hacer: lo movido no cuenta
+					resp.Body.Close()
+					if upload {
+						moved.Add(-body.sent.Load())
+					}
+					time.Sleep(500 * time.Millisecond)
 					continue
 				}
 				buf := make([]byte, 64<<10)
@@ -152,6 +185,7 @@ func load(ctx context.Context, upload bool, moved *atomic.Int64) {
 type countingReader struct {
 	ctx   context.Context
 	moved *atomic.Int64
+	sent  atomic.Int64 // lo mandado en esta petición
 	left  int
 }
 
@@ -170,41 +204,73 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	}
 	copy(p, zeros[:n])
 	c.left -= n
+	c.sent.Add(int64(n))
 	c.moved.Add(int64(n))
 	return n, nil
 }
 
 func (b *Bloat) run(target netip.Addr) {
-	defer b.set(func(s *BloatState) { s.Running = false; s.Phase = "done"; s.Pct = 100; s.At = time.Now().Unix() })
-	idle := b.pings(target, 5*time.Second, 250*time.Millisecond, 0, 20)
-	if len(idle) < 5 {
-		b.set(func(s *BloatState) { s.Error = "no hay respuesta al ping: ¿hay internet?" })
+	if b.ctx == nil {
+		b.ctx = context.Background()
+	}
+	defer b.set(func(s *BloatState) {
+		if b.ctx.Err() != nil { // a medias no vale de nada
+			*s = BloatState{Stopped: true}
+		}
+		s.Running, s.Phase, s.Pct, s.At = false, "done", 100, time.Now().Unix()
+	})
+	idle, lost := b.pings(target, 5*b.unit, b.unit/4, 0, 20)
+	if len(idle)-lost < 5 {
+		b.set(func(s *BloatState) { s.Error = "No hay respuesta al ping: ¿hay internet?" })
 		return
 	}
 	b.set(func(s *BloatState) { s.Idle = median(idle); s.Phase = "down" })
 	for _, up := range []bool{false, true} {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(b.ctx)
 		var moved atomic.Int64
-		go load(ctx, up, &moved)
-		time.Sleep(1500 * time.Millisecond) // que arranque la carga
+		go b.load(ctx, up, &moved)
+		time.Sleep(b.unit * 3 / 2) // que arranque la carga
 		start := moved.Load()
 		t0 := time.Now()
 		base := 20.0
 		if up {
 			base = 60
 		}
-		p := b.pings(target, 8*time.Second, 250*time.Millisecond, base, 40)
-		mbps := float64(moved.Load()-start) * 8 / 1e6 / time.Since(t0).Seconds()
+		p, lost := b.pings(target, 8*b.unit, b.unit/4, base, 40)
+		got := moved.Load() - start
+		mbps := float64(got) * 8 / 1e6 / time.Since(t0).Seconds()
 		cancel()
-		if up {
-			b.set(func(s *BloatState) { s.Up = median(p); s.UpMbps = math.Round(mbps) })
-		} else {
-			b.set(func(s *BloatState) { s.Down = median(p); s.DownMbps = math.Round(mbps); s.Phase = "up" })
+		if b.ctx.Err() != nil {
+			return
 		}
-		time.Sleep(500 * time.Millisecond)
+		loss := math.Round(float64(lost) / float64(max(1, len(p))) * 100)
+		if up {
+			b.set(func(s *BloatState) { s.Up, s.UpLoss, s.UpMbps = median(p), loss, math.Round(mbps) })
+		} else {
+			b.set(func(s *BloatState) { s.Down, s.DownLoss, s.DownMbps, s.Phase = median(p), loss, math.Round(mbps), "up" })
+		}
+		if got < minMoved { // casi sin carga no se sabe si aguanta: sin nota
+			what := map[bool]string{false: "descargar", true: "subir"}[up]
+			msg := "No se ha podido medir: tu red no deja " + what + " los datos de la prueba (speed.cloudflare.com)."
+			if loss > 50 {
+				msg = "No se ha podido medir: al empezar a " + what + ", la conexión deja de contestar del todo. Reinicia el router y prueba con cable; si sigue igual, llama a tu operador."
+			}
+			b.set(func(s *BloatState) { s.Error = msg })
+			return
+		}
+		time.Sleep(b.unit / 2)
 	}
 	b.set(func(s *BloatState) {
 		worst := math.Max(s.Down, s.Up) - s.Idle
 		s.Grade = grade(math.Max(0, worst))
+		// Unos cuantos pings perdidos no mueven la mediana, pero jugando se notan mucho.
+		if l := math.Max(s.DownLoss, s.UpLoss); l >= 20 {
+			s.Grade = "F"
+		} else if l >= 5 && s.Grade < "D" {
+			s.Grade = "D"
+		}
 	})
 }
+
+// minMoved es lo menos que hay que mover en 8 s para dar por hecha la prueba (medio mega por segundo).
+const minMoved = 512 << 10

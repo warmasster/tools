@@ -35,6 +35,17 @@ func lastStability() *stability.State {
 	return &s
 }
 
+// keepStability guarda el resultado, salvo que sea de una prueba parada a medias que no ha
+// encontrado nada: esa no dice nada y se perdería la última completa.
+func keepStability(s stability.State) {
+	if s.Stopped && !s.Bad() {
+		if old := lastStability(); old != nil && !old.Stopped {
+			return
+		}
+	}
+	guardaCache(stabilityPath(), s)
+}
+
 func (a *Agent) hStability(w http.ResponseWriter, r *http.Request) {
 	stabMu.Lock()
 	defer stabMu.Unlock()
@@ -56,7 +67,7 @@ func (a *Agent) hStability(w http.ResponseWriter, r *http.Request) {
 					time.Sleep(time.Second)
 				}
 				s := t.Get()
-				guardaCache(stabilityPath(), s)
+				keepStability(s)
 				bad := 0
 				for _, c := range s.Cores {
 					if c.Errors > 0 {

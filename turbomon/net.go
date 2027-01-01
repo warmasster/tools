@@ -54,7 +54,7 @@ func (a *Agent) netTick() {
 	a.st.mu.Lock()
 	cur := a.st.cur
 	gamePid := uint32(0)
-	if cur != nil {
+	if cur != nil && !cur.pausada {
 		gamePid = cur.pid
 	}
 	a.st.mu.Unlock()
@@ -144,8 +144,8 @@ func (a *Agent) pingLoop() {
 		n.mu.Lock()
 		on, has, srv, noICMP := n.on, n.hasSrv, n.server, n.noICMP
 		n.mu.Unlock()
-		if !on {
-			continue
+		if o := getSettings().Overlay; !on && !(o.On && o.Ping && !o.FPSOnly) {
+			continue // ni se mira la red ni se enseña el ping en el overlay
 		}
 		if d, err := netmon.Ping(inetRef, time.Second); err == nil {
 			n.inetPing.Add(float64(d.Microseconds())/1000, true)
@@ -253,7 +253,10 @@ func (a *Agent) sessionNet(c *liveSession) (*PingStat, []NetHog) {
 	srv, has, noICMP := n.server, n.hasSrv, n.noICMP
 	n.mu.Unlock()
 	if g.Count > 10 || in.Count > 10 {
-		ps = &PingStat{Avg: g.Avg, P95: g.P95, Jitter: g.Jitter, Loss: g.Loss, Inet: in.Avg, NoICMP: noICMP}
+		ps = &PingStat{Inet: in.Avg, NoICMP: noICMP}
+		if !noICMP { // los primeros intentos con un servidor que no contesta no son pings perdidos
+			ps.Avg, ps.P95, ps.Jitter, ps.Loss = g.Avg, g.P95, g.Jitter, g.Loss
+		}
 		if has {
 			ps.Server = srv.Addr.String()
 		}

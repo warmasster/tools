@@ -19,6 +19,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -93,6 +94,25 @@ func agentAlive() bool {
 	return agentCall("GET", "/settings", nil, &v, 1500*time.Millisecond) == nil
 }
 
+// closedPath: está mientras TurboMON esté cerrado a propósito («Salir» en la bandeja o
+// «Cerrar del todo»). La ventana lo respeta y no lo vuelve a arrancar sola.
+func closedPath() string { return filepath.Join(dataDir(), "cerrado.txt") }
+
+func closedOnPurpose() bool {
+	_, err := os.Stat(closedPath())
+	return err == nil
+}
+
+func setClosed(on bool) {
+	if on {
+		escribeSeguro(closedPath(), []byte("cerrado a propósito"))
+	} else {
+		os.Remove(closedPath())
+	}
+}
+
+var errClosed = errors.New("TurboMON está cerrado")
+
 // ensureAgent arranca el agente si no está y espera a que conteste.
 func ensureAgent() error {
 	if agentAlive() {
@@ -110,6 +130,7 @@ func ensureAgent() error {
 
 // startAgent arranca el agente: por la tarea (como administrador, sin preguntar) si existe.
 func startAgent() {
+	setClosed(false)
 	if taskInstalled() && startAgentTask() == nil {
 		return
 	}
@@ -200,7 +221,7 @@ func createTask() error {
 	x := `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>TurboMON: FPS, sensores y overlay (lo instala TurboSETUP)</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>` + xmlEscape(u.Username) + `</UserId><Delay>PT5S</Delay></LogonTrigger></Triggers>
+  <Triggers><LogonTrigger><Enabled>` + strconv.FormatBool(!getSettings().NoStartup) + `</Enabled><UserId>` + xmlEscape(u.Username) + `</UserId><Delay>PT5S</Delay></LogonTrigger></Triggers>
   <Principals><Principal id="Author"><UserId>` + xmlEscape(u.Uid) + `</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
@@ -319,7 +340,7 @@ func cliSetup() int {
 	if err := runElevated("setup-admin"); err != nil {
 		// Sin permiso: arranca igual, pero sin FPS (se puede activar luego).
 		fmt.Fprintln(os.Stderr, "sin permiso de administrador:", err)
-		setRunKey(true)
+		setRunKey(!getSettings().NoStartup)
 	} else {
 		setRunKey(false)
 	}
@@ -354,8 +375,8 @@ func startMenuLink() string {
 	return filepath.Join(dir, "TurboMON.lnk")
 }
 
-// createShortcut crea un .lnk con WScript.Shell (COM), que viene con Windows.
-func createShortcut(lnk, target, description string) error {
+// withShortcut abre un .lnk (exista o no) con WScript.Shell (COM), que viene con Windows.
+func withShortcut(lnk string, fn func(sc *ole.IDispatch) error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED); err != nil {
@@ -380,10 +401,30 @@ func createShortcut(lnk, target, description string) error {
 	}
 	sc := v.ToIDispatch()
 	defer sc.Release()
-	oleutil.PutProperty(sc, "TargetPath", target)
-	oleutil.PutProperty(sc, "WorkingDirectory", filepath.Dir(target))
-	oleutil.PutProperty(sc, "Description", description)
-	oleutil.PutProperty(sc, "IconLocation", target+",0")
-	_, err = oleutil.CallMethod(sc, "Save")
-	return err
+	return fn(sc)
+}
+
+func createShortcut(lnk, target, description string) error {
+	return withShortcut(lnk, func(sc *ole.IDispatch) error {
+		oleutil.PutProperty(sc, "TargetPath", target)
+		oleutil.PutProperty(sc, "WorkingDirectory", filepath.Dir(target))
+		oleutil.PutProperty(sc, "Description", description)
+		oleutil.PutProperty(sc, "IconLocation", target+",0")
+		_, err := oleutil.CallMethod(sc, "Save")
+		return err
+	})
+}
+
+// shortcutTarget dice a qué programa apunta un acceso directo y con qué argumentos.
+func shortcutTarget(lnk string) (target, args string) {
+	withShortcut(lnk, func(sc *ole.IDispatch) error {
+		if v, err := oleutil.GetProperty(sc, "TargetPath"); err == nil {
+			target = v.ToString()
+		}
+		if v, err := oleutil.GetProperty(sc, "Arguments"); err == nil {
+			args = v.ToString()
+		}
+		return nil
+	})
+	return
 }

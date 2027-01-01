@@ -153,18 +153,25 @@ func ProcessorMax() (ac, dc int, err error) {
 	return ac, dc, nil
 }
 
-// SetProcessorMax100 quita el límite del procesador en el plan activo.
-func SetProcessorMax100() error {
-	p, err := ActivePlan()
-	if err != nil {
-		return err
+// processorMaxOf es el límite del procesador de un plan (enchufado, en %).
+func processorMaxOf(g windows.GUID) (int, error) {
+	var v uint32
+	if r, _, _ := pReadAC.Call(0, uintptr(unsafe.Pointer(&g)), uintptr(unsafe.Pointer(&subProcessor)), uintptr(unsafe.Pointer(&procMax)), uintptr(unsafe.Pointer(&v))); r != 0 {
+		return 0, syscall.Errno(r)
 	}
-	if r, _, _ := pWriteAC.Call(0, uintptr(unsafe.Pointer(&p.GUID)), uintptr(unsafe.Pointer(&subProcessor)), uintptr(unsafe.Pointer(&procMax)), 100); r != 0 {
+	return int(v), nil
+}
+
+// setProcessorMax cambia ese límite. Con batería se deja como esté: ahí limitarlo puede ser a propósito.
+func setProcessorMax(g windows.GUID, pct int) error {
+	if r, _, _ := pWriteAC.Call(0, uintptr(unsafe.Pointer(&g)), uintptr(unsafe.Pointer(&subProcessor)), uintptr(unsafe.Pointer(&procMax)), uintptr(pct)); r != 0 {
 		if r == uintptr(windows.ERROR_ACCESS_DENIED) {
 			return errors.New("Windows no deja cambiar el plan sin permiso de administrador")
 		}
 		return syscall.Errno(r)
 	}
-	// Con batería se deja como esté: ahí limitarlo puede ser a propósito.
-	return SetPlan(p.GUID) // aplica el cambio
+	if p, err := ActivePlan(); err == nil && p.GUID == g {
+		return SetPlan(g) // aplica el cambio
+	}
+	return nil
 }
