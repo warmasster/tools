@@ -29,6 +29,8 @@ type OutView struct {
 	Total     int64    `json:"total"`
 	Downloads int      `json:"downloads"`
 	Preview   []string `json:"preview,omitempty"`
+	Minis     []int    `json:"minis,omitempty"`  // de cuáles se enseña la foto
+	Videos    []int    `json:"videos,omitempty"` // cuáles de esos son vídeos
 	Gone      bool     `json:"gone,omitempty"`
 	Path      string   `json:"path,omitempty"` // solo para la ventana del anfitrión
 }
@@ -45,6 +47,12 @@ type InView struct {
 	Error    string      `json:"error,omitempty"`
 	Root     string      `json:"root,omitempty"`
 	Files    []offerFile `json:"files,omitempty"`
+	By       string      `json:"by,omitempty"` // "host": lo paró quien lo iba a recibir
+	// Si no se pidieron todos: cuántos y lo que ocupan.
+	Some      int   `json:"some,omitempty"`
+	SomeTotal int64 `json:"someTotal,omitempty"`
+	Minis     []int `json:"minis,omitempty"`
+	Videos    []int `json:"videos,omitempty"`
 }
 
 type RoomView struct {
@@ -61,6 +69,12 @@ type RoomView struct {
 	Unread   int                `json:"unread"`
 	Typing   []string           `json:"typing"`
 	Links    *ShareLinks        `json:"links,omitempty"`
+	// Ex: quienes ya no están, para que sus mensajes sigan teniendo nombre.
+	Ex []MemberView `json:"ex,omitempty"`
+	// Solo para la ventana: cómo se entra (ver accesos.go).
+	Clave   bool  `json:"clave,omitempty"`
+	Hasta   int64 `json:"hasta,omitempty"`
+	Cerrado bool  `json:"cerrado,omitempty"`
 	// Older: hay mensajes anteriores que no van en el saludo (se piden con /history).
 	Older bool `json:"older,omitempty"`
 }
@@ -72,13 +86,19 @@ const guestPage = 150
 
 func inView(b *InBundle, guest bool, viewer string) InView {
 	v := InView{ID: b.ID, From: b.From, Name: b.Name, Kind: b.Kind, Count: len(b.Files), Total: b.Total,
-		Received: b.Received, Status: b.Status, Error: b.Error}
+		Received: b.Received, Status: b.Status, Error: b.Error, By: b.By}
+	if b.Status == "accepted" || b.Status == "transferring" || b.Status == "finishing" || b.Status == "done" || b.Status == "failed" {
+		if n, total := b.pedido(); n < len(b.Files) {
+			v.Some, v.SomeTotal = n, total
+		}
+	}
 	if b.Status == "finishing" {
 		v.Status = "transferring"
 	}
 	if !guest {
 		v.Root = b.Root
-	} else if b.From == viewer && b.Status != "done" && b.Status != "rejected" && b.Status != "cancelled" {
+	} else if b.From == viewer && (b.Status == "offered" || b.Status == "accepted" || b.Status == "transferring" || b.Status == "failed" ||
+		b.aceptable() && len(b.Files) <= 2000) { // lo que aún se podría pedir, si no es enorme
 		for _, f := range b.Files {
 			v.Files = append(v.Files, offerFile{Rel: f.Rel, Size: f.Size})
 		}
@@ -91,7 +111,8 @@ func (a *App) outView(id string) OutView {
 	if sh == nil {
 		return OutView{ID: id, Gone: true, Name: "Envío eliminado"}
 	}
-	v := OutView{ID: sh.ID, Name: sh.Name, Kind: sh.Kind, Count: len(sh.Files), Total: sh.Total, Downloads: sh.Downloads}
+	v := OutView{ID: sh.ID, Name: sh.Name, Kind: sh.Kind, Count: len(sh.Files), Total: sh.Total, Downloads: sh.Downloads, Minis: a.minisDe(sh)}
+	v.Videos = soloVideos(v.Minis, func(i int) string { return sh.Files[i].Rel })
 	if sh.Kind == "multi" {
 		for i, f := range sh.Files {
 			if i >= 4 {
@@ -108,6 +129,7 @@ func (a *App) roomView(id string, guest bool, viewer string) (RoomView, bool) {
 	var v RoomView
 	var outIDs []string
 	online := a.hub.Online(id)
+	conMinis := a.getSettings().Minis
 	ok := a.rooms.With(id, func(r *Room) bool {
 		v = RoomView{ID: r.ID, Name: r.Name, Created: r.Created, Updated: r.Updated, Auto: r.Auto, Unread: r.Unread,
 			Out: map[string]OutView{}, In: map[string]InView{}}
@@ -127,7 +149,15 @@ func (a *App) roomView(id string, guest bool, viewer string) (RoomView, bool) {
 			}
 		}
 		for _, b := range r.In {
-			v.In[b.ID] = inView(b, guest, viewer)
+			x := inView(b, guest, viewer)
+			if !guest && conMinis {
+				x.Minis = a.minis.ofrecidas(b.ID)
+				if b.Status == "done" {
+					x.Minis = a.minis.recibidas(b)
+				}
+				x.Videos = soloVideos(x.Minis, func(i int) string { return b.Files[i].Rel })
+			}
+			v.In[b.ID] = x
 		}
 		return false
 	})
@@ -136,6 +166,9 @@ func (a *App) roomView(id string, guest bool, viewer string) (RoomView, bool) {
 	}
 	for _, oid := range outIDs {
 		v.Out[oid] = a.outView(oid)
+	}
+	for _, e := range a.accesos.De(id).Fuera {
+		v.Ex = append(v.Ex, MemberView{PID: e.PID, Name: e.Name, Color: e.Color})
 	}
 	v.HostName = a.getSettings().HostName
 	v.Typing = a.typingNames(id, guest, viewer)
@@ -230,28 +263,67 @@ func allow(key string, n int, per time.Duration) bool {
 // ---------- rutas del chat ----------
 
 func (p *PublicServer) handleRoomPage(w http.ResponseWriter, r *http.Request) {
-	if !p.app.rooms.Exists(r.PathValue("room")) {
+	if room, _ := p.app.accesos.Chat(r.PathValue("room")); !p.app.rooms.Exists(room) {
 		p.handleNotFound(w, r)
 		return
 	}
 	p.serveWeb(w, "room.html", 200)
 }
 
+// sala busca de qué chat es el enlace y mira si se puede pasar: puede que haya caducado,
+// que sea uno de antes o que a esa persona la hayan quitado.
+func (p *PublicServer) sala(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !p.app.accesos.Sabe() {
+			jsonErr(w, 503, "ahora mismo no se puede comprobar quién eres: prueba dentro de un momento") // la página lo sigue intentando
+			return
+		}
+		room, viejo := p.app.accesos.Chat(r.PathValue("room"))
+		r.SetPathValue("room", room)
+		if !p.app.rooms.Exists(room) {
+			jsonErr(w, 404, "not_found")
+			return
+		}
+		mid := r.Header.Get("X-Member")
+		if mid == "" {
+			mid = r.URL.Query().Get("mid")
+		}
+		acc := p.app.accesos.De(room)
+		switch {
+		case acc.vencido():
+			jsonErr(w, 404, "closed")
+			return
+		case acc.echado(mid):
+			jsonErr(w, 403, "kicked")
+			return
+		case viejo && p.app.rooms.MemberByMid(room, mid) == nil:
+			jsonErr(w, 404, "old_link")
+			return
+		}
+		h(w, r)
+	}
+}
+
 func (p *PublicServer) roomPayload(r *http.Request, room string, me *Member) map[string]any {
-	viewer := ""
-	if me != nil {
-		viewer = me.PID
-	}
-	v, _ := p.app.roomView(room, true, viewer)
-	_, via := clientInfo(r)
 	set := p.app.getSettings()
-	out := map[string]any{"room": v, "via": via, "conns": set.Connections, "chunk": 8 << 20, "inChunk": inChunk}
-	if me != nil {
-		out["me"] = MemberView{PID: me.PID, Name: me.Name, Color: me.Color, Online: true}
+	acc := p.app.accesos.De(room)
+	if me == nil {
+		// Quien aún no ha entrado solo ve quién le invita.
+		_, via := clientInfo(r)
+		out := map[string]any{"via": via, "room": RoomView{ID: room, HostName: set.HostName, Members: []MemberView{}, Messages: []Message{},
+			Out: map[string]OutView{}, In: map[string]InView{}, Typing: []string{}}}
+		if acc.Clave != nil {
+			out["clave"] = map[string]any{"sal": acc.Clave.Sal, "vueltas": acc.Clave.Vueltas, "reto": p.app.accesos.Reto(room)}
+		}
+		return out
 	}
+	v, _ := p.app.roomView(room, true, me.PID)
+	_, via := clientInfo(r)
+	out := map[string]any{"room": v, "via": via, "conns": set.Connections, "chunk": 8 << 20, "inChunk": inChunk,
+		"me": MemberView{PID: me.PID, Name: me.Name, Color: me.Color, Online: true}, "pase": p.app.accesos.Pase(room, me.PID), "minis": set.Minis}
 	if via == "cloudflare" && set.ShowDirectOnTunnel {
 		if base := p.app.directBase(); base != "" {
-			out["direct"] = base + "/r/" + room
+			out["direct"] = base + "/r/" + p.app.accesos.Codigo(room)
 		}
 	}
 	return out
@@ -315,7 +387,7 @@ func (p *PublicServer) handleHistory(w http.ResponseWriter, r *http.Request) {
 
 func (p *PublicServer) handleJoin(w http.ResponseWriter, r *http.Request) {
 	room := r.PathValue("room")
-	var req struct{ Mid, Name string }
+	var req struct{ Mid, Name, Reto, Prueba string }
 	if err := readJSON(r, &req, 4096); err != nil {
 		jsonErr(w, 400, "petición no válida")
 		return
@@ -324,6 +396,26 @@ func (p *PublicServer) handleJoin(w http.ResponseWriter, r *http.Request) {
 	if !allow("join|"+ip, 20, time.Minute) {
 		jsonErr(w, 429, "demasiados intentos, espera un momento")
 		return
+	}
+	acc := p.app.accesos.De(room)
+	if acc.echado(req.Mid) {
+		jsonErr(w, 403, "kicked")
+		return
+	}
+	if acc.Clave != nil && p.app.rooms.MemberByMid(room, req.Mid) == nil {
+		if !allow("clave|"+ip, 10, time.Minute) || !allow("clave|"+room, 60, time.Minute) {
+			jsonErr(w, 429, "Demasiados intentos. Espera un minuto y vuelve a probar.")
+			return
+		}
+		if vale, caducado := p.app.accesos.Prueba(room, acc.Clave, req.Reto, req.Prueba); !vale {
+			why := "clave"
+			if caducado {
+				why = "reto"
+			}
+			writeJSON(w, 403, map[string]any{"error": "Esa clave no es. Pídesela a quien te ha mandado el enlace.", "why": why,
+				"clave": map[string]any{"sal": acc.Clave.Sal, "vueltas": acc.Clave.Vueltas, "reto": p.app.accesos.Reto(room)}})
+			return
+		}
 	}
 	m, isNew, err := p.app.rooms.Join(room, req.Mid, req.Name)
 	if err != nil {
@@ -335,6 +427,8 @@ func (p *PublicServer) handleJoin(w http.ResponseWriter, r *http.Request) {
 	} else {
 		p.app.membersChanged(room)
 	}
+	_, via := clientInfo(r)
+	p.app.apuntaEntrada(room, via)
 	writeJSON(w, 200, p.roomPayload(r, room, m))
 }
 
@@ -351,10 +445,16 @@ func (p *PublicServer) handlePoll(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 403, err.Error())
 		return
 	}
+	if acc := p.app.accesos.De(room); acc.restringido() && r.URL.Query().Get("p") == "" {
+		jsonErr(w, 403, "reload") // página de una versión anterior: no lleva el pase de las descargas
+		return
+	}
 	since, perr := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 	if perr != nil {
 		since = -1
 	}
+	_, via := clientInfo(r)
+	p.app.apuntaEntrada(room, via)
 	hub := p.app.hub
 	hub.Enter(room, m.PID)
 	defer hub.Leave(room, m.PID)
@@ -369,7 +469,11 @@ func (p *PublicServer) handlePoll(w http.ResponseWriter, r *http.Request) {
 		hello()
 		return
 	}
-	timeout := time.NewTimer(25 * time.Second)
+	wait25 := 25 * time.Second
+	if r.URL.Query().Get("now") != "" { // vuelve de un corte: quiere saber ya que hay conexión
+		wait25 = 0
+	}
+	timeout := time.NewTimer(wait25)
 	defer timeout.Stop()
 	for {
 		evs, seq, wait, reset := hub.Since(room, m.PID, since)
@@ -498,7 +602,7 @@ func (p *PublicServer) handleInCancel(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 403, "no es tuyo")
 		return
 	}
-	p.app.CancelIn(room, bid)
+	p.app.cancelIn(room, bid, "")
 	w.WriteHeader(204)
 }
 
@@ -515,6 +619,9 @@ type countingReader struct {
 const upIdle = time.Minute
 
 func (c *countingReader) Read(b []byte) (int, error) {
+	if c.t.cortada.Load() {
+		return 0, errCortada
+	}
 	n, err := c.r.Read(b)
 	if n > 0 {
 		c.t.Add(int64(n))
@@ -552,7 +659,8 @@ func (p *PublicServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		owner = b.From == m.PID
-		total, received = b.Total, b.Received
+		_, total = b.pedido()
+		received = b.Received
 		// Todo se comprueba antes de leer el cuerpo: si no, con una oferta sin
 		// aceptar se podían tener abiertas muchas subidas de 16 MB.
 		switch {
@@ -560,6 +668,8 @@ func (p *PublicServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 			bad = "este envío no está aceptado"
 		case fi < 0 || fi >= len(b.Files) || off < 0 || off%b.Chunk != 0 || off >= b.Files[fi].Size:
 			bad = "bloque no válido"
+		case b.Files[fi].Skip || b.Files[fi].Done:
+			bad = "ese archivo no se ha pedido"
 		case r.ContentLength != min(b.Chunk, b.Files[fi].Size-off):
 			bad = "tamaño de bloque incorrecto"
 		}
@@ -575,7 +685,7 @@ func (p *PublicServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	ip, via := clientInfo(r)
 	t := p.app.tracker.Get("in|"+bid, func() *Transfer {
-		return &Transfer{ShareID: bid, Label: m.Name, Via: via, IP: ip, Total: total, Dir: "in", Who: m.Name, Room: room}
+		return &Transfer{ShareID: bid, Label: m.Name, Via: via, IP: ip, Total: total, Dir: "in", Who: m.Name, PID: m.PID, Room: room}
 	})
 	if t.bytes.Load() < received {
 		p.app.tracker.SetBytes(t, received)

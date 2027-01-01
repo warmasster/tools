@@ -130,10 +130,10 @@ func writeZip(w io.Writer, entries []*zipEntry, buf []byte) error {
 		if err != nil {
 			return err
 		}
-		// Si el archivo ha encogido desde que se preparó el envío, se corta: rellenar
-		// con ceros daría un ZIP «correcto» con datos que no son los reales. Al cortar,
-		// el navegador da la descarga por fallida y se puede repetir. (Si ha crecido,
-		// va lo que tenía al prepararlo: un registro o un vídeo que se está grabando.)
+		// Los tamaños son los de al empezar esta descarga (ShareStore.Live). Si encoge
+		// mientras tanto, se corta: rellenar con ceros daría un ZIP «correcto» con datos
+		// que no son los reales. Al cortar, el navegador da la descarga por fallida y se
+		// puede repetir. (Si crece, va lo que tenía: un registro o un vídeo grabándose.)
 		if n < e.size {
 			return fmt.Errorf("%s ha cambiado mientras se enviaba", e.name)
 		}

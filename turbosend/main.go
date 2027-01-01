@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"encoding/json"
+	"os"
 	"path/filepath"
 
 	"github.com/wailsapp/wails/v2"
@@ -35,13 +36,18 @@ var version = func() string {
 func (a *App) Version() string { return version }
 
 func main() {
+	esperaALaDeAntes(os.Args[1:])
 	app := NewApp()
 	state := options.Normal
+	if s, ok := app.leeSitio(); ok && s.Max {
+		state = options.Maximised
+	}
 	if startMinimised() {
 		state = options.Minimised
 	}
-	err := wails.Run(&options.App{
+	err := wails.Run(aspectoAplicar("turbosend", &options.App{
 		WindowStartState: state,
+		StartHidden:      startHidden(),
 		Title:            "TurboSEND",
 		Width:            1320,
 		Height:           840,
@@ -49,7 +55,7 @@ func main() {
 		MinHeight:        640,
 		Frameless:        true,
 		BackgroundColour: &options.RGBA{R: 16, G: 18, B: 22, A: 255},
-		AssetServer:      &assetserver.Options{Assets: assets},
+		AssetServer:      &assetserver.Options{Middleware: aspectoServir("turbosend"), Assets: assets},
 		OnStartup:        app.startup,
 		OnShutdown:       app.shutdown,
 		OnBeforeClose:    app.beforeClose,
@@ -65,10 +71,13 @@ func main() {
 			DisablePinchZoom:    true,
 			WindowClassName:     windowClass,
 		},
-	})
+	}))
 	if err != nil {
 		t, _ := xwin.UTF16PtrFromString("TurboSEND")
 		m, _ := xwin.UTF16PtrFromString("No se pudo iniciar TurboSEND:\n\n" + err.Error())
 		xwin.MessageBox(0, m, t, xwin.MB_ICONERROR)
+	}
+	if app.reabrir.Load() {
+		abreLaNueva()
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -10,8 +11,10 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -149,21 +152,126 @@ func (s *ShareStore) Add(sh *Share) {
 	s.saveLocked()
 }
 
-// Create construye un envío a partir de archivos y/o carpetas.
+// Create construye un envío a partir de archivos y/o carpetas y lo guarda.
 func (s *ShareStore) Create(paths []string, roomID string) (*Share, error) {
+	sh, err := buildShare(paths)
+	if err != nil {
+		return nil, err
+	}
+	sh.RoomID = roomID
+	s.Add(sh)
+	return sh, nil
+}
+
+// uniqueRel da un nombre que no esté ya en used («a (2).txt» si lo está) y lo apunta.
+// Windows no distingue mayúsculas, así que aquí tampoco.
+func uniqueRel(rel string, used map[string]bool) string {
+	ext := path.Ext(rel)
+	cand := rel
+	for n := 2; used[strings.ToLower(cand)]; n++ {
+		cand = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(rel, ext), n, ext)
+	}
+	used[strings.ToLower(cand)] = true
+	return cand
+}
+
+// liveFile es un archivo de un envío tal como está ahora en el disco.
+type liveFile struct {
+	ShareFile
+	Missing bool   // ya no está (o no se deja leer)
+	Tag     string // para notar si cambia mientras lo bajan
+}
+
+func fileTag(size int64, mod time.Time) string {
+	return strconv.FormatInt(size, 10) + "-" + strconv.FormatInt(mod.UnixNano(), 10)
+}
+
+// tagChanged: el archivo ya no es el que se anunció. Si solo ha crecido vale: es un
+// registro o un vídeo que se está grabando, y se manda lo que había.
+func tagChanged(tag string, size int64, mod time.Time) bool {
+	a, b, _ := strings.Cut(tag, "-")
+	was, err1 := strconv.ParseInt(a, 10, 64)
+	when, err2 := strconv.ParseInt(b, 10, 64)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return size < was || size == was && mod.UnixNano() != when
+}
+
+// Live mira cómo están ahora los archivos de un envío: puede hacer días que se mandó y
+// que alguno haya cambiado o ya no esté. changed: hay tamaños nuevos (ya guardados).
+func (s *ShareStore) Live(id string) (sh *Share, files []liveFile, total int64, changed bool) {
+	sh = s.Get(id)
+	if sh == nil {
+		return nil, nil, 0, false
+	}
+	files = make([]liveFile, len(sh.Files))
+	var wg sync.WaitGroup
+	var next atomic.Int64
+	for w := 0; w < min(8, len(files)); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(files) {
+					return
+				}
+				f := liveFile{ShareFile: sh.Files[i]}
+				if st, err := os.Stat(f.Path); err != nil || st.IsDir() {
+					f.Missing = true
+				} else {
+					f.Size, f.ModTime, f.Tag = st.Size(), st.ModTime().Unix(), fileTag(st.Size(), st.ModTime())
+				}
+				files[i] = f
+			}
+		}()
+	}
+	wg.Wait()
+	next2 := make([]ShareFile, len(files))
+	var all int64
+	for i, f := range files {
+		next2[i] = f.ShareFile
+		all += f.Size
+		if !f.Missing {
+			total += f.Size
+		}
+		changed = changed || f.Size != sh.Files[i].Size || f.ModTime != sh.Files[i].ModTime
+	}
+	if changed {
+		s.mu.Lock()
+		if cur := s.shares[id]; cur != nil {
+			cp := *cur // otra petición puede estar leyendo el de antes
+			cp.Files, cp.Total = next2, all
+			s.shares[id] = &cp
+			sh = &cp
+			s.saveLocked()
+		}
+		s.mu.Unlock()
+	}
+	return sh, files, total, changed
+}
+
+func buildShare(paths []string) (*Share, error) {
+	sh, _, err := buildShareCon(context.Background(), paths, nil)
+	return sh, err
+}
+
+// buildShareCon mira qué hay que mandar. Con una carpeta enorme tarda: va contando
+// (progreso, si no es nil) y se puede parar con ctx. faltan: los que no se dejan leer.
+func buildShareCon(ctx context.Context, paths []string, progreso func(n int)) (sh *Share, faltan int, err error) {
+	last := time.Now()
+	paso := func(n int) error {
+		if progreso != nil && time.Since(last) > 150*time.Millisecond {
+			last = time.Now()
+			progreso(n)
+		}
+		return ctx.Err()
+	}
 	var files []ShareFile
 	var sources []string
-	used := map[string]int{}
-	uniq := func(rel string) string {
-		key := strings.ToLower(rel)
-		n := used[key]
-		used[key] = n + 1
-		if n == 0 {
-			return rel
-		}
-		ext := path.Ext(rel)
-		return fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(rel, ext), n+1, ext)
-	}
+	used := map[string]bool{}
+	uniq := func(rel string) string { return uniqueRel(rel, used) }
 
 	dirs := 0
 	for _, p := range paths {
@@ -177,6 +285,7 @@ func (s *ShareStore) Create(paths []string, roomID string) (*Share, error) {
 		}
 		st, err := os.Stat(abs)
 		if err != nil {
+			faltan++
 			continue
 		}
 		sources = append(sources, abs)
@@ -190,8 +299,12 @@ func (s *ShareStore) Create(paths []string, roomID string) (*Share, error) {
 			root = "carpeta"
 		}
 		root = uniq(root)
-		_ = filepath.WalkDir(abs, func(fp string, d fs.DirEntry, err error) error {
+		if err := filepath.WalkDir(abs, func(fp string, d fs.DirEntry, err error) error {
+			if e := paso(len(files)); e != nil {
+				return e
+			}
 			if err != nil {
+				faltan++
 				if d != nil && d.IsDir() {
 					return fs.SkipDir
 				}
@@ -202,6 +315,7 @@ func (s *ShareStore) Create(paths []string, roomID string) (*Share, error) {
 			}
 			info, err := d.Info()
 			if err != nil {
+				faltan++
 				return nil
 			}
 			rel, err := filepath.Rel(abs, fp)
@@ -215,13 +329,15 @@ func (s *ShareStore) Create(paths []string, roomID string) (*Share, error) {
 				ModTime: info.ModTime().Unix(),
 			})
 			return nil
-		})
+		}); err != nil {
+			return nil, 0, err
+		}
 	}
 	if len(files) == 0 {
-		return nil, errors.New("no hay archivos que enviar (¿carpeta vacía o sin permisos?)")
+		return nil, 0, errors.New("no hay archivos que enviar (¿carpeta vacía o sin permisos?)")
 	}
 
-	sh := &Share{ID: newID(), Created: time.Now().Unix(), Files: files, Sources: sources, RoomID: roomID}
+	sh = &Share{ID: newID(), Created: time.Now().Unix(), Files: files, Sources: sources}
 	for _, f := range files {
 		sh.Total += f.Size
 	}
@@ -241,11 +357,5 @@ func (s *ShareStore) Create(paths []string, roomID string) (*Share, error) {
 			return strings.ToLower(sh.Files[i].Rel) < strings.ToLower(sh.Files[j].Rel)
 		})
 	}
-
-	s.mu.Lock()
-	s.shares[sh.ID] = sh
-	s.order = append(s.order, sh.ID)
-	s.saveLocked()
-	s.mu.Unlock()
-	return sh, nil
+	return sh, faltan, nil
 }

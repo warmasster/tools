@@ -159,6 +159,17 @@ func (h *Hub) Online(room string) map[string]bool {
 	return out
 }
 
+// Fuera da por desconectado a alguien a quien se ha quitado del chat.
+func (h *Hub) Fuera(room, pid string) {
+	h.mu.Lock()
+	if f := h.feeds[room]; f != nil {
+		delete(f.online, pid)
+		delete(f.lastSeen, pid)
+	}
+	delete(h.typing[room], pid)
+	h.mu.Unlock()
+}
+
 func (h *Hub) Disconnect(room string) {
 	h.Broadcast(room, "deleted", true)
 }

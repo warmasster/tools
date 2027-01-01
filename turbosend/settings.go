@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -29,6 +30,13 @@ type Settings struct {
 	// Dominio propio (túnel con nombre de Cloudflare). Vacío = túnel temporal.
 	TunnelToken string `json:"tunnelToken"`
 	TunnelHost  string `json:"tunnelHost"`
+	// OnClose: qué hacer al cerrar la ventana («tray»: seguir junto al reloj, «quit»: cerrar
+	// del todo). Vacío: aún no se ha elegido, se pregunta.
+	OnClose string `json:"onClose"`
+	// AutoStart: abrirse con Windows, sin sacar la ventana.
+	AutoStart bool `json:"autoStart"`
+	// Minis: enseñar miniaturas de las fotos y los vídeos.
+	Minis bool `json:"minis"`
 	// Rev: versión de los ajustes guardados, para ponerlos al día (ver migrate).
 	Rev int `json:"rev"`
 }
@@ -60,7 +68,25 @@ func defaultSettings() Settings {
 		Connections:        4,
 		RecvDir:            filepath.Join(downloadsDir(), "TurboSEND"),
 		Sounds:             true,
+		Minis:              true,
 	}
+}
+
+// check dice qué está mal en lo que se acaba de escribir en Ajustes. (normalize lo
+// arregla sin preguntar: eso es para lo que ya está en el disco.)
+func (s Settings) check() error {
+	host, token := strings.TrimSpace(s.TunnelHost), strings.TrimSpace(s.TunnelToken)
+	switch {
+	case s.Port < 1024 || s.Port > 65535:
+		return errors.New("El puerto tiene que estar entre 1024 y 65535.")
+	case s.AutoLimitGB < 0:
+		return errors.New("El límite no puede ser negativo (0 es sin límite).")
+	case host != "" && token == "":
+		return errors.New("Falta el token del túnel: sin él, tu dominio no se usa.")
+	case host == "" && token != "":
+		return errors.New("Falta la dirección pública de tu dominio.")
+	}
+	return nil
 }
 
 func (s *Settings) normalize() {
@@ -85,6 +111,9 @@ func (s *Settings) normalize() {
 	}
 	if s.AutoLimitGB < 0 {
 		s.AutoLimitGB = 0
+	}
+	if s.OnClose != cierraReloj && s.OnClose != cierraTodo {
+		s.OnClose = ""
 	}
 	s.TunnelToken = strings.TrimSpace(s.TunnelToken)
 	h := strings.TrimSpace(s.TunnelHost)

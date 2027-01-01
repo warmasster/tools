@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  const { fmtBytes, fmtSpeed, fmtTime, esc, canTurbo, TurboJob, Uploader, nf0 } = window.EnvLib;
+  const { fmtBytes, fmtSpeed, fmtTime, esc, linkify, initial, sleep, rangos, keyProof, canTurbo, TurboJob, Uploader, nf0 } = window.EnvLib;
   const $ = (s, el = document) => el.querySelector(s);
 
   const roomId = decodeURIComponent(location.pathname.split("/").filter(Boolean)[1] || "");
@@ -10,10 +10,19 @@
     set(k, v) { try { localStorage.setItem(k, v); } catch {} },
   };
   let mid = LS.get("env:mid:" + roomId);
+  // Al pasar a la conexión directa (otra dirección) se sigue siendo la misma persona: el
+  // enlace la lleva detrás de la almohadilla, que no se manda a ningún sitio.
+  const carried = /^#m=([0-9a-f]{48})$/.exec(location.hash);
+  if (carried) {
+    if (!mid) { mid = carried[1]; LS.set("env:mid:" + roomId, mid); }
+    history.replaceState(null, "", location.pathname);
+  }
   if (!mid) {
     mid = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, "0")).join("");
     LS.set("env:mid:" + roomId, mid);
   }
+
+  const saveMid = () => { LS.set("env:mid:" + roomId, mid); if (S && S.room.id) LS.set("env:mid:" + S.room.id, mid); };
 
   const COLORS = ["#2a303a", "#343b47", "#3f4754", "#4a5362", "#565f70"];
   const I = {
@@ -75,26 +84,58 @@
   }
 
   async function api(path, opts) {
-    const r = await fetch(API + path, Object.assign({ cache: "no-store", headers: { "Content-Type": "application/json", "X-Member": mid } }, opts || {}));
+    let r;
+    try { r = await fetch(API + path, Object.assign({ cache: "no-store", headers: { "Content-Type": "application/json", "X-Member": mid } }, opts || {})); }
+    catch { throw Object.assign(new Error("No hay conexión con el ordenador de " + hostName()), { net: true }); }
     let data = null;
     try { data = await r.json(); } catch {}
-    if (!r.ok) throw new Error((data && data.error) || "HTTP " + r.status);
+    if (!r.ok) throw Object.assign(new Error((data && data.error) || "HTTP " + r.status), { net: r.status >= 500, data });
     return data;
   }
 
+  /** «1 archivo», «3 archivos» */
+  const cuantos = (n, uno, varios) => nf0.format(n) + " " + (n === 1 ? uno : varios);
+  /** Lo que no se puede deshacer pide otro clic en el mismo botón. true: ya es el segundo. */
+  function seguro(b) {
+    if (b.dataset.confirm) return true;
+    const antes = b.innerHTML;
+    b.dataset.confirm = "1";
+    b.classList.add("sure");
+    b.textContent = "¿Seguro? Pulsa otra vez";
+    setTimeout(() => { if (!b.isConnected) return; delete b.dataset.confirm; b.classList.remove("sure"); b.innerHTML = antes; }, 3500);
+    return false;
+  }
+
   // ---------- arranque ----------
+  // Por qué no se puede estar en el chat (lo que contesta el PC de quien invita).
+  function noPasa(why) {
+    const t = {
+      not_found: ["Este chat ya no existe", "Puede que lo hayan borrado o que el enlace esté mal copiado."],
+      old_link: ["Este enlace ya no vale", "Lo han cambiado por otro. Pide el nuevo a quien te lo mandó."],
+      closed: ["Este chat está cerrado", "Tenía un día de cierre y ya ha pasado. Si lo vuelven a abrir, recarga esta página."],
+      kicked: ["Ya no estás en este chat", "Quien lo creó te ha quitado. Si crees que es un error, díselo."],
+    }[why];
+    if (!t) return false;
+    stopped = true;
+    gone(t[0], t[1]);
+    return true;
+  }
   async function boot() {
     let data;
     try {
       data = await api("");
+      // Con otro enlace del mismo chat se sigue siendo la misma persona.
+      const mio = !data.me && data.room.id !== roomId && LS.get("env:mid:" + data.room.id);
+      if (mio && mio !== mid) { mid = mio; data = await api(""); }
     } catch (e) {
-      if (String(e.message).includes("not_found")) return gone("Este chat ya no existe", "Puede que lo hayan borrado o que el enlace esté mal copiado.");
+      if (noPasa(e.message)) return;
       msgs.innerHTML = `<div class="sys">No se puede conectar con el ordenador de origen.<br>Puede que esté apagado o que haya cerrado TurboSEND.<br><br><button class="fbtn" id="rt">${svg("refresh")} Reintentar</button></div>`;
       $("#rt").onclick = boot;
       return;
     }
     S = data;
     if (!S.me) return askName();
+    saveMid();
     online = true;
     start();
   }
@@ -103,21 +144,46 @@
     const host = S.room.hostName || "tu amigo";
     $("#join-t").textContent = `${host} te invita a un chat`;
     $("#join-name").value = LS.get("env:name") || "";
+    $("#join-key").hidden = $("#join-h").hidden = !S.clave;
+    if (S.clave && location.protocol === "http:") $("#join-h").textContent = "Te la tiene que dar quien te ha mandado el enlace. Esta conexión no va cifrada: si vais a pasaros algo delicado, pídele el enlace de Cloudflare.";
     $("#join").hidden = false;
-    setTimeout(() => $("#join-name").focus(), 50);
+    setTimeout(() => $(S.clave && $("#join-name").value ? "#join-key" : "#join-name").focus(), 50);
     renderHeader();
   }
   $("#join-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = $("#join-name").value.trim();
-    if (!name) return;
+    if (!name) { toast("Escribe tu nombre para entrar", "error"); $("#join-name").focus(); return; }
+    const pass = $("#join-key").value, go = $("#join-go");
+    if (S.clave && !pass.trim()) { toast("Escribe la clave del chat", "error"); $("#join-key").focus(); return; }
+    if (go.disabled) return;
+    go.disabled = true;
     try {
-      S = await api("/join", { method: "POST", body: JSON.stringify({ mid, name }) });
+      let d;
+      for (let vez = 0; ; vez++) {
+        const req = { mid, name };
+        if (S.clave) {
+          go.textContent = "Comprobando…";
+          await sleep(20); // que se vea antes de ponerse con la cuenta
+          Object.assign(req, { reto: S.clave.reto, prueba: await keyProof(pass, S.clave) });
+        }
+        try { d = await api("/join", { method: "POST", body: JSON.stringify(req) }); break; } catch (err) {
+          if (err.data && err.data.clave) S.clave = err.data.clave;
+          if (!err.data || err.data.why !== "reto" || vez > 1) throw err; // la pregunta había caducado: con la nueva
+        }
+      }
+      S = d;
+      saveMid();
       LS.set("env:name", name);
       $("#join").hidden = true;
       start();
-    } catch (err) { toast(err.message, "error"); }
+    } catch (err) {
+      if (noPasa(err.message)) { $("#join").hidden = true; return; }
+      toast(err.message, "error");
+      if (err.data && err.data.clave) { askKey(); $("#join-key").select(); }
+    } finally { go.disabled = false; go.textContent = "Entrar"; }
   });
+  function askKey() { $("#join-key").hidden = $("#join-h").hidden = false; $("#join-key").focus(); }
 
   function start() {
     text.disabled = false;
@@ -127,49 +193,102 @@
   }
 
   // canal en tiempo real por long-polling (los túneles temporales no dejan pasar SSE)
+  const tempLink = location.hostname.endsWith(".trycloudflare.com"); // cambia cada vez que se abre TurboSEND
   let since = -1, polling = false, stopped = false;
   const handlers = {
-    hello: (d) => { S = Object.assign(S, d); renderAll(false); },
+    hello: (d) => { S = Object.assign(S, d); for (const id of ups.keys()) syncUp(id); renderAll(false); },
     msg: (m) => { addMessage(m); if (m.from !== S.me.pid) ping(); },
     out: (v) => { S.room.out[v.id] = v; renderAll(false); },
     in: (v) => {
       const old = S.room.in[v.id];
       if (old && old.files && !v.files) v.files = old.files;
       S.room.in[v.id] = v;
-      const u = ups.get(v.id);
-      if (u && (v.status === "rejected" || v.status === "cancelled") && u.up) u.up.cancel();
-      if (u && v.status === "done") u.state = "done";
+      syncUp(v.id);
       renderAll(false);
     },
-    members: (m) => { S.room.members = m; renderHeader(); },
+    got: (d) => { // ha llegado entero (también si lo ha bajado el navegador por su cuenta)
+      LS.set("env:got:" + d.id, "1");
+      const x = dls.get(d.id);
+      if (x && x.state === "normal") dls.delete(d.id);
+      renderAll(false);
+    },
+    members: (m) => { // quien ya no está sigue teniendo nombre en lo que escribió
+      const fuera = (S.room.members || []).filter((x) => !m.some((y) => y.pid === x.pid));
+      S.room.ex = (S.room.ex || []).concat(fuera);
+      S.room.members = m;
+      renderHeader();
+    },
     typing: (list) => { typingList = list.filter((t) => t.pid !== S.me.pid); renderTyping(); },
     progress: (p) => { prog.set(p.bundle, p); applyLive(); },
     upload: (d) => startUpload(d.bundle),
-    room: (d) => { if (d.name) S.room.name = d.name; renderHeader(); },
+    room: (d) => { if (d.name) S.room.name = d.name; if (d.host) S.room.hostName = d.host; renderAll(false); },
+    minis: (on) => { S.minis = on; renderAll(false); },
+    kicked: () => { cutAll(); noPasa("kicked"); },
+    closed: () => { cutAll(); noPasa("closed"); },
     deleted: () => { stopped = true; gone("Este chat se ha cerrado", `${hostName()} ha borrado el chat.`); },
   };
+  // Pone lo que estoy enviando de acuerdo con lo que dice el otro PC.
+  function syncUp(id) {
+    const u = ups.get(id), v = S.room.in[id];
+    if (!u || !v) return;
+    if (v.status === "rejected" || v.status === "cancelled") {
+      if (u.up) u.up.cancel();
+      // Ya no hay nada a medias: cerrar la página no tiene que preguntar. Si lo paró quien lo
+      // iba a recibir, puede cambiar de idea mientras esto siga abierto.
+      if (v.status === "rejected" || v.by === "host") Object.assign(u, { up: null, p: null, state: "off" });
+      else ups.delete(id);
+    } else if (v.status === "done") u.state = "done";
+  }
+
+  function cutAll() {
+    for (const u of ups.values()) if (u.up) u.up.cancel();
+    for (const d of dls.values()) if (d.job) d.job.cancel();
+    ups.clear();
+    dls.clear();
+    for (const m of document.querySelectorAll(".modal")) m.hidden = true;
+  }
+
+  // Ha vuelto la conexión: sigue solo lo que se paró por el corte.
+  function carryOn() {
+    for (const [id, u] of ups) {
+      const st = (S.room.in[id] || {}).status;
+      if ((u.state === "fail" && u.net) || (u.state === "wait" && !u.up && (st === "accepted" || st === "transferring"))) { u.state = "wait"; startUpload(id); }
+    }
+    for (const [, d] of dls) if (d.state === "fail" && d.net) { d.state = "run"; d.job.resume(); }
+    renderAll(false);
+  }
+
+  let wake = () => {};
+  window.addEventListener("online", () => wake());
   function connect() {
     if (polling) return;
     polling = true;
     (async () => {
       while (!stopped) {
         try {
-          const r = await fetch(`${API}/poll?since=${since}`, { cache: "no-store", headers: { "X-Member": mid } });
-          if (r.status === 404) { stopped = true; gone("Este chat ya no existe", "Puede que lo hayan borrado."); break; }
-          if (r.status === 403) { stopped = true; location.reload(); break; }
+          const r = await fetch(`${API}/poll?since=${since}&p=2${errCount ? "&now=1" : ""}`, { cache: "no-store", headers: { "X-Member": mid } });
+          if (r.status === 404 || r.status === 403) {
+            stopped = true;
+            cutAll();
+            const d = await r.json().catch(() => null);
+            if (!noPasa(d && d.error) && !(r.status === 404 && noPasa("not_found"))) location.reload();
+            break;
+          }
           if (!r.ok) throw new Error("HTTP " + r.status);
           const d = await r.json();
-          if (!online || errCount) { online = true; errCount = 0; renderHeader(); setBanner(""); }
+          const back = !online || errCount > 0;
+          if (back) { online = true; errCount = 0; renderHeader(); setBanner(""); }
           since = d.seq;
           for (const ev of d.events) {
             try { handlers[ev.name] && handlers[ev.name](ev.data); } catch (e) { console.error(e); }
           }
+          if (back) carryOn();
         } catch (e) {
           online = false;
           errCount++;
           renderHeader();
-          if (errCount >= 2) setBanner(`${hostName()} está desconectado. En cuanto vuelva a abrir TurboSEND seguiréis por donde ibais.`);
-          await new Promise((res) => setTimeout(res, Math.min(5000, 800 * errCount)));
+          if (errCount >= 2) setBanner(`${hostName()} está desconectado. ` + (tempLink ? "Si es un corte, esto sigue solo en cuanto vuelva. Si ha cerrado TurboSEND, pídele el enlace nuevo: este ya no servirá." : "En cuanto vuelva a abrir TurboSEND seguiréis por donde ibais."));
+          await new Promise((res) => { wake = res; setTimeout(res, Math.min(5000, 800 * errCount)); });
         }
       }
       polling = false;
@@ -180,9 +299,13 @@
     text.disabled = true;
     sendBtn.disabled = true;
     $("#composer").style.display = "none";
+    $("#pasted").hidden = $("#boost").hidden = true;
+    setBanner("");
+    $("#members").innerHTML = $("#typing").innerHTML = "";
+    $("#sub").hidden = true;
+    els.clear();
     msgs.innerHTML = `<div class="sys" style="margin:auto"><b style="font-size:17px">${esc(t)}</b><br>${esc(p)}</div>`;
-    $("#title").textContent = "TurboSEND";
-    $("#sub-txt").textContent = "";
+    $("#title").textContent = document.title = "TurboSEND";
   }
 
   function setBanner(t, info) {
@@ -195,14 +318,13 @@
   const hostName = () => (S && S.room && S.room.hostName) || "El anfitrión";
   function member(pid) {
     if (pid === "host") return { name: hostName(), color: -1 };
-    return (S.room.members || []).find((m) => m.pid === pid) || { name: "Alguien", color: 0 };
+    return (S.room.members || []).find((m) => m.pid === pid) || (S.room.ex || []).find((m) => m.pid === pid) || { name: "Alguien", color: 0 };
   }
   const colorOf = (m) => (m.color < 0 ? "#3f4754" : COLORS[m.color % COLORS.length]);
-  const initial = (n) => (n || "?").trim().charAt(0).toUpperCase();
 
   // ---------- cabecera ----------
   function renderHeader() {
-    if (!S) return;
+    if (!S || stopped) return;
     const host = hostName();
     $("#title").textContent = host;
     document.title = (hiddenUnread ? `(${hiddenUnread}) ` : "") + `${host} · TurboSEND`;
@@ -215,7 +337,7 @@
       `<div class="av" style="--avc:${colorOf(m)}" title="${esc(m.name)}${m.online ? " · conectado" : ""}">${esc(initial(m.name))}<i class="st ${m.online ? "on" : ""}"></i></div>`
     ).join("") + (others.length > 5 ? `<span class="more">+${others.length - 5}</span>` : "");
     const b = $("#boost");
-    if (S.direct) { b.hidden = false; b.href = S.direct; b.title = "Conexión directa al PC de " + host + " (más rápida, sin pasar por Cloudflare)"; }
+    if (S.direct) { b.hidden = false; b.href = S.direct + "#m=" + mid; b.title = "Conexión directa al PC de " + host + " (más rápida, sin pasar por Cloudflare)"; }
     else b.hidden = true;
   }
 
@@ -241,9 +363,7 @@
     const s = dayFmt.format(d);
     return s.charAt(0).toUpperCase() + s.slice(1);
   }
-  function linkify(s) {
-    return esc(s).replace(/\bhttps?:\/\/[^\s<]+[^\s<.,;:!?)\]'"]/g, (u) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
-  }
+  const withLinks = (s) => linkify(s, (u) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
   const emojiOnly = (s) => /^(?:\p{Extended_Pictographic}|\p{Emoji_Component}|‍|️|\s){1,12}$/u.test(s) && !/[0-9#*]/.test(s);
 
   function addMessage(m) {
@@ -265,7 +385,7 @@
     let body = "";
     if (m.kind === "text") {
       const big = emojiOnly(m.text);
-      body = `<div class="bub${big ? " emoji" : ""}">${big ? "" : nm}<span class="tx">${big ? esc(m.text) : linkify(m.text)}</span>${tm}</div>`;
+      body = `<div class="bub${big ? " emoji" : ""}">${big ? "" : nm}<span class="tx">${big ? esc(m.text) : withLinks(m.text)}</span>${tm}</div>`;
     } else if (m.kind === "out") {
       body = `<div class="bub file" data-out="${esc(m.bundle)}">${nm}${outCard(m.bundle)}${tm}</div>`;
     } else if (m.kind === "in") {
@@ -278,26 +398,43 @@
     const t = typeOf(name, kind);
     return `<div class="fc"><div class="tile">${svg(t)}</div><div class="fc-i"><div class="fc-n" title="${esc(name)}">${esc(name)}</div><div class="fc-m">${meta}</div></div></div>`;
   }
-  const metaOf = (v) => fmtBytes(v.total) + (v.kind === "multi" ? ` · ${nf0.format(v.count)} archivo${v.count === 1 ? "" : "s"}` : "");
+  const metaOf = (v) => v.some ? `${fmtBytes(v.someTotal)} · ${nf0.format(v.some)} de ${cuantos(v.count, "archivo", "archivos")}`
+    : fmtBytes(v.total) + (v.kind === "multi" && !/^[\d.]+ archivos$/.test(v.name) ? " · " + cuantos(v.count, "archivo", "archivos") : "");
+  /** Quién soy, para pedir algo de un envío. */
+  const soy = () => (S.me ? `m=${encodeURIComponent(S.me.pid)}&k=${encodeURIComponent(S.pase || "")}` : "");
+
+  // ---------- miniaturas ----------
+  // Las hace el PC de quien envía y pesan unos pocos KB. Solo se piden las que se ven, y
+  // ninguna si el móvil está ahorrando datos.
+  const red = navigator.connection || {};
+  const ahorra = !!red.saveData || /2g/.test(red.effectiveType || "");
+  const sinFoto = new Set(); // las que han fallado
+  const fotoURL = (id, i, v, s) => `/t/${encodeURIComponent(id)}/${i}?s=${s}&v=${v.total}&${soy()}`;
+  const conFoto = (v) => (S.minis === false || ahorra ? [] : (v.minis || []).filter((i) => !sinFoto.has(v.id + "|" + i)));
+  function fotosHTML(v) {
+    const l = conFoto(v);
+    if (!l.length) return "";
+    return `<div class="fotos n${l.length}">` + l.map((i) => `<button class="foto${(v.videos || []).includes(i) ? " vid" : ""}" data-act="zoom" data-id="${esc(v.id)}" data-i="${i}" title="Ver en grande"><img loading="lazy" decoding="async" alt="" src="${esc(fotoURL(v.id, i, v, "p"))}" data-f="${esc(v.id)}|${i}"></button>`).join("") + "</div>";
+  }
+  msgs.addEventListener("error", (e) => { if (e.target.dataset && e.target.dataset.f) { sinFoto.add(e.target.dataset.f); renderAll(false); } }, true);
   const progBlock = (lanes) => `<div class="pbar"><i data-bar></i></div><div class="pinfo"><span data-l></span><span data-r></span></div>${lanes ? `<div class="lanes" data-lanes>${"<i><b></b></i>".repeat(lanes)}</div>` : ""}`;
 
   // tarjeta de un envío del anfitrión
   function outCard(id) {
     const v = S.room.out[id];
     if (!v || v.gone) return fileHead("Envío retirado", "file", `${esc(hostName())} lo ha quitado del chat`);
-    let html = fileHead(v.name, v.kind, metaOf(v));
-    if (v.preview && v.preview.length) html += `<div class="preview">${v.preview.map((p) => `<span>${esc(p)}</span>`).join("")}${v.count > v.preview.length ? `<span>+${nf0.format(v.count - v.preview.length)}</span>` : ""}</div>`;
-    const d = dls.get(id);
-    const m = S.me ? "?m=" + encodeURIComponent(S.me.pid) : "";
-    const normal = v.kind === "multi" ? `/z/${encodeURIComponent(id)}${m}` : `/d/${encodeURIComponent(id)}/0${m}`;
+    const d = dls.get(id), libre = !d || d.state === "normal" || d.state === "done";
+    const fotos = fotosHTML(v);
+    let html = fileHead(v.name, v.kind, metaOf(v)) + fotos;
+    if (v.preview && v.preview.length && !fotos) html += `<div class="preview">${v.preview.map((p) => `<span>${esc(p)}</span>`).join("")}</div>`;
+    if (v.kind === "multi" && v.count > 1 && libre) html += `<button class="vertodos" data-act="files" data-id="${esc(id)}">Ver los ${cuantos(v.count, "archivo", "archivos")}</button>`;
+    const normal = v.kind === "multi" ? `/z/${encodeURIComponent(id)}?${soy()}` : `/d/${encodeURIComponent(id)}/0?${soy()}`;
     if (d && d.state === "run") {
       html += progBlock(d.lanes) + `<div class="fc-acts"><button class="fbtn ghost" data-act="dl-cancel" data-id="${esc(id)}">${svg("x")} Cancelar</button></div>`;
     } else if (d && d.state === "fail") {
-      html += `<div class="fc-st bad">${svg("alert")}<span>${esc(d.err)}</span></div><div class="fc-acts"><button class="fbtn pri" data-act="dl-resume" data-id="${esc(id)}">${svg("refresh")} Reanudar</button><button class="fbtn ghost" data-act="dl-cancel" data-id="${esc(id)}">Cancelar</button></div>`;
+      html += `<div class="fc-st bad">${svg("alert")}<span>${esc(d.err)}</span></div><div class="fc-acts">${d.final ? "" : `<button class="fbtn pri" data-act="dl-resume" data-id="${esc(id)}">${svg("refresh")} Reanudar</button>`}<button class="fbtn ghost" data-act="dl-cancel" data-id="${esc(id)}">${d.final ? "Vale" : "Cancelar"}</button></div>`;
     } else if (d && d.state === "done") {
-      html += `<div class="fc-st ok">${svg("check")}<span>Descargado y verificado · ${fmtTime(d.res.secs)} · media ${fmtSpeed(d.res.avg)}</span></div>`;
-    } else if (d && d.state === "normal") {
-      html += `<div class="fc-st">${svg("download")}<span>Descargando con tu navegador: mira su barra de descargas.</span></div>`;
+      html += `<div class="fc-st ok">${svg("check")}<span>${d.part ? cuantos(d.part, "archivo descargado y verificado", "archivos descargados y verificados") : "Descargado y verificado"} · ${fmtTime(d.res.secs)} · media ${fmtSpeed(d.res.avg)}</span></div>` + lostLines(d.res.lost);
     } else {
       const got = LS.get("env:got:" + id);
       const turbo = canTurbo && (v.kind === "multi" || v.total >= 24 * 1024 * 1024);
@@ -309,23 +446,35 @@
         html += `<a class="fbtn pri" href="${normal}" data-act="dl-normal" data-id="${esc(id)}">${svg("download")} Descargar${v.kind === "multi" ? " (ZIP)" : ""}</a>`;
       }
       html += `</div>`;
-      if (got) html += `<div class="fc-st ok">${svg("check")}<span>Ya lo descargaste</span></div>`;
+      if (d && d.state === "normal") html += `<div class="fc-st">${svg("download")}<span>Lo está bajando tu navegador: míralo en sus descargas.</span></div>`;
+      else if (got) html += `<div class="fc-st ok">${svg("check")}<span>Ya lo descargaste</span></div>`;
     }
     return html;
+  }
+
+  // Lo que no ha llegado de una carpeta, y por qué.
+  function lostLines(lost) {
+    return [["falta", "ya no está", "ya no están"], ["cambia", "no deja de cambiar", "no dejan de cambiar"]].map(([why, one, many]) => {
+      const l = lost.filter((x) => x.why === why).map((x) => x.rel.split("/").slice(1).join("/") || x.rel);
+      if (!l.length) return "";
+      const names = l.slice(0, 5).join(", ") + (l.length > 5 ? ` y ${nf0.format(l.length - 5)} más` : "");
+      return `<div class="fc-st bad">${svg("alert")}<span>${l.length > 1 ? "Faltan" : "Falta"} ${esc(names)}: ${l.length > 1 ? many : one} en el PC de ${esc(hostName())}.</span></div>`;
+    }).join("");
   }
 
   // tarjeta de algo que un invitado envía al anfitrión
   function inCard(id, mine) {
     const v = S.room.in[id];
     if (!v) return fileHead("Archivos", "file", "");
-    let html = fileHead(v.name, v.kind, metaOf(v));
     const u = ups.get(id);
+    let html = fileHead(v.name, v.kind, metaOf(v));
+    if (mine && u && u.fotos && u.fotos.length) html += `<div class="fotos n${u.fotos.length}">${u.fotos.map((f) => `<div class="foto" style="cursor:default"><img alt="" src="${f}"></div>`).join("")}</div>`;
     const host = hostName();
     const st = v.status;
     if (st === "done" || (u && u.state === "done")) {
-      html += `<div class="fc-st ok">${svg("check")}<span>${mine ? "Entregado a " + esc(host) : "Entregado"}</span></div>`;
+      html += `<div class="fc-st ok">${svg("check")}<span>${v.some ? `${mine ? esc(host) + " ha querido" : "Entregados"} ${nf0.format(v.some)} de ${nf0.format(v.count)}` + (mine ? ", y ya los tiene" : "") : mine ? "Entregado a " + esc(host) : "Entregado"}</span></div>`;
     } else if (st === "rejected") {
-      html += `<div class="fc-st bad">${svg("x")}<span>${esc(host)} no lo ha aceptado</span></div>`;
+      html += `<div class="fc-st bad">${svg("x")}<span>${esc(host)} no lo ha aceptado${mine && u ? ". Si cambia de idea, se enviará solo mientras tengas esto abierto" : ""}</span></div>`;
     } else if (st === "cancelled") {
       html += `<div class="fc-st">${svg("x")}<span>Cancelado</span></div>`;
     } else if (st === "failed") {
@@ -333,7 +482,7 @@
     } else if (st === "offered") {
       html += `<div class="fc-st">${svg("clock")}<span>${mine ? "Esperando a que " + esc(host) + " lo acepte…" : "Esperando a " + esc(host)}</span></div>`;
       if (mine) {
-        if (!u || !u.files) html += `<div class="fc-st">${svg("alert")}<span>Mantén esta página abierta: cuando lo acepte, se enviará desde aquí.</span></div>`;
+        html += `<div class="fc-st">${svg("alert")}<span>${u && u.files ? "Mantén esta página abierta: cuando lo acepte, se enviará desde aquí." : `Como has vuelto a abrir la página, cuando lo acepte tendrás que elegir otra vez ${v.kind === "multi" ? "los archivos" : "el archivo"}.`}</span></div>`;
         html += `<div class="fc-acts"><button class="fbtn ghost" data-act="up-cancel" data-id="${esc(id)}">${svg("x")} Cancelar</button></div>`;
       }
     } else { // accepted / transferring
@@ -396,7 +545,7 @@
       const html = msgHTML(m, list[i - 1], list[i + 1]);
       seen.add(m.id);
       let el = els.get(m.id);
-      if (!el) { el = document.createElement("div"); el.style.display = "contents"; els.set(m.id, el); }
+      if (!el) { el = document.createElement("div"); el.className = "msg nuevo"; els.set(m.id, el); setTimeout(() => el.classList.remove("nuevo"), 400); }
       if (el._h !== html) { el.innerHTML = html; el._h = html; }
       const want = prevEl ? prevEl.nextSibling : msgs.firstChild;
       if (want !== el) msgs.insertBefore(el, want);
@@ -429,7 +578,7 @@
       if (u && u.p) setProg(card, u.p.done, u.p.total, u.p.speed, "");
       else {
         const p = prog.get(id);
-        setProg(card, p ? p.bytes : v.received, v.total, p ? p.speed : 0, p ? "" : "Esperando…");
+        setProg(card, p ? p.bytes : v.received, v.someTotal || v.total, p ? p.speed : 0, p ? "" : "Esperando…");
       }
     }
   }
@@ -443,7 +592,8 @@
   }
 
   // ---------- descargas de lo que envía el anfitrión ----------
-  async function startTurbo(id) {
+  // elegidos: solo esos (sus números); sin nada, todo.
+  async function startTurbo(id, elegidos) {
     const v = S.room.out[id];
     if (!v) return;
     let targets;
@@ -456,17 +606,25 @@
     }
     let info;
     try {
-      const r = await fetch("/api/s/" + encodeURIComponent(id), { cache: "no-store" });
+      const f = elegidos ? rangos(elegidos) : "", cabe = f.length < 6000;
+      const r = await fetch(`/api/s/${encodeURIComponent(id)}?${f && cabe ? `f=${f}&` : ""}${soy()}`, { cache: "no-store" });
       if (!r.ok) throw new Error();
       info = await r.json();
+      if (!cabe) { // muchos sueltos: se piden todos y se separan aquí
+        const si = new Set(elegidos);
+        info.files = info.files.filter((x) => si.has(x.i));
+        info.total = info.files.reduce((a, x) => a + (x.missing ? 0 : x.size), 0);
+      }
     } catch { return toast("Ese envío ya no está disponible", "error"); }
     info.conns = S.conns || info.conns;
     info.m = S.me.pid;
-    const d = { state: "run", p: null, lanes: Math.max(1, Math.min(16, info.conns || 4)) };
+    info.k = S.pase;
+    info.part = !!elegidos;
+    const d = { state: "run", p: null, lanes: Math.max(1, Math.min(16, info.conns || 4)), part: elegidos ? elegidos.length : 0 };
     d.job = new TurboJob(info, targets, {
       progress: (p) => { d.p = p; applyLive(); },
-      done: (res) => { d.state = "done"; d.res = res; LS.set("env:got:" + id, "1"); renderAll(false); },
-      fail: (e) => { d.state = "fail"; d.err = e && e.message ? e.message : String(e); renderAll(false); },
+      done: (res) => { d.state = "done"; d.res = res; if (!elegidos) LS.set("env:got:" + id, "1"); renderAll(false); },
+      fail: (e) => { d.state = "fail"; d.err = e && e.message ? e.message : String(e); d.net = !!(e && e.net); d.final = !!(e && e.final); renderAll(false); },
     });
     dls.set(id, d);
     renderAll(false);
@@ -478,26 +636,60 @@
     if (!list.length) return;
     try {
       const r = await api("/offer", { method: "POST", body: JSON.stringify({ mid, files: list.map((x) => ({ rel: x.rel, size: x.file.size })) }) });
-      ups.set(r.bundle, { files: list.map((x, i) => ({ i, file: x.file, size: x.file.size, rel: x.rel })), state: "wait" });
+      const u = { files: list.map((x, i) => ({ i, file: x.file, size: x.file.size, rel: x.rel })), state: "wait" };
+      ups.set(r.bundle, u);
       renderAll(true);
+      if (S.minis !== false && !ahorra) misFotos(r.bundle, u).catch(() => {});
+      return true;
     } catch (e) { toast(e.message, "error"); }
+    return false;
+  }
+
+  // Quien lo recibe ve las fotos antes de aceptarlas: se le manda una copia muy pequeña de las
+  // primeras, hechas aquí de una en una y cuando el navegador está libre.
+  const libre = () => new Promise((ok) => (window.requestIdleCallback ? requestIdleCallback(ok, { timeout: 1500 }) : setTimeout(ok, 200)));
+  async function misFotos(bid, u) {
+    const l = u.files.filter((f) => /^image\/(jpeg|png|webp|gif|bmp|avif)$/.test(f.file.type) && f.size < 40e6).slice(0, 4);
+    u.fotos = [];
+    for (const f of l) {
+      await libre();
+      if (ups.get(bid) !== u) return;
+      try {
+        let im;
+        try { im = await createImageBitmap(f.file, { resizeWidth: 480, resizeQuality: "medium" }); } catch { im = await createImageBitmap(f.file); }
+        const k = Math.min(1, 480 / im.width, 640 / im.height), c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(im.width * k));
+        c.height = Math.max(1, Math.round(im.height * k));
+        const x = c.getContext("2d");
+        x.fillStyle = "#fff"; // lo transparente, en blanco
+        x.fillRect(0, 0, c.width, c.height);
+        x.drawImage(im, 0, 0, c.width, c.height);
+        im.close();
+        const b = await new Promise((ok) => c.toBlob(ok, "image/jpeg", .72));
+        if (!b || b.size > 300e3) continue;
+        await fetch(`${API}/in/${encodeURIComponent(bid)}/mini/${f.i}`, { method: "PUT", body: b, headers: { "X-Member": mid } });
+        u.fotos.push(URL.createObjectURL(b));
+        if (ups.get(bid) === u) renderAll(false);
+      } catch { } // una que no se puede leer: se queda con su icono
+    }
   }
 
   async function startUpload(bid) {
     const u = ups.get(bid);
     if (!u || !u.files) { renderAll(false); return; }
-    if (u.up && u.state === "run") return;
+    if (u.state === "run") return;
+    u.state = "run";
     let st;
     try { st = await api(`/in/${encodeURIComponent(bid)}`); }
-    catch (e) { u.state = "fail"; u.err = e.message; renderAll(false); return; }
+    catch (e) { u.state = "fail"; u.err = e.message; u.net = !!e.net; renderAll(false); return; }
+    if (ups.get(bid) !== u) return; // lo han cancelado mientras tanto
     const missing = {};
     for (const f of st.files) missing[f.i] = f.missing;
     const files = u.files.filter((f) => missing[f.i] !== undefined);
-    u.state = "run";
     u.up = new Uploader({ room: roomId, mid, bid, chunk: st.chunk, conns: S.conns, files, missing }, {
       progress: (p) => { u.p = p; applyLive(); },
       done: () => { u.state = "sent"; u.up = null; renderAll(false); },
-      fail: (e) => { u.state = "fail"; u.err = e.message; u.up = null; renderAll(false); },
+      fail: (e) => { u.state = "fail"; u.err = e.message; u.net = !!e.net; u.up = null; renderAll(false); },
     });
     renderAll(false);
     u.up.run();
@@ -520,10 +712,12 @@
   $("#f-dir").addEventListener("change", (e) => onPicked(e.target));
 
   // vuelve a asociar los archivos elegidos con un envío ya aceptado (tras recargar la página)
-  function reselect(bid, list) {
+  async function reselect(bid, list) {
     reselectFor = null;
     const v = S.room.in[bid];
     if (!v || !v.files) return;
+    let pide = new Set(); // puede que solo haya pedido unos cuantos: los demás no faltan
+    try { pide = new Set((await api(`/in/${encodeURIComponent(bid)}`)).files.map((f) => f.i)); } catch { }
     const byRel = new Map(list.map((x) => [x.rel, x.file]));
     const byNameSize = new Map(list.map((x) => [x.file.name + "|" + x.file.size, x.file]));
     const files = [];
@@ -532,10 +726,10 @@
       const name = f.rel.split("/").pop();
       const file = (byRel.get(f.rel) && byRel.get(f.rel).size === f.size ? byRel.get(f.rel) : null) || byNameSize.get(name + "|" + f.size);
       if (file) files.push({ i, file, size: f.size, rel: f.rel });
-      else missing++;
+      else if (!pide.size || pide.has(i)) missing++;
     });
     if (!files.length) return toast("Esos no son los archivos de este envío", "error");
-    if (missing) toast(`Faltan ${missing} archivo(s) de este envío; se enviará el resto`, "error");
+    if (missing) toast(`${missing === 1 ? "Falta" : "Faltan"} ${cuantos(missing, "archivo", "archivos")} de este envío; se enviará el resto`, "error");
     ups.set(bid, { files, state: "wait" });
     startUpload(bid);
   }
@@ -555,16 +749,186 @@
       case "dl-turbo": startTurbo(id); break;
       case "dl-normal":
         dls.set(id, { state: "normal" });
-        LS.set("env:got:" + id, "1");
         setTimeout(() => renderAll(false), 50);
         break; // el enlace sigue su curso
-      case "dl-cancel": { const d = dls.get(id); if (d && d.job) d.job.cancel(); dls.delete(id); renderAll(false); break; }
+      case "dl-cancel": {
+        const d = dls.get(id);
+        if (!(d && d.final) && !seguro(b)) break;
+        if (d && d.job) d.job.cancel();
+        dls.delete(id);
+        renderAll(false);
+        break;
+      }
+      case "files": openFiles(id); break;
+      case "zoom": openZoom(id, +b.dataset.i); break;
       case "dl-resume": { const d = dls.get(id); if (d && d.job) { d.state = "run"; renderAll(false); d.job.resume(); } break; }
-      case "up-cancel": cancelUpload(id); break;
+      case "up-cancel": if ((S.room.in[id] || {}).status === "offered" || seguro(b)) cancelUpload(id); break; // si aún no ha salido nada, no hay nada que perder
       case "up-retry": { const u = ups.get(id); if (u) { u.state = "wait"; startUpload(id); } break; }
       case "reselect": pick(b.dataset.kind, id); break;
       case "older": loadOlder(b); break;
     }
+  });
+
+  // ---------- los archivos de un envío ----------
+  // La lista llega por partes: puede haber miles. Con «Marcar todos» no hace falta haberlos
+  // cargado: se apuntan los que se quitan.
+  let F = null;
+  function openFiles(id) {
+    const v = S.room.out[id];
+    if (!v) return;
+    F = { id, v, n: v.count, total: v.total, todos: false, sel: new Map(), q: "", next: 0, turno: 0 };
+    $("#fl-name").textContent = v.name;
+    $("#fl-sub").textContent = metaOf(v);
+    $("#fl-q").value = "";
+    $("#fl-q").hidden = v.count <= 12;
+    $("#fl").innerHTML = "";
+    $("#files").hidden = false;
+    pieFiles();
+    masFiles(true);
+    $("#fl").focus();
+  }
+  async function masFiles(nueva) {
+    if (!F || (F.pidiendo && !nueva) || F.next < 0) return;
+    const f = F, turno = nueva ? ++f.turno : f.turno, el = $("#fl");
+    f.pidiendo = true;
+    let l;
+    try {
+      const r = await fetch(`/api/s/${encodeURIComponent(f.id)}?n=100&from=${f.next}&q=${encodeURIComponent(f.q)}&${soy()}`, { cache: "no-store" });
+      if (!r.ok) throw new Error();
+      l = await r.json();
+    } catch {
+      if (f !== F || turno !== f.turno) return;
+      f.pidiendo = false;
+      if (nueva) el.innerHTML = `<div class="sys">No se puede leer la lista.<br><br><button class="fbtn" id="fl-r">${svg("refresh")} Reintentar</button></div>`;
+      if (nueva) $("#fl-r").onclick = () => masFiles(true);
+      return;
+    }
+    if (f !== F || turno !== f.turno) return;
+    f.pidiendo = false;
+    f.next = l.next;
+    const filas = l.files.map((x) => {
+      const k = x.rel.lastIndexOf("/") + 1, dir = x.rel.slice(0, k), name = x.rel.slice(k);
+      const dentro = `<span title="${esc(x.rel)}">${dir ? `<small>${esc(dir)}</small>` : ""}${esc(name)}</span>`;
+      if (x.state) return `<div class="fi no">${dentro}<em>ya no está</em></div>`;
+      return `<label class="fi"><input type="checkbox" data-f="${x.i}" data-s="${x.size}"${f.todos !== f.sel.has(x.i) ? " checked" : ""}>${dentro}<em>${fmtBytes(x.size)}</em></label>`;
+    }).join("");
+    if (nueva) { f.estos = false; pieFiles(); }
+    if (nueva) { el.innerHTML = filas || `<div class="sys">Ningún archivo se llama así</div>`; el.scrollTop = 0; }
+    else el.insertAdjacentHTML("beforeend", filas);
+    llenaFiles();
+  }
+  function llenaFiles() { const el = $("#fl"); if (el.scrollHeight - el.scrollTop - el.clientHeight < 600) masFiles(); }
+  function pieFiles() {
+    let n = F.sel.size, t = [...F.sel.values()].reduce((a, b) => a + b, 0);
+    if (F.todos) { n = F.n - n; t = F.total - t; }
+    F.marcados = n;
+    const b = $("#fl-get");
+    b.disabled = !n || F.marcando;
+    b.textContent = n ? `Descargar ${nf0.format(n)} (${fmtBytes(t)})` : "Marca los que quieras";
+    $("#fl-all").textContent = F.marcando ? "Marcando…" : F.q ? (F.estos ? "Desmarcar estos" : "Marcar estos") : F.todos && !F.sel.size ? "Ninguno" : "Marcar todos";
+  }
+  $("#fl").addEventListener("scroll", llenaFiles, { passive: true });
+  $("#fl").addEventListener("change", (e) => {
+    const i = +e.target.dataset.f;
+    if (e.target.checked !== F.todos) F.sel.set(i, +e.target.dataset.s); else F.sel.delete(i);
+    pieFiles();
+  });
+  // Buscando, solo se marcan los que salen: hay que traerlos todos, no solo los que se ven.
+  async function marcaEstos() {
+    if (F.marcando) return;
+    const f = F, q = f.q, si = !f.estos, l = [];
+    f.marcando = true; // con miles tarda un poco: que no se descargue lo de antes
+    pieFiles();
+    try {
+      for (let desde = 0; desde >= 0;) {
+        const r = await fetch(`/api/s/${encodeURIComponent(f.id)}?n=500&from=${desde}&q=${encodeURIComponent(q)}&${soy()}`, { cache: "no-store" });
+        if (!r.ok) throw new Error();
+        const t = await r.json();
+        if (f !== F || q !== f.q) return;
+        l.push(...t.files.filter((x) => !x.state));
+        desde = t.next;
+      }
+    } catch { if (f === F) toast("No se han podido marcar. Vuelve a intentarlo.", "error"); return; }
+    finally { f.marcando = false; if (f === F) pieFiles(); }
+    for (const x of l) if (si !== f.todos) f.sel.set(x.i, x.size); else f.sel.delete(x.i);
+    f.estos = si;
+    for (const c of document.querySelectorAll("#fl [data-f]")) c.checked = si;
+    pieFiles();
+  }
+  $("#fl-all").addEventListener("click", () => {
+    if (F.q) { marcaEstos(); return; }
+    F.todos = !(F.todos && !F.sel.size);
+    F.sel.clear();
+    for (const c of document.querySelectorAll("#fl [data-f]")) c.checked = F.todos;
+    pieFiles();
+  });
+  let flT = 0;
+  $("#fl-q").addEventListener("input", () => { clearTimeout(flT); flT = setTimeout(() => { F.q = $("#fl-q").value.trim(); F.next = 0; masFiles(true); }, 250); });
+  /** Deja que el navegador baje algo por su cuenta. */
+  function baja(url) {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast("Lo está bajando tu navegador: míralo en sus descargas");
+  }
+  $("#fl-get").addEventListener("click", () => {
+    const { id, n, todos, sel, marcados } = F, l = [];
+    if (!marcados) return;
+    for (let i = 0; i < n; i++) if (todos !== sel.has(i)) l.push(i);
+    if (l.length === 1) baja(`/d/${encodeURIComponent(id)}/${l[0]}?${soy()}`);
+    else if (canTurbo) startTurbo(id, l.length === n ? null : l);
+    else {
+      const f = l.length === n ? "" : rangos(l);
+      if (f.length > 6000) return toast("Son demasiados sueltos para una vez. Marca menos, o descarga todo.", "error");
+      baja(`/z/${encodeURIComponent(id)}?${f ? `f=${f}&` : ""}${soy()}`);
+    }
+    $("#files").hidden = true;
+  });
+
+  // ---------- una foto en grande ----------
+  let Z = null;
+  function openZoom(id, i) {
+    const v = S.room.out[id];
+    if (!v) return;
+    const l = conFoto(v);
+    Z = { id, v, l, k: Math.max(0, l.indexOf(i)) };
+    $("#zoom").hidden = false;
+    pintaZoom();
+    $("#z-get").focus({ preventScroll: true });
+  }
+  async function pintaZoom() {
+    const z = Z, i = z.l[z.k], im = $("#z-img");
+    $("#z-prev").hidden = z.k === 0;
+    $("#z-next").hidden = z.k === z.l.length - 1;
+    $("#z-get").href = `/d/${encodeURIComponent(z.id)}/${i}?${soy()}`;
+    $("#z-name").textContent = z.v.kind === "multi" ? "" : z.v.name;
+    im.src = fotoURL(z.id, i, z.v, "p"); // la pequeña ya está; la grande la sustituye al llegar
+    const g = new Image();
+    g.onload = () => { if (z === Z && i === z.l[z.k]) im.src = g.src; };
+    g.src = fotoURL(z.id, i, z.v, "g");
+    if (z.v.kind === "multi") try {
+      const d = await (await fetch(`/api/s/${encodeURIComponent(z.id)}?n=1&from=${i}&${soy()}`)).json();
+      if (z === Z && i === z.l[z.k]) $("#z-name").textContent = d.files[0].rel.split("/").pop() + " · " + fmtBytes(d.files[0].size);
+    } catch { }
+  }
+  const pasaZoom = (d) => { if (Z && Z.l[Z.k + d] !== undefined) { Z.k += d; pintaZoom(); } };
+  $("#z-prev").addEventListener("click", () => pasaZoom(-1));
+  $("#z-next").addEventListener("click", () => pasaZoom(1));
+  let dedo = null;
+  $("#zoom").addEventListener("touchstart", (e) => { dedo = e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive: true });
+  $("#zoom").addEventListener("touchend", (e) => {
+    const d = dedo === null ? 0 : e.changedTouches[0].clientX - dedo;
+    dedo = null;
+    if (Math.abs(d) > 60) pasaZoom(d > 0 ? -1 : 1);
+  });
+  // Estas dos se cierran con la X, pulsando fuera o con Escape.
+  for (const m of [$("#files"), $("#zoom")]) m.addEventListener("click", (e) => { if (e.target === m || e.target.closest("[data-shut]")) m.hidden = true; });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") for (const m of [$("#zoom"), $("#files")]) if (!m.hidden) { m.hidden = true; break; }
+    if (!$("#zoom").hidden && (e.key === "ArrowLeft" || e.key === "ArrowRight")) pasaZoom(e.key === "ArrowLeft" ? -1 : 1);
   });
 
   // Los chats largos llegan por partes: al entrar, solo los últimos mensajes.
@@ -608,6 +972,7 @@
   sendBtn.addEventListener("click", send);
   async function send() {
     const t = text.value.trim();
+    if (pegado.length) sendPasted();
     if (!t) return;
     text.value = "";
     autosize();
@@ -623,29 +988,72 @@
     }
   }
 
+  // ---------- pegar ----------
+  // Una captura o archivos copiados se quedan encima del campo hasta que se envían o se quitan.
+  let pegado = []; // [{file, rel, url}]
+  document.addEventListener("paste", (e) => {
+    const dt = e.clipboardData;
+    if (!S || !S.me || stopped || !dt || !dt.files.length || dt.types.includes("text/plain") || !$("#files").hidden) return; // texto: como siempre
+    e.preventDefault();
+    const d = new Date(), hora = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}.${String(d.getMinutes()).padStart(2, "0")}.${String(d.getSeconds()).padStart(2, "0")}`;
+    for (const f of dt.files) {
+      // Una captura llega siempre como «image.png»: con la hora se distinguen.
+      const rel = /^image\.\w+$/.test(f.name) ? `Captura ${hora}${pegado.length ? ` (${pegado.length + 1})` : ""}.${f.name.split(".").pop()}` : f.name;
+      pegado.push({ file: f, rel, url: f.type.startsWith("image/") && f.size < 20e6 ? URL.createObjectURL(f) : "" });
+    }
+    paintPasted();
+    text.focus();
+  });
+  function paintPasted() {
+    $("#pasted").hidden = !pegado.length;
+    $("#pasted-l").innerHTML = pegado.map((p, i) => `<div class="pitem"><div class="tile">${p.url ? `<img alt="" src="${p.url}">` : svg(typeOf(p.rel))}</div><div><b title="${esc(p.rel)}">${esc(p.rel)}</b><span>${fmtBytes(p.file.size)}</span></div><button class="cbtn" data-quita="${i}" title="Quitar">${svg("x")}</button></div>`).join("");
+  }
+  $("#pasted-l").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-quita]");
+    if (!b) return;
+    for (const p of pegado.splice(+b.dataset.quita, 1)) if (p.url) URL.revokeObjectURL(p.url);
+    paintPasted();
+  });
+  async function sendPasted() {
+    const l = pegado;
+    pegado = [];
+    paintPasted();
+    if (await offer(l)) { for (const p of l) if (p.url) URL.revokeObjectURL(p.url); }
+    else { pegado = l.concat(pegado); paintPasted(); } // no ha salido: que no se pierda
+  }
+  $("#pasted-send").addEventListener("click", sendPasted);
+
   // adjuntar
   const menu = $("#att-menu");
   $("#att").addEventListener("click", (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; });
   document.addEventListener("click", () => { menu.hidden = true; });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !menu.hidden) { menu.hidden = true; $("#att").focus(); } });
   menu.addEventListener("click", (e) => { const b = e.target.closest("[data-pick]"); if (b) pick(b.dataset.pick); });
 
   // ---------- arrastrar y soltar ----------
   const veil = $("#veil");
-  let depth = 0;
   const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
-  window.addEventListener("dragenter", (e) => {
-    if (!hasFiles(e) || !S || !S.me) return;
-    depth++;
+  // El velo se quita al salir, al soltar o si deja de llegar «dragover»: contar entradas y
+  // salidas falla cuando el chat se redibuja debajo del ratón.
+  let overT = 0;
+  const unveil = () => { clearTimeout(overT); veil.classList.remove("on"); };
+  const dragging = (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (!S || !S.me) return;
+    clearTimeout(overT);
+    overT = setTimeout(unveil, 1500);
+    if (veil.classList.contains("on")) return;
     $("#veil-t").textContent = "Suelta para enviárselo a " + hostName();
     veil.classList.add("on");
-  });
-  window.addEventListener("dragleave", (e) => { if (hasFiles(e) && --depth <= 0) { depth = 0; veil.classList.remove("on"); } });
-  window.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  };
+  window.addEventListener("dragenter", dragging);
+  window.addEventListener("dragover", dragging);
+  window.addEventListener("dragleave", (e) => { if (hasFiles(e) && !e.relatedTarget) unveil(); });
   window.addEventListener("drop", async (e) => {
     if (!hasFiles(e)) return;
     e.preventDefault();
-    depth = 0;
-    veil.classList.remove("on");
+    unveil();
     if (!S || !S.me) return;
     const entries = [...e.dataTransfer.items].filter((i) => i.kind === "file").map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
     const plain = [...e.dataTransfer.files];
@@ -666,6 +1074,7 @@
       };
       try { for (const en of entries) await walk(en, ""); } catch { list = plain.map((f) => ({ file: f, rel: f.name })); }
     } else list = plain.map((f) => ({ file: f, rel: f.name }));
+    if (!list.length) return toast("Esa carpeta está vacía: no hay nada que enviar", "error");
     offer(list);
   });
 

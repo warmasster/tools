@@ -44,10 +44,20 @@ type Tunnel struct {
 	nonce    string
 	dir      string
 	onChange func()
+
+	// Los cambian las pruebas.
+	domain     func(ctx context.Context, quiet bool, ready func()) error
+	quick      func(ctx context.Context) error
+	retryFirst time.Duration
+
+	hideQuick atomic.Bool // el temporal sigue vivo, pero lo que vale es el dominio
 }
 
 func newTunnel(dir, nonce string, onChange func()) *Tunnel {
-	return &Tunnel{dir: dir, nonce: nonce, onChange: onChange, st: TunnelState{Status: "off"}}
+	t := &Tunnel{dir: dir, nonce: nonce, onChange: onChange, st: TunnelState{Status: "off"}, retryFirst: time.Minute}
+	t.domain = t.tryDomain
+	t.quick = t.tryQuick
+	return t
 }
 
 func (t *Tunnel) State() TunnelState {
@@ -67,6 +77,13 @@ func (t *Tunnel) set(f func(s *TunnelState)) {
 	}
 }
 
+// setQuick: lo que cuenta el túnel temporal.
+func (t *Tunnel) setQuick(f func(s *TunnelState)) {
+	if !t.hideQuick.Load() {
+		t.set(f)
+	}
+}
+
 func (t *Tunnel) logLine(l string) {
 	t.mu.Lock()
 	t.st.Log = append(t.st.Log, l)
@@ -78,10 +95,15 @@ func (t *Tunnel) logLine(l string) {
 
 func (t *Tunnel) Start(port int, token, host string) {
 	t.Stop()
+	if enPruebas() { // el QA pulsa todos los botones: el PC no se abre a Internet
+		t.set(func(s *TunnelState) { s.Status, s.Message = "error", "En las pruebas no se abre ningún túnel." })
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.mu.Lock()
 	t.port = port
 	t.token, t.host = token, host
+	t.hideQuick.Store(false)
 	t.cancel = cancel
 	t.done = make(chan struct{})
 	done := t.done
@@ -108,45 +130,88 @@ func (t *Tunnel) Stop() {
 }
 
 func (t *Tunnel) loop(ctx context.Context) {
-	backoff := 2 * time.Second
 	t.mu.Lock()
-	token, host := t.token, t.host
+	own := t.token != "" && t.host != ""
 	t.mu.Unlock()
-	if token != "" && host != "" {
-		// Primero el dominio propio; si no responde, seguimos con el túnel temporal.
-		exe, err := t.ensureBinary(ctx)
-		if err == nil {
-			err = t.runNamed(ctx, exe, token, host)
-		}
+	if !own {
+		t.quickLoop(ctx)
+		return
+	}
+	for ctx.Err() == nil {
+		// Primero el dominio propio. Mientras funciona, se queda aquí.
+		err := t.domain(ctx, false, func() {})
 		if ctx.Err() != nil {
 			return
 		}
-		msg := "Tu dominio no responde"
-		if err != nil {
-			msg += ": " + err.Error()
-		}
-		t.set(func(s *TunnelState) { s.DomainErr = msg + ". Usando enlace temporal." })
-	}
-	for ctx.Err() == nil {
-		exe, err := t.ensureBinary(ctx)
-		if err != nil {
+		t.domainFailed(err)
+		// Si no va, el temporal; y el dominio se vuelve a probar cada poco (puede que al
+		// arrancar aún no hubiera red): los enlaces fijos dependen de él.
+		qctx, stop := context.WithCancel(ctx)
+		t.hideQuick.Store(false)
+		done := make(chan struct{})
+		go func() { defer close(done); t.quickLoop(qctx) }()
+		for wait := t.retryFirst; ctx.Err() == nil; wait = min(wait*2, 10*time.Minute) {
+			sleepCtx(ctx, wait)
 			if ctx.Err() != nil {
-				return
+				break
 			}
-			t.set(func(s *TunnelState) { s.Status, s.Message, s.URL = "error", err.Error(), "" })
-			sleepCtx(ctx, 20*time.Second)
-			continue
+			// Al volver el dominio no se corta el temporal: puede haber alguien dentro.
+			// Se deja vivo sin enseñarlo hasta que se caiga solo.
+			err := t.domain(ctx, true, func() { t.hideQuick.Store(true) })
+			if t.hideQuick.Load() {
+				break // ha estado funcionando y se ha caído: se empieza otra vez
+			}
+			if ctx.Err() == nil {
+				t.domainFailed(err)
+			}
 		}
+		stop()
+		<-done
+	}
+}
+
+func (t *Tunnel) domainFailed(err error) {
+	msg := "Tu dominio no responde"
+	if err != nil {
+		msg += ": " + err.Error()
+	}
+	t.set(func(s *TunnelState) { s.DomainErr = msg + ". Usando el enlace temporal; se vuelve a probar solo." })
+}
+
+func (t *Tunnel) tryDomain(ctx context.Context, quiet bool, ready func()) error {
+	t.mu.Lock()
+	token, host := t.token, t.host
+	t.mu.Unlock()
+	exe, err := t.ensureBinary(ctx)
+	if err != nil {
+		return err
+	}
+	return t.runNamed(ctx, exe, token, host, quiet, ready)
+}
+
+func (t *Tunnel) tryQuick(ctx context.Context) error {
+	exe, err := t.ensureBinary(ctx)
+	if err != nil {
+		return err
+	}
+	return t.runOnce(ctx, exe)
+}
+
+// quickLoop mantiene el túnel temporal. Con hideQuick puesto (ha vuelto el dominio) ya
+// no se enseña su estado ni se levanta otro cuando se cae.
+func (t *Tunnel) quickLoop(ctx context.Context) {
+	backoff := 2 * time.Second
+	for ctx.Err() == nil {
 		started := time.Now()
-		err = t.runOnce(ctx, exe)
-		if ctx.Err() != nil {
+		err := t.quick(ctx)
+		if ctx.Err() != nil || t.hideQuick.Load() {
 			return
 		}
 		msg := "El túnel se ha caído, reconectando…"
 		if err != nil {
 			msg = err.Error()
 		}
-		t.set(func(s *TunnelState) { s.Status, s.Message, s.URL = "error", msg, "" })
+		t.setQuick(func(s *TunnelState) { s.Status, s.Message, s.URL = "error", msg, "" })
 		if time.Since(started) > time.Minute {
 			backoff = 2 * time.Second
 		}
@@ -237,12 +302,15 @@ func (t *Tunnel) ensureBinary(ctx context.Context) (string, error) {
 }
 
 // runNamed levanta el túnel con nombre (dominio propio). Devuelve error si no llega a
-// responder; mientras funcione, se queda aquí.
-func (t *Tunnel) runNamed(ctx context.Context, exe, token, host string) error {
+// responder; mientras funcione, se queda aquí. quiet: se prueba con el temporal en
+// marcha, así que no se cuenta nada hasta que responde (ready).
+func (t *Tunnel) runNamed(ctx context.Context, exe, token, host string, quiet bool, onReady func()) error {
 	u := "https://" + host
-	t.set(func(s *TunnelState) {
-		s.Status, s.Mode, s.URL, s.Message, s.DomainErr = "starting", "domain", "", "Conectando tu dominio…", ""
-	})
+	if !quiet {
+		t.set(func(s *TunnelState) {
+			s.Status, s.Mode, s.URL, s.Message, s.DomainErr = "starting", "domain", "", "Conectando tu dominio…", ""
+		})
+	}
 	home := filepath.Join(t.dir, "cf-home")
 	os.MkdirAll(home, 0o755)
 	cmd := exec.Command(exe, "tunnel", "--no-autoupdate", "run")
@@ -311,7 +379,10 @@ func (t *Tunnel) runNamed(ctx context.Context, exe, token, host string) error {
 			return fmt.Errorf("%s no responde (revisa el «Public hostname» en Cloudflare)", host)
 		}
 	}
-	t.set(func(s *TunnelState) { s.Status, s.URL, s.Message = "online", u, "" })
+	onReady()
+	t.set(func(s *TunnelState) {
+		s.Status, s.Mode, s.URL, s.Message, s.DomainErr = "online", "domain", u, "", ""
+	})
 	select {
 	case <-ctx.Done():
 		kill()
@@ -327,7 +398,7 @@ func (t *Tunnel) runOnce(ctx context.Context, exe string) error {
 	t.mu.Lock()
 	port := t.port
 	t.mu.Unlock()
-	t.set(func(s *TunnelState) {
+	t.setQuick(func(s *TunnelState) {
 		s.Status, s.Mode, s.Message, s.URL, s.Progress = "starting", "quick", "Conectando con Cloudflare…", "", 0
 	})
 
@@ -365,7 +436,7 @@ func (t *Tunnel) runOnce(ctx context.Context, exe string) error {
 			if !gotURL {
 				if u := tryURLRe.FindString(line); u != "" {
 					gotURL = true
-					t.set(func(s *TunnelState) {
+					t.setQuick(func(s *TunnelState) {
 						s.Status, s.URL, s.Message = "checking", u, "Esperando a que el enlace esté accesible…"
 					})
 					go t.checkReady(checkCtx, u, registered)
@@ -441,7 +512,7 @@ func (t *Tunnel) checkReady(ctx context.Context, u string, registered <-chan str
 	if time.Since(start) >= 45*time.Second {
 		msg = "No se pudo verificar el enlace, pero el túnel está levantado."
 	}
-	t.set(func(s *TunnelState) {
+	t.setQuick(func(s *TunnelState) {
 		if s.URL == u {
 			s.Status, s.Message = "online", msg
 		}

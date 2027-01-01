@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,6 +37,27 @@ type App struct {
 	tunnel  *Tunnel
 	direct  *Direct
 	control *http.Server
+
+	accesos  *AccesoStore
+	entregas *EntregaStore
+	minis    *minis
+
+	// La ventana puede estar escondida junto al reloj (ver arranque.go y avisos.go).
+	hidden, quitting, closed atomic.Bool
+	trayMu                   sync.Mutex
+	tray                     *tray
+	avisa                    func(aviso) // nil: sin avisos de Windows
+	delante                  func() bool // la ventana es la que se está usando
+	avisado                  map[string]time.Time
+	ultimoGlobo              string
+	sitio                    sitio
+	preguntado               time.Time
+	cerrada                  time.Time                  // cuándo se cerró la ventana quedándose junto al reloj
+	exe                      os.FileInfo                // el programa tal como estaba al abrirse
+	reabrir                  atomic.Bool                // al salir, abrir la versión nueva
+	destino                  string                     // chat sobre el que está lo que se arrastra («+»: uno nuevo)
+	prepara                  map[int]context.CancelFunc // envíos que se están preparando
+	preparaN                 int
 }
 
 func NewApp() *App {
@@ -46,20 +68,12 @@ func NewApp() *App {
 	a.settings.normalize()
 	a.shares = newShareStore(a.dir)
 	a.rooms = newRoomStore(a.dir)
+	a.accesos = newAccesoStore(a.dir)
+	a.entregas = newEntregaStore(a.dir)
+	a.minis = newMinis()
+	a.delante = a.ventanaDelante
 	a.hub = newHub()
-	a.tracker = newTracker(func(t *Transfer) {
-		if t.Dir != "in" {
-			a.shares.IncDownloads(t.ShareID)
-			if sh := a.shares.Get(t.ShareID); sh != nil && sh.RoomID != "" {
-				a.rooms.With(sh.RoomID, func(r *Room) bool { return true })
-				who := t.Who
-				if who == "" {
-					who = "Alguien"
-				}
-				a.notify(sh.RoomID, "out-done", who+" ha descargado "+sh.Name)
-			}
-		}
-	})
+	a.tracker = newTracker(a.enviado)
 	a.server = newPublicServer(a)
 	a.tunnel = newTunnel(a.dir, a.server.nonce, nil)
 	a.direct = newDirect(a.server.nonce, nil)
@@ -68,6 +82,31 @@ func NewApp() *App {
 	a.hub.onPresence = func(id string) { a.membersChanged(id) }
 	a.importV1()
 	return a
+}
+
+// enviado: ha salido entero de este PC (de si lo han guardado bien, aquí no se sabe).
+func (a *App) enviado(t *Transfer) {
+	sh := a.shares.Get(t.ShareID)
+	if t.Dir == "in" || sh == nil {
+		return
+	}
+	a.shares.IncDownloads(sh.ID)
+	a.entregas.Apunta(sh.ID, t.PID, t.Who, t.Parte == 0, t.Parte)
+	if sh.RoomID == "" {
+		return
+	}
+	que := sh.Name
+	if t.Parte > 0 {
+		que = cuantos(t.Parte, "archivo", "archivos") + " de " + sh.Name
+	} else if t.PID != "" {
+		a.hub.SendTo(sh.RoomID, t.PID, "got", map[string]string{"id": sh.ID}) // «Ya lo descargaste»
+	}
+	a.emit("roomchg", sh.RoomID)
+	who := t.Who
+	if who == "" {
+		who = "alguien"
+	}
+	a.notify(sh.RoomID, "out-done", "Enviado a "+who+": "+que)
 }
 
 func (a *App) emit(name string, data ...any) {
@@ -86,7 +125,24 @@ func (a *App) directBase() string { return a.direct.Base() }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	a.exe = elPrograma()
+	a.colocaVentana()
+	a.hidden.Store(startHidden())
+	if !enPruebas() {
+		a.avisa = newAvisador(a.dir, a.avisoPulsado, func(v aviso) {
+			a.mu.Lock()
+			a.ultimoGlobo = avisoArgs(hazAbrir, v.Room, v.Bundle)
+			a.mu.Unlock()
+			a.bandeja().avisa(globo{v.Titulo, v.Texto, v.Callado})
+		}).manda
+	}
+	a.ponBandeja()
+	if a.getSettings().AutoStart {
+		go ponInicio(true) // por si se ha movido de carpeta
+	}
 	go a.finishPending()
+	go a.limpiaPegado()
+	go sueltaMemoria()
 	a.startNetwork()
 	a.startControl()
 	go vigilaAvisos(ctx, func(t string) {
@@ -96,14 +152,9 @@ func (a *App) startup(ctx context.Context) {
 	// Windows da la ruta de lo que se suelta en la ventana: se comparte desde donde
 	// está, sin copiarlo. (La página tiene que pedir las rutas: ver app.js.)
 	runtime.OnFileDrop(ctx, func(x, y int, paths []string) {
-		if paths = realPaths(paths); len(paths) == 0 {
-			a.emit("toast", map[string]string{"kind": "error", "text": "Eso no está guardado en una carpeta del PC. Guárdalo primero, o usa el clip."})
-			return
+		if room, paths := a.sueltan(paths); len(paths) > 0 {
+			go a.sendPaths(room, paths)
 		}
-		a.mu.RLock()
-		room := a.activeRoom
-		a.mu.RUnlock()
-		go a.sendPaths(room, paths)
 	})
 	if args := pathArgs(os.Args[1:]); len(args) > 0 {
 		go func() {
@@ -114,14 +165,24 @@ func (a *App) startup(ctx context.Context) {
 	go func() {
 		t := time.NewTicker(500 * time.Millisecond)
 		defer t.Stop()
+		n := 0
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
 				a.tracker.Tick()
-				a.emit("state", a.GetState())
+				a.cierraVencidos()
+				if !a.hidden.Load() { // escondida no hay nadie mirando
+					a.emit("state", a.GetState())
+				}
 				a.broadcastProgress()
+				if n++; n%4 == 0 {
+					a.bandeja().setTip(a.resumen())
+				}
+				if n%20 == 0 {
+					a.guardaVentana()
+				}
 			}
 		}
 	}()
@@ -147,7 +208,66 @@ func (a *App) startNetwork() {
 	a.direct.Start(port, s.UPnP, s.ForceDirect)
 }
 
+// resumen es lo que dice el icono de junto al reloj.
+func (a *App) resumen() string {
+	out, in := 0, 0
+	list, _, _ := a.tracker.Snapshot()
+	for _, t := range list {
+		if t.Status != "active" {
+			continue
+		}
+		if t.Dir == "in" {
+			in++
+		} else {
+			out++
+		}
+	}
+	s := "TurboSEND"
+	if out > 0 {
+		s += " · enviando " + cuantos(out, "cosa", "cosas")
+	}
+	if in > 0 {
+		s += " · recibiendo " + cuantos(in, "cosa", "cosas")
+	}
+	return s
+}
+
+// SetDropTarget: la página dice sobre qué chat está lo que se arrastra (al soltar, Windows
+// solo cuenta las rutas). «+» es un chat nuevo y vacío, el que está abierto.
+func (a *App) SetDropTarget(room string) {
+	a.mu.Lock()
+	a.destino = room
+	a.mu.Unlock()
+}
+
+// sueltan dice a qué chat va lo que se acaba de soltar y qué rutas valen. El destino se gasta
+// aunque no haya nada que enviar: si no, lo siguiente que se suelte iría a esa misma persona.
+func (a *App) sueltan(paths []string) (string, []string) {
+	room := a.dondeCae()
+	if paths = realPaths(paths); len(paths) == 0 {
+		a.emit("toast", map[string]string{"kind": "error", "text": "Eso no está guardado en una carpeta del PC. Guárdalo primero, o usa el clip."})
+	}
+	return room, paths
+}
+
+// dondeCae: a qué chat va lo que se acaba de soltar («»: uno nuevo).
+func (a *App) dondeCae() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	d := a.destino
+	a.destino = ""
+	if d == "+" {
+		return ""
+	}
+	if d != "" && a.rooms.Exists(d) {
+		return d
+	}
+	return a.activeRoom
+}
+
 func (a *App) shutdown(ctx context.Context) {
+	a.closed.Store(true)
+	a.ponBandeja()
 	a.stopControl()
 	a.rooms.Close()
 	var wg sync.WaitGroup
@@ -158,14 +278,59 @@ func (a *App) shutdown(ctx context.Context) {
 	a.server.Close()
 }
 
+// beforeClose decide qué pasa al cerrar la ventana (la X, Alt+F4…). true: no se cierra.
 func (a *App) beforeClose(ctx context.Context) bool {
+	if !a.quitting.Load() {
+		switch a.getSettings().OnClose {
+		case cierraReloj:
+			a.hideWindow()
+			a.mu.Lock()
+			a.cerrada = time.Now()
+			a.mu.Unlock()
+			return true
+		case "":
+			a.mu.Lock()
+			insiste := time.Since(a.preguntado) < 30*time.Second
+			a.preguntado = time.Now()
+			a.mu.Unlock()
+			if !insiste { // si la página no contesta, a la segunda se cierra
+				if a.escondida() { // se ha cerrado desde la barra de tareas: que se vea la pregunta
+					a.showWindow()
+				}
+				a.emit("closing")
+				return true
+			}
+		}
+	}
+	if a.sigueAbierta(ctx) {
+		a.quitting.Store(false)
+		return true
+	}
+	a.guardaVentana()
+	return false
+}
+
+// sigueAbierta pregunta si hay algo a medias.
+func (a *App) sigueAbierta(ctx context.Context) bool {
 	if a.tracker.ActiveCount() == 0 {
 		return false
+	}
+	if a.escondida() {
+		a.showWindow() // que se vea qué se va a cortar
+	}
+	then := "se podrán seguir en cuanto lo vuelvas a abrir"
+	if list, _, _ := a.tracker.Snapshot(); a.tunnel.State().Mode != "domain" {
+		for _, t := range list {
+			if t.Status == "active" && t.Via == "cloudflare" {
+				then = "las que van por Cloudflare no se podrán seguir: su enlace cambia cada vez que abres TurboSEND y tendrás que mandar el nuevo"
+				break
+			}
+		}
 	}
 	res, err := runtime.MessageDialog(ctx, runtime.MessageDialogOptions{
 		Type:          runtime.QuestionDialog,
 		Title:         "Hay transferencias en curso",
-		Message:       "Si cierras TurboSEND, las transferencias activas se cortarán (se podrán reanudar luego). ¿Cerrar igualmente?",
+		Message:       "Si cierras TurboSEND, las transferencias activas se cortarán (" + then + "). ¿Cerrar igualmente?",
 		Buttons:       []string{"Yes", "No"},
 		DefaultButton: "No",
 	})
@@ -177,10 +342,14 @@ func (a *App) onSecondInstance(d options.SecondInstanceData) {
 		return
 	}
 	args := pathArgs(d.Args)
+	if len(d.Args) == 0 && a.acabaDeActualizarse() {
+		a.reabrir.Store(true)
+		a.quit()
+		return
+	}
 	if len(args) == len(d.Args) || len(args) > 0 {
 		// --background (lo usa TurboMENU) no debe sacar la ventana delante.
-		runtime.WindowUnminimise(a.ctx)
-		runtime.WindowShow(a.ctx)
+		a.showWindow()
 	}
 	if len(args) > 0 {
 		go a.sendPaths("", args)
@@ -191,7 +360,7 @@ func (a *App) onSecondInstance(d options.SecondInstanceData) {
 func pathArgs(in []string) []string {
 	var out []string
 	for _, a := range in {
-		if !strings.HasPrefix(a, "--") {
+		if !strings.HasPrefix(a, "-") {
 			out = append(out, a)
 		}
 	}
@@ -266,13 +435,9 @@ func (a *App) post(roomID string, m *Message, fromGuest bool) Message {
 	if cp.Kind == "in" {
 		a.bundleChanged(roomID, cp.Bundle)
 	}
-	if fromGuest {
+	if fromGuest && cp.Kind == "text" { // de los envíos avisa Offer
 		name := a.rooms.MemberName(roomID, cp.From)
-		text := cp.Text
-		if cp.Kind == "in" {
-			text = "quiere enviarte archivos"
-		}
-		a.notify(roomID, "msg", name+": "+text)
+		a.notifyWin(roomID, "msg", name+": "+cp.Text, a.avisaMensaje(roomID, name, cp.Text))
 	}
 	return cp
 }
@@ -284,8 +449,15 @@ func (a *App) notice(roomID, text string) {
 	a.membersChanged(roomID)
 }
 
-func (a *App) notify(roomID, kind, text string) {
-	a.emit("notify", map[string]string{"room": roomID, "kind": kind, "text": text})
+func (a *App) notify(roomID, kind, text string) { a.notifyWin(roomID, kind, text, false) }
+
+// notifyWin: win dice que ya ha avisado Windows (la página no tiene que sonar otra vez).
+func (a *App) notifyWin(roomID, kind, text string, win bool) {
+	a.emit("notify", map[string]any{"room": roomID, "kind": kind, "text": text, "win": win})
+}
+
+func (a *App) toast(kind, text string) {
+	a.emit("toast", map[string]string{"kind": kind, "text": text})
 }
 
 func (a *App) bundleChanged(roomID, bid string) {
@@ -359,27 +531,48 @@ func (a *App) resumeUploadsFor(roomID, pid string) {
 
 // sendPaths crea un envío en un chat (o en uno nuevo si room está vacío).
 func (a *App) sendPaths(room string, paths []string) {
-	a.emit("busy", true)
-	defer a.emit("busy", false)
-	if room == "" || !a.rooms.Exists(room) {
-		r := a.rooms.Create("Chat nuevo")
-		room = r.ID
-		defer a.emit("open", room)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.mu.Lock()
+	a.preparaN++
+	n := a.preparaN
+	if a.prepara == nil {
+		a.prepara = map[int]context.CancelFunc{}
 	}
-	sh, err := a.shares.Create(paths, room)
+	a.prepara[n] = cancel
+	a.mu.Unlock()
+	a.emit("busy", map[string]any{"on": true, "n": 0})
+	defer func() {
+		a.mu.Lock()
+		delete(a.prepara, n)
+		quedan := len(a.prepara)
+		a.mu.Unlock()
+		a.emit("busy", map[string]any{"on": quedan > 0, "n": 0})
+	}()
+	isNew := room == "" || !a.rooms.Exists(room)
+	id, _, faltan, err := a.sendToCon(ctx, room, "", paths, func(n int) { a.emit("busy", map[string]any{"on": true, "n": n}) })
+	if errors.Is(err, context.Canceled) {
+		return // lo ha parado el usuario
+	}
 	if err != nil {
-		a.emit("toast", map[string]string{"kind": "error", "text": err.Error()})
+		a.toast("error", err.Error())
 		return
 	}
-	a.rooms.With(room, func(r *Room) bool {
-		if !r.NameSet && r.Name == "Chat nuevo" && len(r.Members) == 0 {
-			r.Name = sh.Name
-		}
-		return true
-	})
-	m := newMessage("host", "out")
-	m.Bundle = sh.ID
-	a.post(room, m, false)
+	if faltan > 0 {
+		a.toast("error", cuantos(faltan, "archivo no se ha podido leer y no va", "archivos no se han podido leer y no van")+" en el envío. Puede que los tenga abiertos otro programa o que no tengas permiso.")
+	}
+	if isNew {
+		a.emit("open", id)
+	}
+}
+
+// CancelPrepare deja de contar los archivos de una carpeta enorme.
+func (a *App) CancelPrepare() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, c := range a.prepara {
+		c()
+	}
 }
 
 // ---------- estado global para la interfaz ----------
@@ -400,6 +593,7 @@ type RoomSummary struct {
 	Members  int    `json:"members"`
 	Pending  int    `json:"pending"`
 	LastFrom string `json:"lastFrom"`
+	OldLink  bool   `json:"oldLink"` // la gente entró con un enlace que ya no vale
 }
 
 type State struct {
@@ -485,6 +679,7 @@ func (a *App) GetState() State {
 			}
 			return false
 		})
+		sum.OldLink = a.enlaceViejo(id, ts)
 		if outID != "" {
 			sum.Preview = "Tú: 📎 " + a.outView(outID).Name
 		}
@@ -502,15 +697,18 @@ func (a *App) GetRoom(id string) (RoomView, error) {
 	}
 	cf, direct, lan := a.bases()
 	v.Links = &ShareLinks{}
+	code := a.accesos.Codigo(id)
 	if cf != "" {
-		v.Links.Cloudflare = cf + "/r/" + id
+		v.Links.Cloudflare = cf + "/r/" + code
 	}
 	if direct != "" {
-		v.Links.Direct = direct + "/r/" + id
+		v.Links.Direct = direct + "/r/" + code
 	}
 	if lan != "" {
-		v.Links.Lan = lan + "/r/" + id
+		v.Links.Lan = lan + "/r/" + code
 	}
+	acc := a.accesos.De(id)
+	v.Clave, v.Hasta, v.Cerrado = acc.Clave != nil, acc.Hasta, acc.vencido()
 	// La ruta en este PC solo la ve quien envía: a los invitados les llega la
 	// vista sin ella (roomView).
 	for bid, o := range v.Out {
@@ -546,7 +744,7 @@ func (a *App) NewRoom() string {
 }
 
 func (a *App) RenameRoom(id, name string) {
-	name = cleanName(name)
+	name = cleanRoomName(name)
 	if name == "" {
 		return
 	}
@@ -558,9 +756,32 @@ func (a *App) RenameRoom(id, name string) {
 }
 
 func (a *App) DeleteRoom(id string) {
+	// Lo que estaba llegando se cancela antes: si no, el archivo a medias se queda en el
+	// disco y ya nadie lo borra.
+	var bids []string
+	a.rooms.With(id, func(r *Room) bool {
+		for _, b := range r.In {
+			if b.Root != "" && b.Status != "done" && b.Status != "rejected" && b.Status != "cancelled" {
+				bids = append(bids, b.ID)
+			}
+		}
+		return false
+	})
+	for _, bid := range bids {
+		a.cancelIn(id, bid, "")
+	}
 	a.hub.Disconnect(id)
+	var ids, pegadas []string
+	for _, sh := range a.shares.List() {
+		if sh.RoomID == id {
+			ids, pegadas = append(ids, sh.ID), append(pegadas, sh.Sources...)
+		}
+	}
 	a.shares.DeleteRoom(id)
 	a.rooms.Delete(id)
+	a.borraPegado(pegadas)
+	a.entregas.Borra(ids...)
+	a.accesos.Borra(id)
 }
 
 func (a *App) SetRoomAuto(id, mode string) {
@@ -653,7 +874,12 @@ func (a *App) sourcePath(bundleID string) string {
 }
 
 func (a *App) DeleteBundle(room, bundleID string) {
+	sh := a.shares.Get(bundleID)
 	a.shares.Delete(bundleID)
+	if sh != nil {
+		a.borraPegado(sh.Sources)
+	}
+	a.entregas.Borra(bundleID)
 	a.hub.Broadcast(room, "out", a.outView(bundleID))
 	a.emit("roomchg", room)
 }
@@ -676,39 +902,60 @@ func (a *App) inRoot(room, bid string) string {
 	return root
 }
 
-// OpenBundle abre lo recibido (el archivo con su programa, o la carpeta). Un
-// programa o script que manda otra persona no se ejecuta con un clic: se enseña
-// en su carpeta y lo abres tú si te fías.
-func (a *App) OpenBundle(room, bid string) {
-	if p := a.inRoot(room, bid); p != "" {
-		if runnable(p) {
-			explorer(`/select,"` + p + `"`)
-			return
-		}
-		explorer(`"` + p + `"`)
+var errMoved = errors.New("Ya no está donde se guardó: lo han movido o borrado.")
+
+// OpenBundle abre lo recibido (el archivo con su programa, o la carpeta). Solo se abren
+// con un clic los tipos que se miran o se escuchan: cualquier otro (programas, scripts…)
+// se enseña en su carpeta y lo abres tú si te fías; en ese caso devuelve por qué.
+func (a *App) OpenBundle(room, bid string) (string, error) {
+	p := a.inRoot(room, bid)
+	st, err := os.Stat(p)
+	if p == "" || err != nil {
+		return "", errMoved
 	}
+	if !st.IsDir() && !opensDirect(p) {
+		explorer(`/select,"` + p + `"`)
+		return "Ese tipo de archivo puede ejecutar algo: te lo enseño en su carpeta y lo abres tú si te fías.", nil
+	}
+	explorer(`"` + p + `"`)
+	return "", nil
 }
 
-// runnable: extensiones que Windows ejecuta al abrirlas.
-func runnable(p string) bool {
+// opensDirect: tipos conocidos que no ejecutan nada al abrirlos (fotos, vídeo, audio y
+// documentos sin macros).
+func opensDirect(p string) bool {
 	switch strings.ToLower(strings.TrimPrefix(filepath.Ext(p), ".")) {
-	case "exe", "com", "scr", "pif", "msi", "msix", "msixbundle", "appx", "appxbundle", "bat", "cmd", "ps1", "psm1",
-		"vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "reg", "cpl", "msc", "jar", "library-ms", "scf", "settingcontent-ms":
+	case "jpg", "jpeg", "jfif", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff", "ico", "psd", "ai", "raw", "cr2", "cr3", "nef", "arw", "dng",
+		"mp4", "mkv", "mov", "avi", "webm", "wmv", "flv", "m4v", "ts", "m2ts", "mts", "mpg", "mpeg", "3gp", "srt", "vtt",
+		"mp3", "wav", "flac", "aac", "ogg", "oga", "opus", "m4a", "wma", "aiff", "mid",
+		"pdf", "txt", "log", "md", "csv", "tsv", "json", "xml", "epub", "mobi", "cbz", "cbr",
+		"doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "pages", "numbers", "key",
+		"zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst",
+		"stl", "3mf", "obj", "step", "stp", "dwg", "dxf":
 		return true
 	}
 	return false
 }
 
-func (a *App) RevealBundle(room, bid string) {
-	if p := a.inRoot(room, bid); p != "" {
-		explorer(`/select,"` + p + `"`)
+func (a *App) RevealBundle(room, bid string) error {
+	p := a.inRoot(room, bid)
+	if _, err := os.Stat(p); p == "" || err != nil {
+		return errMoved
 	}
+	explorer(`/select,"` + p + `"`)
+	return nil
 }
 
-func (a *App) RevealOut(bundleID string) {
-	if sh := a.shares.Get(bundleID); sh != nil && len(sh.Sources) > 0 {
-		explorer(`/select,"` + sh.Sources[0] + `"`)
+func (a *App) RevealOut(bundleID string) error {
+	sh := a.shares.Get(bundleID)
+	if sh == nil || len(sh.Sources) == 0 {
+		return errors.New("Ese envío ya no existe.")
 	}
+	if _, err := os.Stat(sh.Sources[0]); err != nil {
+		return fmt.Errorf("Ya no está en %s: lo has movido o borrado, y no se puede descargar.", filepath.Dir(sh.Sources[0]))
+	}
+	explorer(`/select,"` + sh.Sources[0] + `"`)
+	return nil
 }
 
 func (a *App) CopyText(text string) error { return runtime.ClipboardSetText(a.ctx, text) }
@@ -724,10 +971,21 @@ func explorer(args string) {
 
 func (a *App) OpenDataDir() { explorer(`"` + a.dir + `"`) }
 
-func (a *App) OpenRecvDir() {
-	d := a.getSettings().RecvDir
-	os.MkdirAll(d, 0o755)
-	explorer(`"` + d + `"`)
+// OpenRecvDir abre la carpeta donde se guarda lo de un chat; si aún no tiene (o no se dice
+// cuál), la de todos.
+func (a *App) OpenRecvDir(room string) { explorer(`"` + a.recvDirOf(room) + `"`) }
+
+func (a *App) recvDirOf(room string) string {
+	base, name := a.getSettings().RecvDir, ""
+	a.rooms.With(room, func(r *Room) bool { name = r.Name; return false })
+	if name != "" {
+		d := filepath.Join(base, safeComponent(name))
+		if st, err := os.Stat(d); err == nil && st.IsDir() {
+			return d
+		}
+	}
+	os.MkdirAll(base, 0o755)
+	return base
 }
 
 func (a *App) PickRecvDir() string {
@@ -763,6 +1021,9 @@ func (a *App) FlashTaskbar() { flashWindow("TurboSEND") }
 func (a *App) SetTitle(t string) { runtime.WindowSetTitle(a.ctx, t) }
 
 func (a *App) SaveSettings(s Settings) error {
+	if err := s.check(); err != nil {
+		return err
+	}
 	s.normalize()
 	s.Rev = settingsRev
 	a.mu.Lock()
@@ -771,6 +1032,23 @@ func (a *App) SaveSettings(s Settings) error {
 	a.mu.Unlock()
 	if err := saveJSON(filepath.Join(a.dir, "settings.json"), s); err != nil {
 		return err
+	}
+	a.ponBandeja()
+	if s.AutoStart != old.AutoStart {
+		if err := ponInicio(s.AutoStart); err != nil {
+			return errors.New("Todo se ha guardado menos «Abrir con Windows»: Windows no ha dejado cambiarlo (" + err.Error() + ").")
+		}
+	}
+	if s.Minis != old.Minis { // que se vea en los chats abiertos
+		for _, id := range a.rooms.IDs() {
+			a.hub.Broadcast(id, "minis", s.Minis)
+			a.emit("roomchg", id)
+		}
+	}
+	if s.HostName != old.HostName { // quien está dentro lo ve cambiar
+		for _, id := range a.rooms.IDs() {
+			a.hub.Broadcast(id, "room", map[string]string{"host": s.HostName})
+		}
 	}
 	// El cambio de puerto se aplica al reiniciar la app.
 	go func() {

@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
 )
@@ -51,8 +53,27 @@ func safeComponent(s string) string {
 	if reservedNames[base] {
 		s = "_" + s
 	}
-	if len([]rune(s)) > 180 {
-		s = string([]rune(s)[:180])
+	return acorta(s, 180)
+}
+
+// acorta deja un nombre en max letras como mucho, contadas como Windows (un emoji son dos),
+// sin perder la extensión y sin acabar en punto ni en espacio, que Windows se los come.
+func acorta(s string, max int) string {
+	u := utf16.Encode([]rune(s))
+	if len(u) <= max {
+		return s
+	}
+	ext := filepath.Ext(s)
+	e := len(utf16.Encode([]rune(ext)))
+	if e > 20 {
+		ext, e = "", 0
+	}
+	u = u[:max-e]
+	if utf16.IsSurrogate(rune(u[len(u)-1])) && u[len(u)-1] < 0xDC00 { // medio emoji
+		u = u[:len(u)-1]
+	}
+	if s = strings.TrimRight(string(utf16.Decode(u)), ". ") + ext; s == "" {
+		return "_"
 	}
 	return s
 }
@@ -83,16 +104,21 @@ func uniqueName(dir, name string, taken map[string]bool) string {
 		if taken[strings.ToLower(cand)] {
 			continue
 		}
-		p := filepath.Join(dir, cand)
-		if _, err := os.Stat(p); err == nil {
-			continue
-		}
-		if _, err := os.Stat(p + ".turbosend-part"); err == nil {
+		if fileThere(filepath.Join(dir, cand)) {
 			continue
 		}
 		return cand
 	}
 	return name
+}
+
+// fileThere: ese nombre está ocupado, también por algo a medio recibir.
+func fileThere(p string) bool {
+	if _, err := os.Stat(p); err == nil {
+		return true
+	}
+	_, err := os.Stat(p + ".turbosend-part")
+	return err == nil
 }
 
 func freeSpace(dir string) (uint64, error) {
@@ -165,15 +191,21 @@ func (a *App) Offer(roomID string, m *Member, files []offerFile) (*InBundle, err
 	if auto {
 		if err := a.AcceptIn(roomID, b.ID); err != nil {
 			a.notice(roomID, "No se pudo aceptar automáticamente: "+err.Error())
+			auto = false
 		}
 	}
+	a.notifyWin(roomID, "msg", m.Name+": quiere enviarte archivos", !auto && a.avisaOferta(roomID, b.ID))
 	return b, nil
 }
 
 // AcceptIn elige dónde se guardará cada archivo y pide al invitado que empiece a
 // enviar. Los archivos se crean al llegar su primer bloque: con un envío de cien
 // mil archivos, crearlos todos aquí, con el chat bloqueado, congelaba la app.
-func (a *App) AcceptIn(roomID, bid string) error {
+func (a *App) AcceptIn(roomID, bid string) error { return a.acceptIn(roomID, bid, nil) }
+
+// acceptIn acepta el envío entero o, con elegidos, solo esos archivos (de los que aún no
+// se han guardado).
+func (a *App) acceptIn(roomID, bid string, elegidos []int) error {
 	set := a.getSettings()
 	// Elegir nombres libres mira el disco una vez por nombre: se hace sin el candado
 	// del chat, pero de un envío en un envío para que dos no elijan el mismo.
@@ -192,12 +224,26 @@ func (a *App) AcceptIn(roomID, bid string) error {
 			err = errors.New("ese envío ya no existe")
 			return false
 		}
-		if b.Status != "offered" && b.Status != "failed" {
+		if !b.aceptable() {
 			return false
+		}
+		quiere := b.elige(elegidos)
+		n := 0
+		for i, f := range b.Files {
+			if quiere(i) && !f.Done {
+				need += f.Size
+				n++
+			}
+		}
+		if n == 0 {
+			err = errors.New("elige al menos un archivo que no tengas ya")
+			return false
+		}
+		if b.Status == "failed" {
+			need = max(0, need-b.Received)
 		}
 		ok = true
 		from, kind = b.From, b.Kind
-		need = b.Total - b.Received
 		base = filepath.Join(set.RecvDir, safeComponent(r.Name))
 		if b.Root == "" {
 			rels = make([]string, len(b.Files))
@@ -224,6 +270,8 @@ func (a *App) AcceptIn(roomID, bid string) error {
 	if rels != nil {
 		finals = make([]string, len(rels))
 		tops := map[string]string{}
+		given := make(map[string]bool, len(rels)) // rutas ya dadas en este envío
+		last := map[string]int{}                  // último número usado de cada repetida
 		for i, rel := range rels {
 			parts := strings.Split(rel, "/")
 			top, seen := tops[parts[0]]
@@ -233,7 +281,25 @@ func (a *App) AcceptIn(roomID, bid string) error {
 				tops[parts[0]] = top
 			}
 			parts[0] = top
-			finals[i] = filepath.Join(append([]string{base}, parts...)...)
+			f := filepath.Join(append([]string{base}, parts...)...)
+			if key := strings.ToLower(f); given[key] {
+				// Dos con el mismo nombre en un envío (de carpetas distintas): cada uno el suyo.
+				ext := filepath.Ext(f)
+				stem := strings.TrimSuffix(f, ext)
+				for n := max(last[key], 1) + 1; ; n++ {
+					f = fmt.Sprintf("%s (%d)%s", stem, n, ext)
+					if given[strings.ToLower(f)] || len(parts) == 1 && (taken[strings.ToLower(filepath.Base(f))] || fileThere(f)) {
+						continue
+					}
+					last[key] = n
+					break
+				}
+				if len(parts) == 1 {
+					taken[strings.ToLower(filepath.Base(f))] = true
+				}
+			}
+			given[strings.ToLower(f)] = true
+			finals[i] = f
 		}
 		if kind == "file" || len(tops) == 1 {
 			for _, t := range tops {
@@ -250,8 +316,12 @@ func (a *App) AcceptIn(roomID, bid string) error {
 			err = errors.New("ese envío ya no existe")
 			return false
 		}
-		if b.Status != "offered" && b.Status != "failed" {
+		if !b.aceptable() {
 			return false
+		}
+		quiere := b.elige(elegidos)
+		for i, f := range b.Files {
+			f.Skip = !f.Done && !quiere(i)
 		}
 		if b.Root == "" && len(finals) == len(b.Files) {
 			for i, f := range b.Files {
@@ -260,17 +330,53 @@ func (a *App) AcceptIn(roomID, bid string) error {
 			b.Root = root
 		}
 		b.Status = "accepted"
-		b.Error = ""
+		b.Error, b.By = "", ""
 		accepted = true
 		return true
 	})
 	if err != nil || !accepted {
 		return err
 	}
+	a.tracker.Olvida("in|" + bid) // si ya se habían bajado otros, la cuenta empieza de nuevo
 	a.bundleChanged(roomID, bid)
 	a.hub.SendTo(roomID, from, "upload", map[string]string{"bundle": bid})
 	a.maybeFinish(roomID, bid) // por si solo había archivos vacíos
 	return nil
+}
+
+// elige dice qué archivos se quieren. Sin decir cuáles son todos, salvo al reintentar, que
+// son los mismos de antes.
+func (b *InBundle) elige(elegidos []int) func(i int) bool {
+	if elegidos == nil {
+		return func(i int) bool { return b.Status != "failed" || !b.Files[i].Skip }
+	}
+	set := make(map[int]bool, len(elegidos))
+	for _, i := range elegidos {
+		set[i] = true
+	}
+	return func(i int) bool { return set[i] }
+}
+
+// AcceptSome acepta solo unos archivos de un envío («0-3,7,9»).
+func (a *App) AcceptSome(room, bid, partes string) error {
+	n := 0
+	a.rooms.With(room, func(r *Room) bool {
+		if b := r.inBundle(bid); b != nil {
+			n = len(b.Files)
+		}
+		return false
+	})
+	if n == 0 {
+		return errors.New("ese envío ya no existe")
+	}
+	el, err := leePartes(partes, n)
+	if err != nil {
+		return err
+	}
+	if el == nil {
+		el = []int{}
+	}
+	return a.acceptIn(room, bid, el)
 }
 
 // reservedTops: nombres ya dados (dentro de base) a envíos sin terminar de cualquier
@@ -297,34 +403,86 @@ func (a *App) reservedTops(base, except string) map[string]bool {
 }
 
 func (a *App) RejectIn(roomID, bid string) {
-	a.setInStatus(roomID, bid, "rejected", "", true)
+	a.setInStatus(roomID, bid, "rejected", "host")
 }
 
 // CancelIn cancela un envío entrante y borra lo recibido a medias.
-func (a *App) CancelIn(roomID, bid string) {
-	a.setInStatus(roomID, bid, "cancelled", "", true)
+func (a *App) CancelIn(roomID, bid string) { a.cancelIn(roomID, bid, "host") }
+
+// cancelIn: by es "host" si lo para quien lo recibe (que luego puede arrepentirse).
+func (a *App) cancelIn(roomID, bid, by string) { a.setInStatus(roomID, bid, "cancelled", by) }
+
+// keepDir: la carpeta del chat donde se guarda este envío.
+func (b *InBundle) keepDir() string {
+	if b.Root == "" {
+		return ""
+	}
+	top := ""
+	for i, f := range b.Files {
+		first, _, inDir := strings.Cut(f.Rel, "/")
+		if !inDir || i > 0 && first != top {
+			if b.Kind == "file" {
+				return filepath.Dir(b.Root)
+			}
+			return b.Root // varios sueltos: Root ya es la carpeta del chat
+		}
+		top = first
+	}
+	return filepath.Dir(b.Root) // una sola carpeta: Root es ella
 }
 
-func (a *App) setInStatus(roomID, bid, status, errMsg string, cleanup bool) {
+// removeParts borra lo recibido a medias y las carpetas que se hayan quedado vacías.
+func removeParts(parts []string, keep string) {
+	prefix := strings.ToLower(filepath.Clean(keep)) + `\`
+	seen := map[string]bool{}
+	var list []string
+	for _, p := range parts {
+		os.Remove(p)
+		for d := filepath.Dir(p); keep != "" && !seen[d] && strings.HasPrefix(strings.ToLower(d), prefix); d = filepath.Dir(d) {
+			seen[d] = true
+			list = append(list, d)
+		}
+	}
+	// De dentro afuera; las que tienen algo no se dejan borrar.
+	sort.Slice(list, func(i, j int) bool { return len(list[i]) > len(list[j]) })
+	for _, d := range list {
+		os.Remove(d)
+	}
+}
+
+// setInStatus para un envío entrante y borra lo que hubiera llegado a medias.
+func (a *App) setInStatus(roomID, bid, status, by string) {
 	var parts []string
+	keep := "" // hasta qué carpeta se limpia, sin contarla
 	a.rooms.With(roomID, func(r *Room) bool {
 		b := r.inBundle(bid)
 		if b == nil || b.Status == "done" {
 			return false
 		}
-		b.Status, b.Error = status, errMsg
-		if cleanup {
+		b.Status, b.Error, b.By = status, "", by
+		keep = b.keepDir()
+		b.Received = 0
+		algo := false
+		for _, f := range b.Files {
+			if f.Done {
+				b.Received += f.Size
+				algo = true
+				continue
+			}
+			if f.Final != "" {
+				parts = append(parts, f.Final+".turbosend-part")
+			}
+			f.Have = nil
+		}
+		if !algo { // si se acepta después, los nombres se eligen otra vez: puede haberlos cogido otro
+			b.Root = ""
 			for _, f := range b.Files {
-				if f.Final != "" && !f.Done {
-					parts = append(parts, f.Final+".turbosend-part")
-				}
+				f.Final = ""
 			}
 		}
 		return true
 	})
-	for _, p := range parts {
-		os.Remove(p)
-	}
+	removeParts(parts, keep)
 	a.tracker.Finish("in|" + bid)
 	a.bundleChanged(roomID, bid)
 }
@@ -341,7 +499,7 @@ func (a *App) receiveChunk(roomID, bid string, fi int, off int64, data []byte) e
 			err = errors.New("este envío no está aceptado")
 			return false
 		}
-		if fi < 0 || fi >= len(b.Files) {
+		if fi < 0 || fi >= len(b.Files) || b.Files[fi].Skip || b.Files[fi].Done {
 			err = errors.New("archivo no válido")
 			return false
 		}
@@ -396,13 +554,14 @@ func (a *App) receiveChunk(roomID, bid string, fi int, off int64, data []byte) e
 	if e != nil {
 		return fmt.Errorf("no se pudo escribir en el disco: %v", e)
 	}
-	first, gone := false, false
+	first, gone, keep := false, false, ""
 	a.rooms.With(roomID, func(r *Room) bool {
 		b := r.inBundle(bid)
 		if b == nil {
 			gone = true
 			return false
 		}
+		keep = b.keepDir()
 		if b.Status != "accepted" && b.Status != "transferring" && b.Status != "finishing" {
 			// Se canceló mientras llegaba el bloque: no se deja el archivo a medias.
 			gone = b.Status == "cancelled" || b.Status == "rejected"
@@ -421,7 +580,7 @@ func (a *App) receiveChunk(roomID, bid string, fi int, off int64, data []byte) e
 		return true
 	})
 	if gone {
-		os.Remove(part)
+		removeParts([]string{part}, keep)
 		return errors.New("este envío ya no está aceptado")
 	}
 	if first {
@@ -499,7 +658,7 @@ func (a *App) maybeFinish(roomID, bid string) {
 			return false
 		}
 		for _, f := range b.Files {
-			if f.Done {
+			if f.Done || f.Skip {
 				continue
 			}
 			n := f.chunks(b.Chunk)
@@ -512,7 +671,7 @@ func (a *App) maybeFinish(roomID, bid string) {
 		complete = true
 		b.Status = "finishing" // evita que dos bloques que acaban a la vez lo cierren dos veces
 		for _, f := range b.Files {
-			if !f.Done {
+			if !f.Done && !f.Skip {
 				moves = append(moves, f)
 			}
 		}
@@ -585,6 +744,7 @@ func (a *App) maybeFinish(roomID, bid string) {
 			b.Status = "done"
 			b.Finished = time.Now().UnixMilli()
 			r.Unread++
+			r.Updated = b.Finished
 		}
 		return true
 	})
@@ -596,7 +756,7 @@ func (a *App) maybeFinish(roomID, bid string) {
 	a.tracker.Finish("in|" + bid)
 	a.bundleChanged(roomID, bid)
 	if ferr == nil {
-		a.notify(roomID, "in-done", bid)
+		a.notifyWin(roomID, "in-done", bid, a.avisaLlegado(roomID, bid))
 	}
 }
 
@@ -614,7 +774,7 @@ func (a *App) missingChunks(roomID, bid, pid string) (map[string]any, error) {
 		// Solo hace falta (y solo se calcula) cuando ya se puede subir.
 		active := b.Status == "accepted" || b.Status == "transferring"
 		for i, f := range b.Files {
-			if f.Done || !active {
+			if f.Done || f.Skip || !active {
 				continue
 			}
 			var miss []int64

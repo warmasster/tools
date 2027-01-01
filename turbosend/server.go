@@ -4,6 +4,7 @@ import (
 	"embed"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -63,6 +64,17 @@ func (p *PublicServer) Start(port int, network bool) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	p.ln, p.port = ln, port
+	p.srv = &http.Server{
+		Handler:           secHeaders(p.rutas()),
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	go p.srv.Serve(ln)
+	return port, nil
+}
+
+func (p *PublicServer) rutas() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", p.handleRoot)
 	mux.HandleFunc("GET /ping", func(w http.ResponseWriter, r *http.Request) {
@@ -71,32 +83,26 @@ func (p *PublicServer) Start(port int, network bool) (int, error) {
 	})
 	mux.HandleFunc("GET /assets/{file}", p.handleAsset)
 	mux.HandleFunc("GET /r/{room}", p.handleRoomPage)
-	mux.HandleFunc("GET /api/r/{room}", p.handleRoomInfo)
-	mux.HandleFunc("POST /api/r/{room}/join", p.handleJoin)
-	mux.HandleFunc("GET /api/r/{room}/poll", p.handlePoll)
-	mux.HandleFunc("GET /api/r/{room}/history", p.handleHistory)
-	mux.HandleFunc("POST /api/r/{room}/msg", p.handleMsg)
-	mux.HandleFunc("POST /api/r/{room}/typing", p.handleTyping)
-	mux.HandleFunc("POST /api/r/{room}/offer", p.handleOffer)
-	mux.HandleFunc("GET /api/r/{room}/in/{bid}", p.handleInStatus)
-	mux.HandleFunc("PUT /api/r/{room}/in/{bid}/{i}", p.handleUpload)
-	mux.HandleFunc("POST /api/r/{room}/in/{bid}/cancel", p.handleInCancel)
+	mux.HandleFunc("GET /api/r/{room}", p.sala(p.handleRoomInfo))
+	mux.HandleFunc("POST /api/r/{room}/join", p.sala(p.handleJoin))
+	mux.HandleFunc("GET /api/r/{room}/poll", p.sala(p.handlePoll))
+	mux.HandleFunc("GET /api/r/{room}/history", p.sala(p.handleHistory))
+	mux.HandleFunc("POST /api/r/{room}/msg", p.sala(p.handleMsg))
+	mux.HandleFunc("POST /api/r/{room}/typing", p.sala(p.handleTyping))
+	mux.HandleFunc("POST /api/r/{room}/offer", p.sala(p.handleOffer))
+	mux.HandleFunc("GET /api/r/{room}/in/{bid}", p.sala(p.handleInStatus))
+	mux.HandleFunc("PUT /api/r/{room}/in/{bid}/{i}", p.sala(p.handleUpload))
+	mux.HandleFunc("PUT /api/r/{room}/in/{bid}/mini/{i}", p.sala(p.handleInMini))
+	mux.HandleFunc("POST /api/r/{room}/in/{bid}/cancel", p.sala(p.handleInCancel))
 	mux.HandleFunc("GET /api/s/{id}", p.handleInfo)
+	mux.HandleFunc("GET /t/{id}/{i}", p.handleMini)
 	mux.HandleFunc("GET /d/{id}/{i}", p.handleFile)
 	mux.HandleFunc("GET /c/{id}/{i}", p.handleChunk)
 	mux.HandleFunc("GET /m/{id}", p.handleBatch)
 	mux.HandleFunc("GET /z/{id}", p.handleZip)
 	mux.HandleFunc("POST /fin/{id}", p.handleFin)
 	mux.HandleFunc("/", p.handleNotFound)
-
-	p.ln, p.port = ln, port
-	p.srv = &http.Server{
-		Handler:           secHeaders(mux),
-		ReadHeaderTimeout: 15 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
-	go p.srv.Serve(ln)
-	return port, nil
+	return mux
 }
 
 func (p *PublicServer) Close() {
@@ -184,9 +190,9 @@ func (p *PublicServer) serveWeb(w http.ResponseWriter, name string, status int) 
 	w.Header().Set("Content-Type", ct)
 	if strings.HasSuffix(name, ".html") {
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	} else {
-		w.Header().Set("Cache-Control", "public, max-age=300")
+		w.Header().Set("Cache-Control", "no-cache") // se pregunta si ha cambiado (handleAsset)
 	}
 	w.WriteHeader(status)
 	w.Write(b)
@@ -199,19 +205,28 @@ func (p *PublicServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 // serveGone: el archivo se ha movido o borrado en el PC que lo envía. Quien ha pulsado el
 // enlace ve una página normal, no un texto suelto en una página en blanco.
 func (p *PublicServer) serveGone(w http.ResponseWriter, r *http.Request) {
-	b, err := fs.ReadFile(p.web, "404.html")
-	if err != nil || !strings.Contains(r.Header.Get("Accept"), "text/html") {
+	if !strings.Contains(r.Header.Get("Accept"), "text/html") {
 		http.Error(w, "el archivo ya no está disponible en el PC de origen", http.StatusGone)
+		return
+	}
+	p.pagina(w, http.StatusGone, "El archivo ya no está", "Lo han movido o borrado en el PC que lo envía. Vuelve al chat y pide que te lo manden otra vez.")
+}
+
+// pagina es la de «Enlace no válido» con otro texto.
+func (p *PublicServer) pagina(w http.ResponseWriter, status int, titulo, texto string) {
+	b, err := fs.ReadFile(p.web, "404.html")
+	if err != nil {
+		http.Error(w, titulo+". "+texto, status)
 		return
 	}
 	s := string(b)
 	if a, z := strings.Index(s, "<h2>"), strings.Index(s, "</p>"); a >= 0 && z > a {
-		s = s[:a] + "<h2>El archivo ya no está</h2>\n      <p>Lo han movido o borrado en el PC que lo envía. Vuelve al chat y pide que te lo manden otra vez." + s[z:]
+		s = s[:a] + "<h2>" + titulo + "</h2>\n      <p>" + texto + s[z:]
 	}
 	s = strings.Replace(s, "<title>Enlace no válido", "<title>Archivo no disponible", 1)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusGone)
+	w.WriteHeader(status)
 	io.WriteString(w, s)
 }
 
@@ -225,16 +240,108 @@ func (p *PublicServer) handleAsset(w http.ResponseWriter, r *http.Request) {
 		p.handleNotFound(w, r)
 		return
 	}
+	// Las piezas de la página van siempre a juego: el navegador pregunta cada vez y solo
+	// las vuelve a bajar si han cambiado.
+	if b, err := fs.ReadFile(p.web, name); err == nil {
+		tag := fmt.Sprintf("%08x", crc32.ChecksumIEEE(b))
+		w.Header().Set("ETag", `"`+tag+`"`)
+		if strings.Contains(r.Header.Get("If-None-Match"), tag) { // Cloudflare le añade W/
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
 	p.serveWeb(w, name, 200)
 }
 
 type infoFile struct {
-	Rel  string `json:"rel"`
-	Size int64  `json:"size"`
+	I       int    `json:"i"`
+	Rel     string `json:"rel"`
+	Size    int64  `json:"size"`
+	V       string `json:"v,omitempty"` // versión del archivo (se manda al pedir sus tramos)
+	Missing bool   `json:"missing,omitempty"`
 }
 
+// live da el envío con sus archivos como están ahora; si han cambiado, lo cuenta en el chat.
+func (p *PublicServer) live(id string) (*Share, []liveFile, int64) {
+	sh, files, total, changed := p.app.shares.Live(id)
+	if changed && sh.RoomID != "" {
+		p.app.hub.Broadcast(sh.RoomID, "out", p.app.outView(id))
+		p.app.emit("roomchg", sh.RoomID)
+	}
+	return sh, files, total
+}
+
+// present: los archivos que siguen en su sitio.
+func present(live []liveFile) []ShareFile {
+	out := make([]ShareFile, 0, len(live))
+	for _, f := range live {
+		if !f.Missing {
+			out = append(out, f.ShareFile)
+		}
+	}
+	return out
+}
+
+// X-Motivo le dice a la página por qué no puede dar un archivo, para que lo cuente.
+const (
+	motivoFalta    = "falta"    // ya no está en el PC
+	motivoCambiado = "cambiado" // no es el que se anunció al empezar
+)
+
+func refuse(w http.ResponseWriter, status int, motivo, msg string) {
+	w.Header().Set("X-Motivo", motivo)
+	http.Error(w, msg, status)
+}
+
+const motivoFuera = "fuera" // ya no está en el chat
+
+var errCortada = errors.New("se ha cortado")
+
+// puede dice si quien pide algo de un envío está en su chat. En los chats de siempre basta
+// con tener el enlace del envío; si se ha cambiado algo de quién puede entrar, hace falta
+// el pase que lleva la página.
+func (p *PublicServer) puede(w http.ResponseWriter, r *http.Request, sh *Share) bool {
+	if !p.app.accesos.Sabe() {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "ahora mismo no se puede comprobar quién eres: prueba dentro de un momento", 503)
+		return false
+	}
+	acc := p.app.accesos.De(sh.RoomID)
+	q := r.URL.Query()
+	if !acc.restringido() || !acc.vencido() && p.app.rooms.MemberName(sh.RoomID, q.Get("m")) != "" && p.app.accesos.paseVale(sh.RoomID, q.Get("m"), q.Get("k")) {
+		return true
+	}
+	if strings.Contains(r.Header.Get("Accept"), "text/html") {
+		p.pagina(w, http.StatusForbidden, "Este envío ya no es para ti", "Solo lo puede bajar quien está en el chat. Vuelve a entrar con el enlace que te mandaron o pide uno nuevo.")
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	refuse(w, http.StatusForbidden, motivoFuera, "este envío es solo para quien está en el chat")
+	return false
+}
+
+// handleInfo cuenta qué lleva un envío. Con «n», solo un trozo de la lista (para verla y
+// elegir); con «f», solo esos archivos (para bajarlos).
 func (p *PublicServer) handleInfo(w http.ResponseWriter, r *http.Request) {
-	sh := p.app.shares.Get(r.PathValue("id"))
+	if sh := p.app.shares.Get(r.PathValue("id")); sh != nil {
+		if !p.puede(w, r, sh) {
+			return
+		}
+		if q := r.URL.Query(); q.Get("n") != "" {
+			from, _ := strconv.Atoi(q.Get("from"))
+			n, _ := strconv.Atoi(q.Get("n"))
+			l := trozo(len(sh.Files), from, n, q.Get("q"), func(i int) ListaFile { return ListaFile{Rel: sh.Files[i].Rel, Size: sh.Files[i].Size} })
+			l.Name = sh.Name
+			for k, f := range l.Files { // solo se miran en el disco los que se van a ver
+				if _, err := os.Stat(sh.Files[f.I].Path); err != nil {
+					l.Files[k].State = "falta"
+				}
+			}
+			writeJSON(w, 200, l)
+			return
+		}
+	}
+	sh, live, total := p.live(r.PathValue("id"))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	if sh == nil {
@@ -243,16 +350,35 @@ func (p *PublicServer) handleInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, via := clientInfo(r)
-	files := make([]infoFile, len(sh.Files))
-	for i, f := range sh.Files {
-		files[i] = infoFile{Rel: f.Rel, Size: f.Size}
+	idx, err := leePartes(r.URL.Query().Get("f"), len(live))
+	if err != nil {
+		w.WriteHeader(400)
+		io.WriteString(w, `{"error":"lista no válida"}`)
+		return
+	}
+	if idx == nil {
+		for i := range live {
+			idx = append(idx, i)
+		}
+	} else {
+		total = 0
+		for _, i := range idx {
+			if !live[i].Missing {
+				total += live[i].Size
+			}
+		}
+	}
+	files := make([]infoFile, len(idx))
+	for k, i := range idx {
+		f := live[i]
+		files[k] = infoFile{I: i, Rel: f.Rel, Size: f.Size, V: f.Tag, Missing: f.Missing}
 	}
 	set := p.app.getSettings()
 	out := map[string]any{
 		"id":      sh.ID,
 		"name":    sh.Name,
 		"kind":    sh.Kind,
-		"total":   sh.Total,
+		"total":   total,
 		"files":   files,
 		"created": sh.Created,
 		"via":     via,
@@ -260,12 +386,12 @@ func (p *PublicServer) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"chunk":   8 << 20,
 	}
 	if sh.Kind == "multi" {
-		_, zsize := zipLayout(sh.Files)
+		_, zsize := zipLayout(present(live))
 		out["zipSize"] = zsize
 	}
 	if via == "cloudflare" && set.ShowDirectOnTunnel {
 		if base := p.app.directBase(); base != "" {
-			out["direct"] = base + "/r/" + sh.RoomID
+			out["direct"] = base + "/r/" + p.app.accesos.Codigo(sh.RoomID)
 		}
 	}
 	json.NewEncoder(w).Encode(out)
@@ -292,6 +418,9 @@ func (p *PublicServer) fileFor(w http.ResponseWriter, r *http.Request) (*Share, 
 		http.Error(w, "archivo no válido", 404)
 		return nil, 0, false
 	}
+	if !p.puede(w, r, sh) {
+		return nil, 0, false
+	}
 	return sh, i, true
 }
 
@@ -310,6 +439,9 @@ type countingRW struct {
 }
 
 func (c *countingRW) Write(b []byte) (int, error) {
+	if c.t.cortada.Load() {
+		return 0, errCortada
+	}
 	n, err := c.ResponseWriter.Write(b)
 	c.t.Add(int64(n))
 	c.tr.Out(int64(n))
@@ -335,9 +467,11 @@ func (p *PublicServer) handleFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip, via := clientInfo(r)
-	key := fmt.Sprintf("d|%s|%s|%d", ip, sh.ID, i)
+	pid, who := p.who(r, sh)
+	// Con la persona en la clave: dos en la misma casa salen a internet con la misma IP.
+	key := fmt.Sprintf("d|%s|%s|%s|%d", ip, pid, sh.ID, i)
 	t := p.app.tracker.Get(key, func() *Transfer {
-		return &Transfer{ShareID: sh.ID, Label: baseName(sf.Rel), Via: via, IP: ip, Total: st.Size(), Dir: "out", Who: p.who(r, sh)}
+		return &Transfer{ShareID: sh.ID, Label: baseName(sf.Rel), Via: via, IP: ip, Total: st.Size(), Dir: "out", Who: who, PID: pid, Room: sh.RoomID, Parte: parteDe(sh, 1)}
 	})
 	if start, ok := rangeStart(r.Header.Get("Range")); ok {
 		p.app.tracker.SetBytes(t, start)
@@ -377,13 +511,26 @@ func blockSize(q url.Values) int64 {
 	return bs
 }
 
-func (p *PublicServer) who(r *http.Request, sh *Share) string {
-	return p.app.rooms.MemberName(sh.RoomID, r.URL.Query().Get("m"))
+// parteDe: cuántos archivos son si no es el envío entero (0: entero).
+func parteDe(sh *Share, n int) int {
+	if n >= len(sh.Files) {
+		return 0
+	}
+	return n
+}
+
+// who dice quién lo pide, si está en el chat.
+func (p *PublicServer) who(r *http.Request, sh *Share) (pid, name string) {
+	pid = r.URL.Query().Get("m")
+	if name = p.app.rooms.MemberName(sh.RoomID, pid); name == "" {
+		return "", ""
+	}
+	return pid, name
 }
 
 func (p *PublicServer) turboTransfer(r *http.Request, sh *Share, single *ShareFile) *Transfer {
 	ip, via := clientInfo(r)
-	who := p.who(r, sh)
+	pid, who := p.who(r, sh)
 	tid := r.URL.Query().Get("t")
 	if len(tid) > 64 {
 		tid = tid[:64]
@@ -393,7 +540,16 @@ func (p *PublicServer) turboTransfer(r *http.Request, sh *Share, single *ShareFi
 		if sh.Kind == "file" && single != nil {
 			label, total = baseName(single.Rel), single.Size
 		}
-		return &Transfer{ShareID: sh.ID, Label: label, Via: via, IP: ip, Total: total, Turbo: true, Dir: "out", Who: who}
+		parte := 0
+		// Si solo se bajan unos cuantos, la página dice cuántos son y lo que ocupan.
+		q := r.URL.Query()
+		if n, err := strconv.Atoi(q.Get("pn")); err == nil && n > 0 && n < len(sh.Files) {
+			parte = n
+			if t, err := strconv.ParseInt(q.Get("pt"), 10, 64); err == nil && t >= 0 && t <= sh.Total {
+				total = t
+			}
+		}
+		return &Transfer{ShareID: sh.ID, Label: label, Via: via, IP: ip, Total: total, Turbo: true, Dir: "out", Who: who, PID: pid, Room: sh.RoomID, Parte: parte}
 	})
 }
 
@@ -411,6 +567,9 @@ func (p *PublicServer) streamBlocks(w http.ResponseWriter, f *os.File, off, ln, 
 		sec := io.NewSectionReader(f, off+done, blk)
 		var sent int64
 		for sent < blk {
+			if t.cortada.Load() {
+				return false
+			}
 			n, rerr := sec.Read(buf)
 			if n > 0 {
 				crc.Write(buf[:n])
@@ -446,16 +605,30 @@ func (p *PublicServer) handleChunk(w http.ResponseWriter, r *http.Request) {
 	ln, err2 := strconv.ParseInt(q.Get("len"), 10, 64)
 	bs := blockSize(q)
 	sf := sh.Files[i]
-	if err1 != nil || err2 != nil || off < 0 || ln <= 0 || off > sf.Size || ln > sf.Size-off {
+	if err1 != nil || err2 != nil || off < 0 || ln <= 0 {
 		http.Error(w, "tramo no válido", 400)
 		return
 	}
 	f, err := os.Open(sf.Path)
 	if err != nil {
-		http.Error(w, "el archivo ya no está disponible en el PC de origen", http.StatusGone)
+		refuse(w, http.StatusGone, motivoFalta, "el archivo ya no está disponible en el PC de origen")
 		return
 	}
 	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		refuse(w, http.StatusGone, motivoFalta, "el archivo no se deja leer")
+		return
+	}
+	// Mezclar tramos del de antes con los del nuevo daría un archivo roto «verificado».
+	if v := q.Get("v"); v != "" && tagChanged(v, st.Size(), st.ModTime()) {
+		refuse(w, http.StatusConflict, motivoCambiado, "el archivo ha cambiado mientras se bajaba")
+		return
+	}
+	if off > st.Size() || ln > st.Size()-off {
+		http.Error(w, "tramo no válido", 400)
+		return
+	}
 	t := p.turboTransfer(r, sh, &sf)
 	t.Begin()
 	defer t.End()
@@ -474,12 +647,22 @@ func (p *PublicServer) handleChunk(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleBatch envía varios archivos pequeños seguidos en una sola respuesta
-// (cada uno como un bloque con su CRC), para no pagar una petición por archivo.
+// En lugar del tamaño, en handleBatch: ese archivo no va.
+const (
+	batchMissing = 0xFFFFFFFF
+	batchTooBig  = 0xFFFFFFFE
+)
+
+// handleBatch envía varios archivos pequeños seguidos en una sola respuesta: de cada
+// uno, su tamaño de ahora (4 bytes), los datos y su CRC. Así no se paga una petición
+// por archivo, y si alguno falta o ha cambiado los demás llegan igual.
 func (p *PublicServer) handleBatch(w http.ResponseWriter, r *http.Request) {
 	sh := p.app.shares.Get(r.PathValue("id"))
 	if sh == nil {
 		http.Error(w, "este envío ya no existe", http.StatusGone)
+		return
+	}
+	if !p.puede(w, r, sh) {
 		return
 	}
 	parts := strings.Split(r.URL.Query().Get("f"), ",")
@@ -487,16 +670,32 @@ func (p *PublicServer) handleBatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "lista no válida", 400)
 		return
 	}
-	var idx []int
+	type item struct {
+		path string
+		size int64
+		mod  time.Time
+		skip uint32
+	}
+	var list []item
 	var total int64
 	for _, s := range parts {
 		i, err := strconv.Atoi(s)
-		if err != nil || i < 0 || i >= len(sh.Files) || sh.Files[i].Size > maxChunk {
+		if err != nil || i < 0 || i >= len(sh.Files) {
 			http.Error(w, "lista no válida", 400)
 			return
 		}
-		idx = append(idx, i)
-		total += sh.Files[i].Size + 4
+		it := item{path: sh.Files[i].Path}
+		total += 4
+		switch st, err := os.Stat(it.path); {
+		case err != nil || st.IsDir():
+			it.skip = batchMissing
+		case st.Size() > maxChunk:
+			it.skip = batchTooBig
+		default:
+			it.size, it.mod = st.Size(), st.ModTime()
+			total += it.size + 4
+		}
+		list = append(list, it)
 	}
 	t := p.turboTransfer(r, sh, nil)
 	t.Begin()
@@ -510,21 +709,37 @@ func (p *PublicServer) handleBatch(w http.ResponseWriter, r *http.Request) {
 
 	bp := copyBufPool.Get().(*[]byte)
 	defer copyBufPool.Put(bp)
-	var tail [4]byte
-	for _, i := range idx {
-		sf := sh.Files[i]
-		if sf.Size == 0 {
-			binary.BigEndian.PutUint32(tail[:], 0)
-			if _, err := w.Write(tail[:]); err != nil {
+	var num [4]byte
+	put := func(n uint32) bool {
+		binary.BigEndian.PutUint32(num[:], n)
+		_, err := w.Write(num[:])
+		return err == nil
+	}
+	for _, it := range list {
+		if it.skip != 0 {
+			if !put(it.skip) {
 				return
 			}
 			continue
 		}
-		f, err := os.Open(sf.Path)
+		if !put(uint32(it.size)) {
+			return
+		}
+		if it.size == 0 {
+			if !put(0) {
+				return
+			}
+			continue
+		}
+		// Si justo ahora ha cambiado o lo han borrado, se corta: la página lo vuelve a
+		// pedir y sale con lo que haya entonces.
+		f, err := os.Open(it.path)
 		if err != nil {
 			panic(http.ErrAbortHandler)
 		}
-		ok := p.streamBlocks(w, f, 0, sf.Size, maxChunk, t, (*bp)[:256<<10])
+		st, err := f.Stat()
+		ok := err == nil && !tagChanged(fileTag(it.size, it.mod), st.Size(), st.ModTime()) &&
+			p.streamBlocks(w, f, 0, it.size, maxChunk, t, (*bp)[:256<<10])
 		f.Close()
 		if !ok {
 			panic(http.ErrAbortHandler)
@@ -544,18 +759,42 @@ func (p *PublicServer) handleFin(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-// handleZip genera un ZIP sin compresión al vuelo con Content-Length exacto.
+// handleZip genera un ZIP sin compresión al vuelo con Content-Length exacto. Con «f», solo
+// de esos archivos.
 func (p *PublicServer) handleZip(w http.ResponseWriter, r *http.Request) {
-	sh := p.app.shares.Get(r.PathValue("id"))
+	if sh := p.app.shares.Get(r.PathValue("id")); sh != nil && !p.puede(w, r, sh) {
+		return
+	}
+	sh, live, _ := p.live(r.PathValue("id"))
 	if sh == nil {
 		http.Error(w, "este envío ya no existe", http.StatusGone)
 		return
 	}
-	entries, size := zipLayout(sh.Files)
+	idx, err := leePartes(r.URL.Query().Get("f"), len(live))
+	if err != nil {
+		http.Error(w, "lista no válida", 400)
+		return
+	}
+	parte := 0
+	if idx != nil {
+		parte = parteDe(sh, len(idx))
+		some := make([]liveFile, len(idx))
+		for k, i := range idx {
+			some[k] = live[i]
+		}
+		live = some
+	}
+	files := present(live)
+	if len(files) == 0 {
+		p.serveGone(w, r)
+		return
+	}
+	entries, size := zipLayout(files)
 	ip, via := clientInfo(r)
 	key := fmt.Sprintf("z|%s|%s|%d", ip, sh.ID, time.Now().UnixNano())
+	pid, who := p.who(r, sh)
 	t := p.app.tracker.Get(key, func() *Transfer {
-		return &Transfer{ShareID: sh.ID, Label: sh.Name + ".zip", Via: via, IP: ip, Total: size, Dir: "out", Who: p.who(r, sh)}
+		return &Transfer{ShareID: sh.ID, Label: sh.Name + ".zip", Via: via, IP: ip, Total: size, Dir: "out", Who: who, PID: pid, Room: sh.RoomID, Parte: parte}
 	})
 	t.Begin()
 	defer t.End()

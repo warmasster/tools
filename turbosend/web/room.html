@@ -33,6 +33,7 @@
 
   <div class="typing" id="typing"></div>
 
+  <div class="pasted" id="pasted" hidden><div class="pasted-l" id="pasted-l"></div><button class="fbtn pri" id="pasted-send">Enviar</button></div>
   <footer class="composer" id="composer">
     <div class="att-wrap">
       <button class="cbtn" id="att" title="Enviar archivos"><svg viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
@@ -54,8 +55,27 @@
     <h1 id="join-t">Únete al chat</h1>
     <p id="join-p">Podréis pasaros archivos de cualquier tamaño y escribiros, directamente entre navegador y PC.</p>
     <input id="join-name" maxlength="32" placeholder="¿Cómo te llamas?" autocomplete="nickname" required>
-    <button class="btn primary" type="submit">Entrar</button>
+    <input id="join-key" maxlength="60" placeholder="Clave del chat" aria-label="Clave del chat" autocomplete="off" autocapitalize="off" spellcheck="false" hidden>
+    <small id="join-h" hidden>Te la tiene que dar quien te ha mandado el enlace.</small>
+    <button class="btn primary" type="submit" id="join-go">Entrar</button>
   </form>
+</div>
+
+<div class="modal" id="files" hidden>
+  <div class="sheet" role="dialog" aria-labelledby="fl-name">
+    <div class="sheet-h"><div><b id="fl-name"></b><span id="fl-sub"></span></div><button class="cbtn" data-shut title="Cerrar"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+    <div class="fl-top"><input id="fl-q" placeholder="Buscar un archivo" aria-label="Buscar un archivo" autocomplete="off"><button class="fbtn ghost" id="fl-all">Marcar todos</button></div>
+    <div class="fl" id="fl" tabindex="-1"></div>
+    <div class="sheet-f"><button class="fbtn pri" id="fl-get">Descargar</button></div>
+  </div>
+</div>
+
+<div class="modal zoom" id="zoom" hidden>
+  <button class="cbtn z-x" data-shut title="Cerrar"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+  <button class="cbtn" id="z-prev" title="Anterior"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+  <img id="z-img" alt="">
+  <button class="cbtn" id="z-next" title="Siguiente"><svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
+  <div class="z-f"><span id="z-name"></span><a class="fbtn pri" id="z-get"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg>Descargar</a></div>
 </div>
 
 <input type="file" id="f-files" multiple hidden>

@@ -30,6 +30,7 @@ type InFile struct {
 	Final string `json:"final,omitempty"` // ruta definitiva en este PC
 	Have  []byte `json:"have,omitempty"`  // bloques recibidos (bitmap)
 	Done  bool   `json:"done,omitempty"`
+	Skip  bool   `json:"skip,omitempty"` // no se ha pedido (se eligieron otros)
 }
 
 func (f *InFile) chunks(chunk int64) int64 { return (f.Size + chunk - 1) / chunk }
@@ -56,6 +57,36 @@ type InBundle struct {
 	Error    string    `json:"error,omitempty"`
 	Created  int64     `json:"created"`
 	Finished int64     `json:"finished,omitempty"`
+	By       string    `json:"by,omitempty"` // "host": lo paró quien lo iba a recibir, y puede echarse atrás
+}
+
+// pedido: cuántos archivos se han pedido y lo que ocupan.
+func (b *InBundle) pedido() (n int, total int64) {
+	for _, f := range b.Files {
+		if !f.Skip {
+			n++
+			total += f.Size
+		}
+	}
+	return
+}
+
+// aceptable: se puede aceptar ahora (también si antes se dijo que no, o si se eligieron
+// solo unos y quedan otros).
+func (b *InBundle) aceptable() bool {
+	switch b.Status {
+	case "offered", "failed", "rejected":
+		return true
+	case "cancelled":
+		return b.By == "host"
+	case "done":
+		for _, f := range b.Files {
+			if f.Skip {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type Message struct {
@@ -204,12 +235,6 @@ func (s *RoomStore) Flush() {
 	}
 }
 
-// touch marca el chat como modificado (debe llamarse con s.mu bloqueado).
-func (s *RoomStore) touch(r *Room) {
-	r.Updated = time.Now().UnixMilli()
-	s.dirty[r.ID] = true
-}
-
 func (s *RoomStore) changed(id string) {
 	if s.onChange != nil {
 		s.onChange(id)
@@ -217,6 +242,8 @@ func (s *RoomStore) changed(id string) {
 }
 
 // With ejecuta f con el chat bloqueado. Si f devuelve true, se guarda y se notifica.
+// No toca Updated (la hora y el orden en la lista): eso es solo para lo nuevo, y leer
+// un chat o cambiarle el nombre no lo es.
 func (s *RoomStore) With(id string, f func(r *Room) bool) bool {
 	s.mu.Lock()
 	r, ok := s.rooms[id]
@@ -224,7 +251,7 @@ func (s *RoomStore) With(id string, f func(r *Room) bool) bool {
 	if ok {
 		mod = f(r)
 		if mod {
-			s.touch(r)
+			s.dirty[id] = true
 		}
 	}
 	s.mu.Unlock()
@@ -292,6 +319,7 @@ func (s *RoomStore) Post(roomID string, m *Message, unread bool) (Message, bool)
 	var cp Message
 	ok := s.With(roomID, func(r *Room) bool {
 		r.Messages = append(r.Messages, m)
+		r.Updated = m.Time
 		if len(r.Messages) > maxMessages {
 			r.Messages = r.Messages[len(r.Messages)-maxMessages:]
 		}
@@ -382,15 +410,23 @@ func (s *RoomStore) MemberName(roomID, pid string) string {
 	return ""
 }
 
-func cleanName(n string) string {
+const (
+	maxPersonName = 32
+	maxRoomName   = 80
+)
+
+func cleanName(n string) string     { return cleanTo(n, maxPersonName) }
+func cleanRoomName(n string) string { return cleanTo(n, maxRoomName) }
+
+func cleanTo(n string, limit int) string {
 	n = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if r < 32 || r == 0x7f || invisibleMark(r) {
 			return -1
 		}
 		return r
 	}, n))
-	if len([]rune(n)) > 32 {
-		n = string([]rune(n)[:32])
+	if len([]rune(n)) > limit {
+		n = strings.TrimSpace(string([]rune(n)[:limit]))
 	}
 	return n
 }

@@ -18,12 +18,15 @@ type Transfer struct {
 	Turbo   bool
 	Dir     string // out (yo envío) | in (yo recibo)
 	Who     string // nombre del invitado, si se sabe
+	PID     string // su id, para decirle a él que ya lo tiene
 	Room    string
+	Parte   int // cuántos archivos, si no es el envío entero (0: entero)
 	Started time.Time
 
 	bytes    atomic.Int64
 	active   atomic.Int32
 	lastSeen atomic.Int64
+	cortada  atomic.Bool // se ha quitado a esa persona o se ha cerrado el chat
 
 	// solo los toca el muestreador
 	prevBytes int64
@@ -56,6 +59,7 @@ type TransferView struct {
 	Who     string  `json:"who"`
 	Room    string  `json:"room"`
 	Started int64   `json:"started"`
+	pid     string
 }
 
 type Tracker struct {
@@ -237,12 +241,43 @@ func (tr *Tracker) Snapshot() (list []TransferView, speed float64, hist []float6
 		list = append(list, TransferView{
 			ID: t.ID, ShareID: t.ShareID, Label: t.Label, Via: t.Via, IP: t.IP,
 			Total: t.Total, Bytes: b, Speed: t.speed, Status: t.status, Turbo: t.Turbo,
-			Dir: t.Dir, Who: t.Who, Room: t.Room, Started: t.Started.UnixMilli(),
+			Dir: t.Dir, Who: t.Who, Room: t.Room, Started: t.Started.UnixMilli(), pid: t.PID,
 		})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Started > list[j].Started })
 	hist = append([]float64{}, tr.history...)
 	return list, tr.speed, hist
+}
+
+// Olvida quita una transferencia ya terminada para volver a contarla desde el principio.
+func (tr *Tracker) Olvida(key string) {
+	tr.mu.Lock()
+	if t := tr.items[key]; t != nil && t.status == "done" {
+		delete(tr.items, key)
+	}
+	tr.mu.Unlock()
+}
+
+// Corta para al momento lo que cumpla la condición. (Fuera del candado: la condición puede
+// mirar en otros sitios.)
+func (tr *Tracker) Corta(cual func(t *Transfer) bool) {
+	tr.mu.Lock()
+	all := make(map[string]*Transfer, len(tr.items))
+	for k, t := range tr.items {
+		all[k] = t
+	}
+	tr.mu.Unlock()
+	for k, t := range all {
+		if !cual(t) {
+			continue
+		}
+		t.cortada.Store(true)
+		tr.mu.Lock()
+		if tr.items[k] == t && t.status != "done" {
+			delete(tr.items, k)
+		}
+		tr.mu.Unlock()
+	}
 }
 
 func (tr *Tracker) ActiveCount() int {

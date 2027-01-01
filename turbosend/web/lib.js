@@ -23,6 +23,109 @@ window.EnvLib = (() => {
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  // Enlaces de un mensaje, sin llevarse la comilla o el paréntesis que tengan pegados.
+  // Se buscan en el texto tal cual y se escapa cada trozo después.
+  function linkify(s, link) {
+    let out = "", last = 0;
+    for (const m of s.matchAll(/\bhttps?:\/\/[^\s<>"«»“”]+/gi)) {
+      let u = m[0];
+      for (;;) {
+        const c = u[u.length - 1], open = { ")": "(", "]": "[" }[c];
+        if (".,;:!?'’".includes(c) || (open && u.split(c).length > u.split(open).length)) u = u.slice(0, -1);
+        else break;
+      }
+      if (/\/\/$/.test(u)) continue;
+      out += esc(s.slice(last, m.index)) + link(esc(u));
+      last = m.index + u.length;
+    }
+    return out + esc(s.slice(last));
+  }
+
+  // La primera letra (o el emoji entero) de un nombre.
+  const seg = window.Intl && Intl.Segmenter ? new Intl.Segmenter("es", { granularity: "grapheme" }) : null;
+  function initial(n) {
+    n = (n || "").trim() || "?";
+    const c = seg ? seg.segment(n)[Symbol.iterator]().next().value.segment : [...n][0];
+    return c.toUpperCase();
+  }
+
+  /** [0,1,2,7] -> «0-2,7» */
+  function rangos(l) {
+    const out = [];
+    for (let i = 0; i < l.length; i++) {
+      const a = i;
+      while (l[i + 1] === l[i] + 1) i++;
+      out.push(a === i ? l[a] : l[a] + "-" + l[i]);
+    }
+    return out.join(",");
+  }
+
+  // ---------- la clave para entrar ----------
+  // No se manda nunca: se contesta a una pregunta que solo sabe responder quien la tiene, y
+  // esa respuesta no vale para otra vez. En las páginas http no hay crypto.subtle: SHA-256 a mano.
+  const SHA_K = new Uint32Array([0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
+  const SHA_0 = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  const W = new Uint32Array(64);
+  function shaBlock(h, w) { // h: 8 palabras, se cambia; w: 16 palabras
+    W.set(w);
+    for (let i = 16; i < 64; i++) {
+      const a = W[i - 15], b = W[i - 2];
+      W[i] = W[i - 16] + W[i - 7] + ((a >>> 7 | a << 25) ^ (a >>> 18 | a << 14) ^ a >>> 3) + ((b >>> 17 | b << 15) ^ (b >>> 19 | b << 13) ^ b >>> 10);
+    }
+    let [a, b, c, d, e, f, g, x] = h;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (x + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + (e & f ^ ~e & g) + SHA_K[i] + W[i]) | 0;
+      const t2 = (((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + (a & b ^ a & c ^ b & c)) | 0;
+      x = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += x;
+  }
+  const words = (b) => { const w = new Uint32Array(b.length / 4); for (let i = 0; i < b.length; i++) w[i >> 2] |= b[i] << (24 - 8 * (i & 3)); return w; };
+  const bytes = (w) => { const b = new Uint8Array(w.length * 4); for (let i = 0; i < b.length; i++) b[i] = w[i >> 2] >>> (24 - 8 * (i & 3)); return b; };
+  /** SHA-256 de unos bytes; con «from», siguiendo tras un primer bloque ya hecho. */
+  function sha256(data, from) {
+    const h = Uint32Array.from(from || SHA_0), n = data.length + (from ? 64 : 0);
+    const p = new Uint8Array(Math.ceil((data.length + 9) / 64) * 64);
+    p.set(data);
+    p[data.length] = 0x80;
+    new DataView(p.buffer).setUint32(p.length - 4, n * 8);
+    const w = words(p);
+    for (let i = 0; i < w.length; i += 16) shaBlock(h, w.subarray(i, i + 16));
+    return bytes(h);
+  }
+  function hmacKey(key) {
+    if (key.length > 64) key = sha256(key);
+    const pad = (x) => { const b = new Uint8Array(64).fill(x), h = Uint32Array.from(SHA_0); key.forEach((v, i) => { b[i] ^= v; }); shaBlock(h, words(b)); return h; };
+    return [pad(0x36), pad(0x5c)];
+  }
+  const hmac = (k, data) => sha256(sha256(data, k[0]), k[1]);
+  async function pbkdf2(pass, salt, rounds) {
+    if (window.crypto.subtle) {
+      const k = await crypto.subtle.importKey("raw", pass, "PBKDF2", false, ["deriveBits"]);
+      return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: rounds }, k, 256));
+    }
+    const k = hmacKey(pass), s = new Uint8Array(salt.length + 4);
+    s.set(salt);
+    s[s.length - 1] = 1;
+    // Con todo ya en palabras: 60.000 vueltas son medio segundo en un móvil normal.
+    const u = words(hmac(k, s)), out = Uint32Array.from(u), h = new Uint32Array(8), w = new Uint32Array(16);
+    w[8] = 0x80000000; w[15] = 96 * 8;
+    for (let i = 1; i < rounds; i++) {
+      w.set(u); h.set(k[0]); shaBlock(h, w);
+      w.set(h); u.set(k[1]); shaBlock(u, w);
+      for (let j = 0; j < 8; j++) out[j] ^= u[j];
+      if (i % 5000 === 0) await sleep(0); // que la página siga viva
+    }
+    return bytes(out);
+  }
+  /** Contesta a la pregunta {sal, vueltas, reto} con la clave escrita. */
+  async function keyProof(pass, { sal, vueltas, reto }) {
+    const utf = new TextEncoder(), salt = Uint8Array.from(atob(sal), (c) => c.charCodeAt(0));
+    const k = await pbkdf2(utf.encode(pass.trim()), salt, vueltas);
+    const sig = hmac(hmacKey(sha256(k)), utf.encode(reto));
+    return btoa(String.fromCharCode(...k.map((b, i) => b ^ sig[i])));
+  }
+
   // ---------- CRC32 (slicing-by-4) ----------
   const CRC_T = (() => {
     const t = new Int32Array(1024);
@@ -78,10 +181,42 @@ window.EnvLib = (() => {
     return name;
   }
 
+  // Lee de una respuesta trozos del tamaño que se le pida.
+  function filler(reader) {
+    let rest = new Uint8Array(0);
+    return async (buf, onBytes) => {
+      let pos = 0;
+      while (pos < buf.length) {
+        if (!rest.length) {
+          const { done, value } = await reader.read();
+          if (done) throw new Error("conexión cortada");
+          rest = value;
+        }
+        const n = Math.min(rest.length, buf.length - pos);
+        buf.set(rest.subarray(0, n), pos);
+        rest = rest.subarray(n);
+        pos += n;
+        if (onBytes) onBytes(pos);
+      }
+      return buf;
+    };
+  }
+  const u32 = (b, i = 0) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+  const MISSING = 0xffffffff, TOO_BIG = 0xfffffffe; // ver handleBatch en server.go
+
+  function diskError(e) {
+    const err = new Error(e && e.name === "QuotaExceededError" ? "No cabe en el disco. Haz sitio y dale a Reanudar." : "No se pudo escribir en el disco: " + (e && e.message ? e.message : e));
+    err.fatal = true;
+    return err;
+  }
+
   // ---------- descarga turbo ----------
   // Pocas peticiones largas en paralelo; cada bloque de 8 MB llega con su CRC32 y se
   // escribe en su sitio. Si una conexión acaba antes, roba la mitad del trabajo a otra.
-  // hooks: progress(p), done(r), fail(err), phase(texto)
+  // Si un archivo cambia en el PC de origen mientras se baja, se empieza ese otra vez; si
+  // ya no está, se sigue con los demás y al final se dice cuál falta (lost).
+  // hooks: progress(p), done(r), fail(err: .net = de conexión, .final = no se puede seguir)
+  const stale = () => new Error("ya se está bajando otra vez");
   class TurboJob {
     constructor(info, targets, hooks) {
       this.info = info;
@@ -99,13 +234,19 @@ window.EnvLib = (() => {
       this.dirCache = new Map();
       this.ctrls = new Set();
       this.active = new Set();
-      this.mq = info.m ? "&m=" + encodeURIComponent(info.m) : "";
+      this.who = info.m ? "&m=" + encodeURIComponent(info.m) + "&k=" + encodeURIComponent(info.k || "") : "";
+      // Si no son todos, se dice cuántos y lo que ocupan: así quien envía ve bien por dónde va.
+      this.mq = this.who + (info.part ? `&pn=${info.files.length}&pt=${info.total}` : "");
       const B = this.B;
-      this.files = info.files.map((f, i) => {
+      this.lost = []; // {rel, why: "falta" | "cambia"}
+      this.files = [];
+      info.files.forEach((f, n) => {
+        const i = f.i ?? n;
+        if (f.missing) { this.lost.push({ rel: f.rel, why: "falta" }); return; }
         const blocks = Math.ceil(f.size / B);
-        return { i, rel: f.rel, size: f.size, blocks, left: blocks, w: null, opening: null, chain: Promise.resolve(), closed: false };
+        // gen cambia cada vez que se empieza de nuevo: lo pedido antes ya no cuenta.
+        this.files.push({ i, rel: f.rel, size: f.size, v: f.v || "", blocks, left: blocks, gen: 0, resets: 0, done: 0, ok: 0, fh: null, w: null, opening: null, chain: Promise.resolve(), closed: false });
       });
-      this.blocksTotal = this.files.reduce((a, f) => a + f.blocks, 0);
       this.queue = [];
       let batch = null;
       for (const f of this.files) {
@@ -119,22 +260,78 @@ window.EnvLib = (() => {
           batch.bytes += f.size;
           continue;
         }
-        const per = Math.max(1, Math.min(32, Math.ceil(f.blocks / this.conns)));
-        for (let b = 0; b < f.blocks; b += per) {
-          this.queue.push({ type: "seg", f, start: b, next: b, end: Math.min(f.blocks, b + per), got: 0, tries: 0 });
-        }
+        this.queueFile(f);
       }
       this.lanes = Array.from({ length: this.conns }, () => ({ item: null, retry: false }));
     }
 
     blockLen(f, b) { return Math.min(this.B, f.size - b * this.B); }
 
+    queueFile(f) {
+      const per = Math.max(1, Math.min(32, Math.ceil(f.blocks / this.conns)));
+      for (let b = 0; b < f.blocks; b += per) {
+        this.queue.push({ type: "seg", f, gen: f.gen, start: b, next: b, end: Math.min(f.blocks, b + per), got: 0, tries: 0 });
+      }
+    }
+
+    // Olvida lo que se llevaba de un archivo.
+    forget(f) {
+      f.gen++;
+      this.doneBytes -= f.done;
+      this.verified -= f.ok;
+      f.done = f.ok = 0;
+      if (f.w && !f.closed) f.w.abort().catch(() => {});
+      f.w = f.opening = null;
+      f.closed = false;
+      f.chain = Promise.resolve();
+      this.queue = this.queue.filter((x) => x.f !== f);
+    }
+
+    // Lo empieza otra vez: ha cambiado en el origen (now) o no se ha podido escribir, y
+    // entonces Chrome tira el archivo entero y hay que volver a pedir todos sus bloques.
+    restart(f, now) {
+      this.forget(f);
+      if (now) { this.total += now.size - f.size; f.size = now.size; f.v = now.v || ""; }
+      f.blocks = f.left = Math.ceil(f.size / this.B);
+      this.queueFile(f); // los vacíos se crean al final (run)
+    }
+
+    // Se queda sin ese archivo y sigue con el resto.
+    async drop(f, why) {
+      this.forget(f);
+      this.total -= f.size;
+      this.files = this.files.filter((x) => x !== f);
+      this.lost.push({ rel: f.rel, why });
+      if (f.dir && f.fh) await f.dir.removeEntry(f.fh.name).catch(() => {}); // el vacío que se había creado
+      if (this.targets.single || !this.files.length) throw this.noFiles();
+    }
+
+    noFiles() {
+      const err = new Error(this.lost.some((x) => x.why === "falta") || !this.lost.length ? "Ya no está en el ordenador de origen: lo han movido o borrado." : "No deja de cambiar en el ordenador de origen. Pide que te lo manden cuando esté terminado.");
+      err.fatal = err.final = true;
+      return err;
+    }
+
+    // Pregunta cómo está ahora un archivo que ha cambiado (o que es más grande que un bloque).
+    refresh(f) {
+      return f.refreshing || (f.refreshing = (async () => {
+        const res = await fetch(`/api/s/${encodeURIComponent(this.info.id)}?f=${f.i}${this.who}`, { cache: "no-store" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const now = (await res.json()).files[0];
+        if (!now || now.missing) await this.drop(f, "falta");
+        else if (++f.resets > 5) await this.drop(f, "cambia");
+        else this.restart(f, now);
+      })().finally(() => { f.refreshing = null; }));
+    }
+
     async writableFor(f) {
       if (f.w) return f.w;
       if (f.opening) return f.opening;
-      f.opening = (async () => {
-        let fh;
-        if (this.targets.single) fh = this.targets.single;
+      const gen = f.gen;
+      const opening = (async () => {
+        let fh = f.fh;
+        if (fh) { /* se vuelve a empezar: el mismo archivo, no una copia */ }
+        else if (this.targets.single) fh = this.targets.single;
         else {
           const parts = f.rel.split("/").map(safeName);
           const name = parts.pop();
@@ -146,34 +343,50 @@ window.EnvLib = (() => {
             dir = d;
           }
           fh = await dir.getFileHandle(await freeName(dir, name), { create: true });
+          f.dir = dir;
         }
-        f.w = await fh.createWritable({ keepExistingData: false });
-        return f.w;
+        f.fh = fh;
+        const w = await fh.createWritable({ keepExistingData: false });
+        if (gen !== f.gen) { w.abort().catch(() => {}); throw stale(); }
+        f.w = w;
+        return w;
       })();
-      return f.opening;
+      f.opening = opening;
+      opening.catch(() => { if (f.opening === opening) f.opening = null; });
+      return opening;
+    }
+
+    async close(f) {
+      f.closed = true;
+      await f.w.close();
     }
 
     async run() {
       this.started = performance.now();
+      const from = this.doneBytes; // al reanudar, la media es de lo de ahora
       this.fatal = null;
       this.phase = "";
       this.timer = setInterval(() => this.report(), 250);
       try {
-        for (const f of this.files) if (f.size === 0 && !f.closed) { const w = await this.writableFor(f); f.closed = true; await w.close(); }
+        if (!this.files.length) throw this.noFiles();
         await Promise.all(this.lanes.map((lane) => this.worker(lane)));
         if (this.fatal) throw this.fatal;
         this.phase = "Guardando en disco…";
         this.report();
         await Promise.all(this.files.map((f) => f.chain));
         if (this.fatal) throw this.fatal;
-        await Promise.all(this.files.filter((f) => f.w && !f.closed).map((f) => { f.closed = true; return f.w.close(); }));
+        for (const f of this.files) if (f.size === 0 && !f.closed) {
+          try { await this.writableFor(f); await this.close(f); } catch (e) { this.forget(f); throw diskError(e); }
+        }
+        await Promise.all(this.files.filter((f) => f.w && !f.closed).map((f) => this.close(f).catch((e) => { this.restart(f); throw diskError(e); })));
         clearInterval(this.timer);
         fetch(`/fin/${encodeURIComponent(this.info.id)}?t=${this.tid}`, { method: "POST", keepalive: true }).catch(() => {});
         const secs = (performance.now() - this.started) / 1000;
-        this.hooks.done && this.hooks.done({ secs, avg: this.total / Math.max(secs, 0.001), blocks: this.blocksTotal });
+        this.hooks.done && this.hooks.done({ secs, avg: (this.total - from) / Math.max(secs, 0.001), lost: this.lost });
       } catch (e) {
         clearInterval(this.timer);
         if (this.cancelled) return;
+        if (e && e.final) this.cancel();
         this.hooks.fail && this.hooks.fail(e);
       }
     }
@@ -181,13 +394,13 @@ window.EnvLib = (() => {
     steal() {
       let best = null, rem = 0;
       for (const it of this.active) {
-        if (it.type !== "seg") continue;
+        if (it.type !== "seg" || it.gen !== it.f.gen) continue;
         const r = it.end - it.next - 1;
         if (r > rem) { rem = r; best = it; }
       }
       if (!best || rem < 3) return null;
       const mid = best.end - Math.floor(rem / 2);
-      const n = { type: "seg", f: best.f, start: mid, next: mid, end: best.end, got: 0, tries: 0 };
+      const n = { type: "seg", f: best.f, gen: best.gen, start: mid, next: mid, end: best.end, got: 0, tries: 0 };
       best.end = mid;
       return n;
     }
@@ -207,13 +420,19 @@ window.EnvLib = (() => {
           this.doneBytes -= it.got;
           it.got = 0;
           if (this.cancelled) return;
-          this.queue.unshift(it);
+          if (e && (e.changed || e.missing) && it.gen === it.f.gen) {
+            try { e = await (e.missing ? this.drop(it.f, "falta") : this.refresh(it.f)); } catch (x) { e = x; }
+            if (this.cancelled) return;
+          }
+          // Lo que era de un archivo que ya se ha empezado otra vez no se repite.
+          if (it.type !== "seg" || it.gen === it.f.gen) this.queue.unshift(it);
+          else if (!e || !e.fatal) continue;
           if (e && e.fatal) { this.setFatal(e); return; }
           if (this.fatal) return;
           it.tries++;
           this.retries++;
           lane.retry = true;
-          if (it.tries > 8) { this.setFatal(new Error("La conexión falla demasiado. Puedes reanudar donde se quedó.")); return; }
+          if (it.tries > 8) { this.setFatal(Object.assign(new Error("Se ha cortado la conexión. En cuanto vuelva, sigue donde se quedó."), { net: true })); return; }
           wait = Math.min(8000, 400 * 2 ** (it.tries - 1));
         } finally {
           this.active.delete(it);
@@ -228,11 +447,11 @@ window.EnvLib = (() => {
       this.ctrls.add(ctrl);
       try {
         const res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
-        if (res.status === 410 || res.status === 404) {
-          const err = new Error(res.status === 410 ? "El archivo ya no está disponible en el ordenador de origen." : "Este envío ya no existe.");
-          err.fatal = true;
-          throw err;
-        }
+        const why = res.headers.get("X-Motivo");
+        if (why === "falta") throw Object.assign(new Error("falta"), { missing: true });
+        if (why === "fuera") throw Object.assign(new Error("Ya no estás en este chat: no se puede descargar."), { fatal: true, final: true });
+        if (why === "cambiado") throw Object.assign(new Error("ha cambiado"), { changed: true });
+        if (res.status === 410 || res.status === 404) throw Object.assign(new Error("Lo han retirado: ya no se puede descargar."), { fatal: true, final: true });
         if (!res.ok) throw new Error("HTTP " + res.status);
         const reader = res.body.getReader();
         return { reader, done: () => { this.ctrls.delete(ctrl); reader.cancel().catch(() => {}); } };
@@ -242,77 +461,79 @@ window.EnvLib = (() => {
       }
     }
 
-    async readBlocks(reader, it, next, onBlock) {
-      let len = next();
-      if (len < 0) return;
-      let buf = new Uint8Array(len + 4), pos = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) throw new Error("conexión cortada");
-        let p = 0;
-        while (p < value.length) {
-          const take = Math.min(value.length - p, buf.length - pos);
-          buf.set(value.subarray(p, p + take), pos);
-          const before = Math.min(pos, len);
-          pos += take;
-          p += take;
-          const add = Math.min(pos, len) - before;
-          it.got += add;
-          this.doneBytes += add;
-          if (pos === buf.length) {
-            const data = buf.subarray(0, len);
-            const expect = ((buf[len] << 24) | (buf[len + 1] << 16) | (buf[len + 2] << 8) | buf[len + 3]) >>> 0;
-            if (crc32(data) !== expect) throw new Error("CRC no coincide");
-            it.got = 0;
-            this.verified++;
-            await onBlock(data);
-            len = next();
-            if (len < 0) return;
-            buf = new Uint8Array(len + 4);
-            pos = 0;
-          }
-        }
-      }
+    // Un bloque de len bytes y su CRC.
+    async readBlock(fill, it, len) {
+      let had = 0;
+      const buf = await fill(new Uint8Array(len + 4), (pos) => {
+        const now = Math.min(pos, len);
+        it.got += now - had;
+        this.doneBytes += now - had;
+        had = now;
+      });
+      const data = buf.subarray(0, len);
+      if (crc32(data) !== u32(buf, len)) throw new Error("CRC no coincide");
+      it.got = 0;
+      return data;
     }
 
     async runSeg(it) {
       const f = it.f, B = this.B;
+      if (it.gen !== f.gen) throw stale();
       const off = it.next * B;
       const len = Math.min(f.size, it.end * B) - off;
       if (len <= 0) return;
-      const { reader, done } = await this.open(`/c/${encodeURIComponent(this.info.id)}/${f.i}?off=${off}&len=${len}&bs=${B}&t=${this.tid}${this.mq}`);
+      const { reader, done } = await this.open(`/c/${encodeURIComponent(this.info.id)}/${f.i}?off=${off}&len=${len}&bs=${B}&v=${encodeURIComponent(f.v)}&t=${this.tid}${this.mq}`);
       try {
-        await this.readBlocks(reader, it,
-          () => (it.next < it.end ? this.blockLen(f, it.next) : -1),
-          async (data) => { const b = it.next; it.next++; await this.write(f, b, data); });
+        const fill = filler(reader);
+        while (it.next < it.end) {
+          const data = await this.readBlock(fill, it, this.blockLen(f, it.next));
+          await this.write(f, it.gen, it.next++, data);
+        }
       } finally { done(); }
     }
 
+    // Varios pequeños seguidos: de cada uno llega su tamaño de ahora, los datos y el CRC.
     async runBatch(it) {
       const list = it.files.slice(it.pos).map((f) => f.i).join(",");
       const { reader, done } = await this.open(`/m/${encodeURIComponent(this.info.id)}?f=${list}&t=${this.tid}${this.mq}`);
       try {
-        await this.readBlocks(reader, it,
-          () => (it.pos < it.files.length ? it.files[it.pos].size : -1),
-          async (data) => { const f = it.files[it.pos]; it.pos++; await this.write(f, 0, data); });
+        const fill = filler(reader);
+        while (it.pos < it.files.length) {
+          const f = it.files[it.pos];
+          const size = u32(await fill(new Uint8Array(4)));
+          if (size === MISSING) { it.pos++; await this.drop(f, "falta"); continue; }
+          if (size === TOO_BIG) { await this.refresh(f); it.pos++; continue; }
+          const data = await this.readBlock(fill, it, size);
+          this.total += size - f.size;
+          f.size = size;
+          f.blocks = f.left = 1;
+          it.pos++;
+          await this.write(f, f.gen, 0, data);
+        }
       } finally { done(); }
     }
 
-    async write(f, block, data) {
-      const w = await this.writableFor(f);
+    async write(f, gen, block, data) {
+      if (gen !== f.gen) { this.doneBytes -= data.length; throw stale(); }
+      f.done += data.length;
+      f.ok++;
+      this.verified++;
+      let w;
+      try { w = await this.writableFor(f); } catch (e) {
+        if (gen !== f.gen) throw stale();
+        this.restart(f);
+        throw diskError(e);
+      }
       this.pendingWrite += data.length;
-      f.chain = f.chain
-        .then(() => w.write({ type: "write", position: block * this.B, data }))
-        .then(() => {
-          this.pendingWrite -= data.length;
-          if (--f.left === 0 && !this.targets.single) { f.closed = true; return w.close(); }
-        }, (e) => {
-          this.pendingWrite -= data.length;
-          this.verified--;
-          this.doneBytes -= data.length;
-          this.queue.unshift({ type: "seg", f, start: block, next: block, end: block + 1, got: 0, tries: 0 });
-          this.setFatal(new Error("No se pudo escribir en el disco: " + (e && e.message ? e.message : e)));
-        });
+      f.chain = f.chain.then(async () => {
+        try {
+          if (gen !== f.gen) return;
+          await w.write({ type: "write", position: block * this.B, data });
+          if (gen === f.gen && --f.left === 0 && !this.targets.single) await this.close(f);
+        } catch (e) {
+          if (gen === f.gen && !this.cancelled) { this.restart(f); this.setFatal(diskError(e)); }
+        } finally { this.pendingWrite -= data.length; }
+      });
       while (this.pendingWrite > 384 * 1024 * 1024 && !this.fatal && !this.cancelled) await sleep(30);
     }
 
@@ -349,7 +570,7 @@ window.EnvLib = (() => {
     report() {
       const done = Math.max(0, Math.min(this.doneBytes, this.total));
       this.hooks.progress && this.hooks.progress({
-        done, total: this.total, speed: this.speedo.get(this.doneBytes), verified: this.verified, blocks: this.blocksTotal,
+        done, total: this.total, speed: this.speedo.get(this.doneBytes), verified: this.verified, blocks: this.files.reduce((a, f) => a + f.blocks, 0),
         retries: this.retries, phase: this.phase,
         lanes: this.lanes.map((l) => ({ active: !!l.item, retry: l.retry, frac: this.laneFraction(l.item) })),
       });
@@ -417,7 +638,7 @@ window.EnvLib = (() => {
           if (this.cancelled) return;
           if (e && e.fatal) { this.fatal = e; return; }
           j.tries++;
-          if (j.tries > 8) { this.fatal = new Error("La conexión falla demasiado."); this.jobs.unshift(j); return; }
+          if (j.tries > 8) { this.fatal = Object.assign(new Error("Se ha cortado la conexión. En cuanto vuelva, sigue donde se quedó."), { net: true }); this.jobs.unshift(j); return; }
           this.jobs.unshift(j);
           await sleep(Math.min(8000, 400 * 2 ** (j.tries - 1)));
         } finally {
@@ -469,5 +690,5 @@ window.EnvLib = (() => {
     }
   }
 
-  return { fmtBytes, fmtSpeed, fmtTime, esc, sleep, crc32, canTurbo, TurboJob, Uploader, nf0, nf1 };
+  return { fmtBytes, fmtSpeed, fmtTime, esc, linkify, initial, sleep, rangos, sha256, pbkdf2, keyProof, crc32, canTurbo, TurboJob, Uploader, nf0, nf1 };
 })();

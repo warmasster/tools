@@ -6,17 +6,15 @@ package main
 // el puerto público: es un servidor aparte.
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
-	"errors"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 type controlInfo struct {
@@ -47,8 +45,7 @@ func (a *App) startControl() {
 	mux.HandleFunc("GET /status", a.ctlStatus)
 	mux.HandleFunc("POST /show", func(w http.ResponseWriter, r *http.Request) {
 		room := r.URL.Query().Get("room")
-		runtime.WindowUnminimise(a.ctx)
-		runtime.WindowShow(a.ctx)
+		a.showWindow()
 		if room != "" {
 			a.emit("open", room)
 		}
@@ -139,23 +136,31 @@ func (a *App) ctlStatus(w http.ResponseWriter, r *http.Request) {
 
 // sendTo crea un envío en un chat (o en uno nuevo) y devuelve sus identificadores.
 func (a *App) sendTo(room, name string, paths []string) (string, string, error) {
+	room, bundle, _, err := a.sendToCon(context.Background(), room, name, paths, nil)
+	return room, bundle, err
+}
+
+// sendToCon hace lo mismo contando cómo va (progreso, si no es nil). Devuelve también
+// cuántos archivos no se han podido leer.
+func (a *App) sendToCon(ctx context.Context, room, name string, paths []string, progreso func(n int)) (string, string, int, error) {
+	// El envío, antes que el chat: si no hay nada que mandar, no queda uno vacío.
+	sh, faltan, err := buildShareCon(ctx, paths, progreso)
+	if err != nil {
+		return "", "", 0, err
+	}
 	if room == "" || !a.rooms.Exists(room) {
+		name = cleanRoomName(name)
 		if name == "" {
 			name = "Chat nuevo"
 		}
-		r := a.rooms.Create(cleanName(name))
+		r := a.rooms.Create(name)
 		if name != "Chat nuevo" {
 			a.rooms.With(r.ID, func(r *Room) bool { r.NameSet = true; return true })
 		}
 		room = r.ID
 	}
-	sh, err := a.shares.Create(paths, room)
-	if err != nil {
-		return "", "", err
-	}
-	if sh == nil {
-		return "", "", errors.New("No hay nada que enviar")
-	}
+	sh.RoomID = room
+	a.shares.Add(sh)
 	a.rooms.With(room, func(r *Room) bool {
 		if !r.NameSet && r.Name == "Chat nuevo" && len(r.Members) == 0 {
 			r.Name = sh.Name
@@ -166,5 +171,5 @@ func (a *App) sendTo(room, name string, paths []string) (string, string, error) 
 	m.Bundle = sh.ID
 	a.post(room, m, false)
 	a.emit("roomchg", room)
-	return room, sh.ID, nil
+	return room, sh.ID, faltan, nil
 }

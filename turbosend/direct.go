@@ -166,20 +166,27 @@ func (d *Direct) attempt(ctx context.Context, port int, useUPnP, force bool) (*i
 	d.set(func(s *DirectState) {
 		*s = DirectState{Status: "searching", Message: "Buscando el router…", LocalIP: lanIP()}
 	})
-	pub, _ := publicIP()
+	pub := ""
+	if !enPruebas() {
+		pub, _ = publicIP()
+	}
 	manual := func(msg string) {
 		d.set(func(s *DirectState) {
 			s.PublicIP, s.ExtPort = pub, port
 			if force && pub != "" {
 				s.Status, s.Message = "manual", "Enlace directo forzado: asegúrate de tener el puerto abierto en el router."
+			} else if !useUPnP && !force { // lo ha apagado a propósito: no es un fallo
+				s.Status, s.Message = "off", "Apagado en Ajustes."
+			} else if force {
+				s.Status, s.Message = "error", "No se ha podido saber tu IP pública."
 			} else {
 				s.Status, s.Message = "noupnp", msg
 			}
 		})
 	}
 	if !useUPnP {
-		manual("UPnP desactivado en ajustes.")
-		if d.loadRecord() != nil {
+		manual("Apagado en Ajustes.")
+		if !enPruebas() && d.loadRecord() != nil {
 			// Quedó un puerto abierto de antes de desactivar UPnP (o de un cierre a
 			// destiempo): se cierra.
 			if g, err := discoverIGD(ctx); err == nil {
@@ -187,6 +194,10 @@ func (d *Direct) attempt(ctx context.Context, port int, useUPnP, force bool) (*i
 				d.clearRecord()
 			}
 		}
+		return nil, 0
+	}
+	if enPruebas() { // el QA pulsa todos los botones: en el router no se abre nada
+		manual("En las pruebas no se toca el router.")
 		return nil, 0
 	}
 	g, err := discoverIGD(ctx)
