@@ -1,4 +1,4 @@
-/* Tema oscuro compartido por el gestor y el popup. */
+/* Lo que comparten el gestor y la ventanita. */
 :root { /* los colores, en tinta.css */
   --surface: var(--panel);
   --surface-2: var(--panel2);
@@ -6,13 +6,13 @@
   --border: var(--brd);
   --text: var(--txt);
   --faint: var(--dim);
-  --accent: var(--txt);
-  --accent-soft: rgba(238, 240, 243, .1);
-  --ok-soft: rgba(98, 212, 156, .14);
-  --warn-soft: rgba(240, 184, 73, .12);
+  --accent: var(--acento);
+  --accent-soft: color-mix(in srgb, var(--acento) 10%, transparent);
+  --ok-soft: color-mix(in srgb, var(--ok) 14%, transparent);
+  --warn-soft: color-mix(in srgb, var(--warn) 12%, transparent);
   --danger: var(--bad);
-  --danger-soft: rgba(255, 143, 133, .13);
-  --radius: 5px;
+  --danger-soft: color-mix(in srgb, var(--bad) 13%, transparent);
+  --radius: calc(5px * var(--curva));
   --font: var(--letra);
 }
 
@@ -27,12 +27,12 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-button, input, textarea { font: inherit; color: inherit; }
+button, input, textarea, select { font: inherit; color: inherit; }
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 32px; padding: 0 12px;
-  border: 1px solid var(--border); border-radius: 5px;
+  border: 1px solid var(--border); border-radius: calc(5px * var(--curva));
   background: var(--surface-2); color: var(--text);
   cursor: pointer; white-space: nowrap;
   transition: background .12s, border-color .12s, transform .06s;
@@ -40,7 +40,8 @@ button, input, textarea { font: inherit; color: inherit; }
 .btn:hover { background: var(--surface-3); border-color: var(--brd2); }
 .btn:active { transform: translateY(1px); }
 .btn:disabled { opacity: .45; cursor: default; transform: none; }
-.btn:focus-visible, .switch input:focus-visible + span, input:focus-visible, textarea:focus-visible {
+.btn:focus-visible, .switch input:focus-visible + span, input:focus-visible, textarea:focus-visible, select:focus-visible,
+summary:focus-visible, .speed:focus-visible, .act:focus-visible, .dl:focus-visible, .card:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px;
 }
 .btn.primary {
@@ -48,50 +49,104 @@ button, input, textarea { font: inherit; color: inherit; }
   background: var(--accent);
   color: var(--sobre); font-weight: 600;
 }
-.btn.primary:hover { background: #fff; }
+.btn.primary:hover { background: var(--acento2); }
 .btn.danger:hover { background: var(--danger-soft); border-color: var(--danger); color: var(--bad); }
+.btn.erase, .btn.danger.confirm { background: var(--rojo); border-color: transparent; color: #fff; font-weight: 600; }
+.btn.erase:hover, .btn.danger.confirm:hover { background: color-mix(in srgb, var(--rojo) 85%, var(--hueco)); color: #fff; }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
 .btn.ghost:hover { background: var(--surface-2); color: var(--text); }
 .btn svg { width: 16px; height: 16px; flex: none; }
 
-input[type=text], input[type=number], input[type=url], textarea, select {
+input[type=text], input[type=number], input[type=url], input[type=search], textarea, select {
   width: 100%;
-  background: var(--bg); border: 1px solid var(--border); border-radius: 5px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: calc(5px * var(--curva));
   padding: 7px 10px; outline: none;
 }
-input:focus, textarea:focus { border-color: var(--accent); }
+input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+input:disabled { opacity: .5; }
+input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 textarea { resize: vertical; min-height: 64px; font-family: var(--mono); font-size: 12.5px; }
+select { height: 34px; padding: 0 8px; cursor: pointer; }
 
 /* Interruptor */
 .switch { position: relative; display: inline-flex; flex: none; cursor: pointer; }
-.switch input { position: absolute; opacity: 0; width: 0; height: 0; }
-.switch span {
-  width: 40px; height: 22px; border-radius: 5px; background: var(--surface-3);
+.switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.switch input + span {
+  width: 40px; height: 22px; border-radius: calc(5px * var(--curva)); background: var(--surface-3);
   border: 1px solid var(--border); transition: background .15s;
 }
-.switch span::after {
+.switch input + span::after {
   content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
-  border-radius: 3px; background: var(--muted); transition: transform .15s, background .15s;
+  border-radius: calc(3px * var(--curva)); background: var(--muted); transition: transform .15s, background .15s;
 }
 .switch input:checked + span { background: var(--accent); border-color: var(--accent); }
 .switch input:checked + span::after { transform: translateX(18px); background: var(--sobre); }
 
-/* Campos de ajustes */
-.field { display: grid; gap: 6px; }
-.field > label, .field .label { font-size: 12.5px; color: var(--muted); font-weight: 500; }
-.field .hint { font-size: 12px; color: var(--faint); }
-.range-row { display: flex; align-items: center; gap: 10px; }
-.range-row output { min-width: 18px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
-input[type=range] { flex: 1; accent-color: var(--accent); }
-.saved { font-size: 12px; color: var(--ok); opacity: 0; transition: opacity .2s; }
-select { height: 34px; padding: 0 8px; cursor: pointer; }
-.engine-status { margin: 0; font-size: 12px; color: var(--warn); }
-.engine-status.ok { color: var(--ok); }
-.saved.show { opacity: 1; }
-
+.hint { margin: 0; font-size: 12px; color: var(--faint); }
 .logo { width: 28px; height: 28px; flex: none; }
 
 kbd {
   font-family: var(--mono); font-size: 11.5px; padding: 1px 6px;
-  background: var(--surface-3); border: 1px solid var(--border); border-radius: 3px;
+  background: var(--surface-3); border: 1px solid var(--border); border-radius: calc(3px * var(--curva));
 }
+
+/* La velocidad es un botón: abre el límite. */
+.speed {
+  display: inline-flex; align-items: baseline; gap: 8px; min-height: 32px; padding: 4px 10px;
+  border: 1px solid transparent; border-radius: calc(5px * var(--curva)); background: transparent; cursor: pointer;
+}
+.speed:hover, .speed[aria-expanded="true"] { background: var(--surface-2); border-color: var(--border); }
+.speed::after { align-self: center; margin-top: -4px; color: var(--muted); transform: rotate(45deg); }
+.speed::after, details > summary::before { /* flecha de lo que se despliega */
+  content: ""; flex: none; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+}
+.num { font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.cap { font-size: 12px; color: var(--muted); }
+
+.limit label { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 3px 8px; border-radius: calc(4px * var(--curva)); cursor: pointer; }
+.limit label.on { background: color-mix(in srgb, var(--text) 7%, transparent); }
+.limit label:hover { background: var(--surface-3); }
+.limit label > span { flex: 1; }
+.limit small { display: block; font-size: 12px; color: var(--muted); }
+.limit input[type=radio] { width: 16px; height: 16px; margin: 0; flex: none; }
+.limit input[type=number] { display: inline-block; width: 72px; height: 28px; margin: 0 4px; padding: 2px 8px; }
+.limit-title { margin: 0; padding: 4px 8px 6px; font-size: 12.5px; color: var(--muted); }
+.limit .hint { padding: 6px 8px; color: var(--warn); }
+.limit:has(input:disabled) label { color: var(--muted); cursor: default; }
+
+/* Menú, aviso y pregunta */
+.menu {
+  position: fixed; z-index: 30; min-width: 210px; max-width: calc(100vw - 16px); padding: 5px;
+  background: var(--surface-2); border: 1px solid var(--brd2); border-radius: calc(6px * var(--curva));
+}
+.menu[role=menu] button {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 4px 10px;
+  border: 0; border-radius: calc(4px * var(--curva)); background: none; text-align: left; cursor: pointer;
+}
+.menu[role=menu] button:hover, .menu[role=menu] button:focus-visible { background: var(--surface-3); outline: none; }
+.menu[role=menu] button:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
+.menu button:disabled { opacity: .4; cursor: default; }
+.menu button svg { width: 16px; height: 16px; flex: none; color: var(--muted); }
+.menu button span { flex: 1; }
+.menu[role=menu] button.danger, .menu button.danger svg { color: var(--bad); }
+.menu kbd { font-size: 11px; color: var(--muted); background: none; border: 0; padding: 0; }
+.menu hr { margin: 5px 8px; border: 0; border-top: 1px solid var(--border); }
+
+.toast {
+  position: fixed; z-index: 40; left: 50%; bottom: 20px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 14px; width: max-content; max-width: min(620px, calc(100vw - 24px)); padding: 10px 14px;
+  background: var(--tapa); color: var(--text); border: 1px solid var(--brd2); border-radius: calc(6px * var(--curva));
+  overflow-wrap: anywhere;
+}
+.toast.err { border-color: color-mix(in srgb, var(--bad) 55%, transparent); }
+.toast .btn { flex: none; }
+
+dialog.ask {
+  width: min(430px, calc(100vw - 32px)); padding: 20px; color: var(--text);
+  background: var(--surface); border: 1px solid var(--brd2); border-radius: calc(6px * var(--curva));
+}
+dialog.ask::backdrop { background: color-mix(in srgb, var(--hueco) 60%, transparent); }
+dialog.ask h2 { margin: 0 0 6px; font-size: 16px; overflow-wrap: anywhere; }
+dialog.ask p { margin: 0 0 18px; color: var(--muted); }
+.ask-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+dialog.ask .ask-btns { justify-content: flex-end; }

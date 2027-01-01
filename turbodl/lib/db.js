@@ -64,6 +64,13 @@ export const getAll = (store) => tx(store, 'readonly', (s) => done(s.getAll()));
 export const put = (store, value) => tx(store, 'readwrite', (s) => done(s.put(value)));
 export const del = (store, key) => tx(store, 'readwrite', (s) => done(s.delete(key)));
 
+/** Quita y pone muchos de una vez. */
+export const change = (store, { del: gone = [], put: items = [] }) => tx(store, 'readwrite', async (s) => {
+  for (const k of gone) s.delete(k);
+  for (const v of items) s.put(v);
+  await done(s.count());
+});
+
 /**
  * Tiempo activo de una descarga: suma lo que pasa en "downloading" (sin pausas ni
  * cola). Se calcula aquí porque todos los cambios de estado, de los dos motores y

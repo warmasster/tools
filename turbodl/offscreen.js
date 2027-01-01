@@ -8,7 +8,7 @@
 // Solo tiene acceso a chrome.runtime: los ajustes se los pasa el SW en cada orden.
 
 import * as db from './lib/db.js';
-import { PER_HOST_MAX } from './lib/settings.js';
+import { PER_HOST_MAX, limitOf } from './lib/settings.js';
 // Chrome agrupa el límite de 6 conexiones por origen (esquema + host + puerto).
 const originOf = (url) => { try { return new URL(url).origin; } catch { return url; } };
 
@@ -16,6 +16,7 @@ const ui = new BroadcastChannel('turbodl'); // progreso de alta frecuencia → g
 const jobs = new Map(); // id → { id, host, mode, worker, alloc, status, waiters }
 const blobUrls = new Map(); // id → blob URL de la entrega
 const reserved = new Map(); // origen → conexiones apartadas para sondeos del SW
+const speeds = new Map(); // id → lo que va bajando (bytes/s), para repartir el tope de velocidad
 let settings = { connections: 6, maxTotalConnections: 12 };
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -35,6 +36,8 @@ async function handle(msg) {
     case 'pause': return pause(msg.id);
     case 'cancel': return cancel(msg.id);
     case 'settings': schedule(); return true;
+    case 'order': return order(msg.ids);
+    case 'wakeAt': return wakeAt(msg.at);
     case 'reserve': return reserve(msg.host);
     case 'release': release(msg.host); return true;
     case 'fileUrl': return fileUrl(msg.id);
@@ -45,7 +48,27 @@ async function handle(msg) {
   }
 }
 
+// ---------------------------------------------------------------- despertador
+
+let wakeTimer;
+const wake = (online) => { chrome.runtime.sendMessage({ target: 'background', type: 'wake', online }).catch(() => {}); };
+function wakeAt(at) {
+  clearTimeout(wakeTimer);
+  wakeTimer = at ? setTimeout(wake, Math.max(0, at - Date.now()), false) : null;
+  return true;
+}
+addEventListener('online', () => { if (wakeTimer) wake(true); });
+
 // ---------------------------------------------------------------- órdenes
+
+/** Pone los trabajos en ese orden: los de arriba se llevan antes las conexiones. */
+function order(ids) {
+  const sorted = [...jobs.values()].sort((a, b) => (ids.indexOf(a.id) + 1 || Infinity) - (ids.indexOf(b.id) + 1 || Infinity));
+  jobs.clear();
+  for (const j of sorted) jobs.set(j.id, j);
+  schedule();
+  return true;
+}
 
 async function start(id) {
   if (jobs.has(id)) return true; // idempotente: el SW puede repetir la orden al arrancar
@@ -134,19 +157,48 @@ function schedule() {
     const status = n > 0 ? 'downloading' : 'queued';
     if (job.status !== status) { job.status = status; setStatus(job.id, status); }
   }
+  shareLimit();
 }
+
+/**
+ * Reparte el tope de velocidad: lo mismo para cada una, y lo que una no llega a usar
+ * (su servidor no da más) pasa a las demás.
+ */
+function shareLimit() {
+  const total = limitOf({ limit: 'off', ...settings });
+  const going = [...jobs.values()].filter((j) => j.worker && j.alloc > 0);
+  for (const j of going) { // la velocidad es la media de 3 s: hasta entonces no dice nada del tope nuevo
+    if (j.rate && Date.now() - j.rateAt > 4000) j.slow = speeds.get(j.id) < (j.slow ? 0.95 : 0.7) * j.rate;
+  }
+  going.sort((a, b) => !!b.slow - !!a.slow);
+  let left = total;
+  going.forEach((job, i) => {
+    const fair = left / (going.length - i);
+    const uses = job.slow && i < going.length - 1 ? speeds.get(job.id) * 1.25 + 64 * 1024 : Infinity; // con sitio para subir
+    const rate = total ? Math.max(1024, Math.floor(Math.min(fair, uses))) : 0;
+    left -= rate;
+    if (job.rate === rate) return;
+    job.rate = rate;
+    job.rateAt = Date.now();
+    job.worker.postMessage({ cmd: 'setRate', rate });
+  });
+}
+setInterval(() => { if (jobs.size && settings.limit && settings.limit !== 'off') shareLimit(); }, 1000);
 
 function spawn(job, n) {
   const w = new Worker(new URL('./download-worker.js', import.meta.url), { type: 'module' });
   job.worker = w;
   w.onmessage = ({ data }) => onWorkerMessage(job, data);
-  w.onerror = (e) => onWorkerMessage(job, { type: 'error', message: e.message || 'Error interno del motor' });
+  w.onerror = (e) => onWorkerMessage(job, { type: 'error', message: e.message || 'Algo ha fallado en Chrome. Pulsa Reintentar.' });
   w.postMessage({ cmd: 'init', id: job.id, maxConns: n });
 }
 
 function stopWorker(job) {
   job.worker?.terminate();
   job.worker = null;
+  job.rate = 0;
+  job.slow = false;
+  speeds.delete(job.id);
 }
 
 async function onWorkerMessage(job, m) {
@@ -159,6 +211,7 @@ async function onWorkerMessage(job, m) {
   }
   switch (m.type) {
     case 'progress':
+      speeds.set(job.id, m.speed);
       ui.postMessage({ type: 'progress', id: job.id, ...m });
       break;
     case 'mode':
@@ -178,17 +231,17 @@ async function onWorkerMessage(job, m) {
       stopWorker(job);
       jobs.delete(job.id);
       schedule();
-      await setStatus(job.id, 'error', { error: m.message });
+      await setStatus(job.id, 'error', { error: m.message }, { net: m.net });
       break;
   }
 }
 
 /** Guarda el estado y avisa al SW (badge, entrega, notificaciones) y al gestor. */
-async function setStatus(id, status, extra = {}) {
+async function setStatus(id, status, extra = {}, more = {}) {
   const rec = await db.patch('downloads', id, { status, ...extra, ...(status === 'error' ? {} : { error: null }) });
   if (!rec) return;
   ui.postMessage({ type: 'changed', id });
-  chrome.runtime.sendMessage({ target: 'background', type: 'status', id, status, error: extra.error }).catch(() => {});
+  chrome.runtime.sendMessage({ target: 'background', type: 'status', id, status, error: extra.error, ...more }).catch(() => {});
 }
 
 // ---------------------------------------------------------------- archivos OPFS

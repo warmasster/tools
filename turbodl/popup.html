@@ -3,48 +3,40 @@
 <head>
   <meta charset="utf-8">
   <title>TurboDL</title>
+  <link rel="preload" href="ui/hanken.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="ui/tinta.css">
   <link rel="stylesheet" href="ui/theme.css">
   <link rel="stylesheet" href="ui/popup.css">
+  <script src="ui/aspecto.js"></script>
 </head>
 <body>
   <header class="top">
     <img class="logo" src="icons/icon48.png" alt="">
     <div class="title">
       <strong>TurboDL</strong>
-      <span id="state-text" class="sub">Interceptación activada</span>
-      <span id="engine-text" class="engine"></span>
+      <span id="state-text" class="sub"></span>
     </div>
-    <label class="switch" title="Activar o desactivar la interceptación">
-      <input id="enabled" type="checkbox" aria-label="Interceptar descargas">
+    <label class="switch" id="enabled-label">
+      <input id="enabled" type="checkbox" aria-label="Bajar con TurboDL lo que descargue en Chrome">
       <span></span>
     </label>
   </header>
 
-  <section class="summary" id="summary">
-    <div><span class="num" id="active-count">0</span><span class="cap">activas</span></div>
-    <div><span class="num" id="speed">—</span><span class="cap">velocidad total</span></div>
-  </section>
+  <div class="now" id="now" hidden>
+    <button class="speed" id="speed-btn" type="button" aria-expanded="false" aria-controls="limit" title="Poner un límite de velocidad"><span class="num" id="speed">—</span><span class="cap" id="speed-cap"></span></button>
+    <button class="btn" id="all-btn" type="button" hidden></button>
+  </div>
+  <div id="limit" class="limit" role="group" aria-label="Límite de velocidad" hidden></div>
 
-  <section class="recent" aria-label="Descargas recientes">
+  <section aria-label="Últimas descargas">
     <div id="recent-list" class="recent-list"></div>
-    <p id="recent-empty" class="recent-empty" hidden>Aún no hay descargas.</p>
+    <p id="recent-empty" class="recent-empty" hidden>Aún no hay descargas.<br>Pulsa descargar en cualquier web, o clic derecho en un enlace › Descargar con TurboDL.</p>
     <p id="aviso" class="aviso" role="alert" hidden></p>
   </section>
 
-  <button id="open-manager" class="btn primary wide">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-    Abrir gestor de descargas
-  </button>
-
-  <details class="settings" id="settings-box">
-    <summary>Ajustes <span class="saved">Guardado</span></summary>
-    <div id="settings" class="fields"></div>
-  </details>
-
   <footer class="foot">
-    <span id="shortcut"></span>
-    <span class="faint">Clic derecho en un enlace → <em>Descargar con TurboDL</em></span>
+    <button id="open-manager" class="btn primary" type="button">Abrir gestor</button>
+    <button id="open-settings" class="btn" type="button">Ajustes</button>
   </footer>
 
   <script type="module" src="ui/popup.js"></script>

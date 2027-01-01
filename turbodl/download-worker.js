@@ -5,7 +5,7 @@
 // síncronas: entre dos `await` nadie más toca el archivo ni los segmentos, así que
 // no hacen falta cerrojos.
 //
-// Mensajes que recibe:  init {id, maxConns} · setMaxConnections {n} · pause · cancel
+// Mensajes que recibe:  init {id, maxConns} · setMaxConnections {n} · setRate {rate} · pause · cancel
 // Mensajes que envía:   progress · mode · notice · written · paused · cancelled · error
 
 import * as db from './lib/db.js';
@@ -27,6 +27,8 @@ let stopping = false;
 let finished = false;
 let iniciando = Promise.resolve(); // init(), que espera al disco y a IndexedDB
 let listo = false; // init() ha terminado: ya hay registro y segmentos
+let rate = 0; // tope de velocidad de esta descarga, en bytes/s (0 = ninguno)
+let paidUntil = 0; // hasta cuándo está «pagado» lo ya leído
 const active = new Map(); // segmento → { ctrl, yielded }
 const samples = []; // [{t, bytes}] para la media móvil de velocidad
 let timers = [];
@@ -49,6 +51,7 @@ self.onmessage = async ({ data }) => {
     switch (data.cmd) {
       case 'init': await (iniciando = init(data.id, data.maxConns)); break;
       case 'setMaxConnections': setMaxConnections(data.n); break;
+      case 'setRate': rate = data.rate; paidUntil = 0; break;
       case 'pause': await stop('paused'); break;
       case 'cancel': await stop('cancelled'); break;
     }
@@ -158,6 +161,15 @@ function fill() {
 
 // ---------------------------------------------------------------- una conexión
 
+/** Con un tope puesto, espera lo que toque por n bytes. Si cambia el tope, deja de esperar. */
+async function pace(n, seguir) {
+  const mine = rate;
+  const now = performance.now();
+  paidUntil = Math.max(paidUntil, now - 50) + (n / mine) * 1000;
+  const until = paidUntil;
+  while (rate === mine && seguir() && performance.now() < until) await sleep(Math.min(200, until - performance.now()));
+}
+
 async function runConnection(seg, conn, myGen) {
   let retries = 0;
   while (!stopping && !conn.yielded && myGen === gen && !isDone(seg)) {
@@ -173,7 +185,7 @@ async function runConnection(seg, conn, myGen) {
       // («Demasiados fallos de conexión») confundía.
       if (e.fatal || e?.name === 'QuotaExceededError') throw e;
       if (seg.pos > startPos) retries = 0; // hubo progreso: el fallo es puntual
-      if (++retries > MAX_RETRIES) throw new Error(`Demasiados fallos de conexión (${e.message || e})`);
+      if (++retries > MAX_RETRIES) throw Object.assign(new Error('Se corta la conexión con el servidor.'), { net: !(e instanceof HttpError) });
       if (rec.mode === 'single') {
         // Sin Range no podemos seguir donde iba: vuelta a empezar.
         seg.pos = 0;
@@ -231,6 +243,13 @@ async function downloadRange(seg, ctrl, myGen, conn) {
         // Llegamos al final de nuestro trozo (quizá recortado por un robo): soltar la conexión.
         ctrl.abort();
         return;
+      }
+      if (rate) {
+        clearTimeout(stall); // la que espera es esta punta
+        const seguir = () => myGen === gen && !stopping && !conn.yielded;
+        await pace(chunk.byteLength, seguir);
+        if (!seguir()) { ctrl.abort(); return; }
+        stall = setTimeout(() => ctrl.abort(new Error('Conexión parada')), STALL_MS);
       }
     }
     if (seg.end === null) { seg.end = seg.pos; return; }
@@ -326,7 +345,7 @@ function fail(e) {
   after.catch(() => {}).finally(() => {
     try { access?.close(); } catch { /* ya cerrado */ }
     access = null;
-    self.postMessage({ type: 'error', message: errorText(e) });
+    self.postMessage({ type: 'error', message: errorText(e), net: !!e?.net });
   });
 }
 

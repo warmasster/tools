@@ -32,6 +32,16 @@ export function formatDuration(ms) {
   return formatEta(ms / 1000);
 }
 
+/** «de hoy», «de ayer», «del 3 de diciembre». */
+export function fromDay(t, now = new Date()) {
+  const d = new Date(t);
+  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 86_400_000);
+  if (days <= 0) return 'de hoy';
+  if (days === 1) return 'de ayer';
+  const year = d.getFullYear() === new Date(now).getFullYear() ? {} : { year: 'numeric' };
+  return `del ${d.toLocaleDateString('es', { day: 'numeric', month: 'long', ...year })}`;
+}
+
 /** Tiempo descargando (sin pausas ni cola), contando el tramo en curso. */
 export function activeMsOf(rec, now = Date.now()) {
   const running = rec.status === 'downloading' && rec.runningSince ? Math.max(0, now - rec.runningSince) : 0;
@@ -42,7 +52,6 @@ export function hostOf(url) {
   try { return new URL(url).hostname.toLowerCase(); } catch { return ''; }
 }
 
-/** true si `host` es `domain` o un subdominio suyo. */
 // Sitio de un host: los dos últimos trozos (tres en dominios como algo.co.uk o
 // algo.com.es). Es la misma regla que usa el motor nativo para las cookies.
 const SECOND_LEVEL = new Set(['co', 'com', 'net', 'org', 'gov', 'gob', 'edu', 'ac', 'or', 'ne', 'go']);
@@ -60,9 +69,11 @@ export function sameSite(a, b) {
   return !!a && !!b && siteOf(a) === siteOf(b);
 }
 
+/** true si `host` es `domain` o un subdominio suyo. */
 export function domainMatches(host, domain) {
   domain = domain.trim().toLowerCase().replace(/^\*?\.?/, '');
   if (!domain) return false;
+  domain = hostOf(`http://${domain}`) || domain; // «españa.es» llega de Chrome como «xn--espaa-rta.es»
   return host === domain || host.endsWith('.' + domain);
 }
 
@@ -88,10 +99,23 @@ export function basename(path) {
   return String(path || '').split(/[\\/]/).pop();
 }
 
+/** Quita los %XX de un nombre. Las webs antiguas no los mandan en UTF-8 («espa%F1a.zip»). */
+function decodeName(s) {
+  return s.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    const bytes = Uint8Array.from(run.slice(1).split('%'), (x) => parseInt(x, 16));
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return new TextDecoder('windows-1252').decode(bytes); }
+  });
+}
+
+/** Las cabeceras llegan byte a byte: si esos bytes son UTF-8, se leen como UTF-8. */
+function utf8Header(s) {
+  if (!/[\x80-\xff]/.test(s) || /[^\x00-\xff]/.test(s)) return s;
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(s, (c) => c.charCodeAt(0))); } catch { return s; }
+}
+
 export function filenameFromUrl(url) {
   try {
-    const last = new URL(url).pathname.split('/').filter(Boolean).pop();
-    return last ? decodeURIComponent(last) : '';
+    return decodeName(new URL(url).pathname.split('/').filter(Boolean).pop() || '');
   } catch { return ''; }
 }
 
@@ -99,11 +123,9 @@ export function filenameFromUrl(url) {
 export function parseContentDisposition(header) {
   if (!header) return '';
   const star = /filename\*\s*=\s*([^']*)'[^']*'([^;]+)/i.exec(header);
-  if (star) {
-    try { return decodeURIComponent(star[2].trim().replace(/^"|"$/g, '')); } catch { /* sigue */ }
-  }
+  if (star) return decodeName(star[2].trim().replace(/^"|"$/g, ''));
   const plain = /filename\s*=\s*("((?:\\.|[^"\\])*)"|[^;]+)/i.exec(header);
-  if (plain) return (plain[2] ?? plain[1]).replace(/\\(.)/g, '$1').trim();
+  if (plain) return utf8Header((plain[2] ?? plain[1]).replace(/\\(.)/g, '$1').trim());
   return '';
 }
 

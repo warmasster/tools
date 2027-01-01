@@ -30,8 +30,10 @@ Además, el motor nativo:
   - Si solo queda una conexión y recibe 429 o 503, espera y reintenta: no se rinde.
 - **Reparte el trabajo:** cuando una conexión termina, parte por la mitad el trozo pendiente más grande. Al final, si no queda nada libre, parte el tramo en curso de otra conexión.
 - **Sustituye las conexiones lentas:** la que va a menos del 20 % de la mediana se reconecta, si puede a otra IP. No lo hace con conexiones de menos de 10 s (todavía están arrancando) ni si el servidor está limitando (sería otra petición rechazada).
-- **Reintenta los cortes:** cada trozo se reintenta por separado, con espera creciente, y la última conexión aguanta unos 2,5 minutos de cortes de red.
+- **Reintenta los cortes:** cada trozo se reintenta por separado, con espera creciente, y la última conexión aguanta unos 2,5 minutos de cortes de red (unos 15 s si la pide la extensión, que la vuelve a pedir ella sola cuando hay Internet).
 - **Reanuda de forma segura:** guarda el estado (`archivo.turbodl.json`) después de `fsync`, y al reanudar comprueba con If-Range que el archivo del servidor no ha cambiado.
+- **Limita la velocidad si se le pide:** el tope se reparte entre todas las descargas y se aplica al momento. Sin tope no cuesta nada.
+- **No se sale de la carpeta:** el nombre que manda una web se limpia (`..`, rutas, nombres reservados de Windows) y se comprueba antes de crear el archivo. Si la carpeta elegida no está o no deja escribir, usa Descargas y avisa.
 - **No pierde viajes de ida y vuelta:** la primera petición ya es `Range: bytes=0-`, así que sirve de sondeo y empieza a descargar a la vez.
 
 ## Instalar
@@ -40,7 +42,7 @@ Además, el motor nativo:
 2. **Doble clic en `TurboDL.exe`.** Se copia a `%LOCALAPPDATA%\TurboDL` y se registra para Chrome, Edge, Brave y Chromium, sin permisos de administrador.
 3. Deja la extensión en `%LOCALAPPDATA%\TurboDL\extension`. Si aún no la tienes, abre `chrome://extensions` con la ruta copiada; si ya la tienes, te dice que la recargues.
 
-Cuando está instalado, el popup muestra «Motor nativo (Go)».
+Cuando está instalado, los ajustes del gestor dicen la versión en **Avanzado**.
 
 Para comprobar o quitar la instalación:
 
@@ -52,7 +54,7 @@ TurboDL.exe status
 TurboDL.exe uninstall
 ```
 
-En el popup o en los ajustes del gestor puedes elegir el motor: **Nativo si está instalado** o **Solo el del navegador**. Ahí también se eligen las conexiones del nativo (1-64).
+Ahí mismo se elige entre **Rápido (recomendado)**, que es este motor, y **Solo Chrome**, y las conexiones por descarga (1-64).
 
 ## Desde la terminal
 
@@ -79,7 +81,7 @@ Muchas webs de descargas atan el enlace a tu sesión. En ese caso hay que pasar 
 
 Native Messaging (`com.turbodl.native`): mensajes JSON por stdin y stdout, precedidos de su longitud.
 
-- **Órdenes:** `hello`, `start`, `pause`, `cancel`, `setConnections`, `open`, `show` y `stat`.
+- **Órdenes:** `hello`, `start`, `pause`, `cancel`, `setConnections`, `open`, `show` y `stat`; y, desde la versión que las anuncia en `features` al contestar a `hello`, `setLimit`, `pickFolder`, `move` y `trash` (siempre a la Papelera). La extensión mira `features` antes de usarlas, porque las dos partes no se actualizan a la vez.
 - **Eventos:** `info`, `progress`, `notice` y `status`.
 
 La extensión mantiene el puerto abierto solo mientras hay descargas. Si Chrome se cierra, el motor pausa todo y guarda el estado; al volver a abrir Chrome, la extensión lo reanuda.

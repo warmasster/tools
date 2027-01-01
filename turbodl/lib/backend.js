@@ -11,6 +11,8 @@
 // InBrowserBackend: offscreen + workers + OPFS, todo dentro de Chrome.
 // NativeBackend: turbodl-native.exe (Go) por Native Messaging, si está instalado.
 
+import { dirFor, limitOf } from './settings.js';
+
 export class Backend {
   async start(_id, _settings) { throw new Error('No implementado'); }
   async pause(_id) { throw new Error('No implementado'); }
@@ -53,12 +55,12 @@ export class InBrowserBackend extends Backend {
     for (let i = 0; i < 5; i++) {
       try {
         const r = await chrome.runtime.sendMessage({ target: 'offscreen', cmd, ...data });
-        if (r === undefined) throw new Error('Sin respuesta del motor');
+        if (r === undefined) throw Object.assign(new Error('Chrome no contesta. Cierra esta página y vuelve a abrirla.'), { mute: true });
         if (!r.ok) throw new Error(r.error);
         return r.result;
       } catch (e) {
         lastError = e;
-        if (!/Receiving end|Sin respuesta/.test(e.message)) throw e;
+        if (!e.mute && !/Receiving end/.test(e.message)) throw e;
         await new Promise((res) => setTimeout(res, 100 * (i + 1)));
       }
     }
@@ -70,6 +72,10 @@ export class InBrowserBackend extends Backend {
   pause(id) { return this.send('pause', { id }); }
   cancel(id) { return this.send('cancel', { id }); }
   updateSettings(settings) { return this.send('settings', { settings }); }
+  /** Las descargas, en el orden en que deben ir. */
+  order(ids) { return this.send('order', { ids }); }
+  /** Avisa al SW («wake») en ese momento, o antes si vuelve Internet. El SW se duerme; el offscreen, no. */
+  wakeAt(at) { return this.send('wakeAt', { at }); }
 
   onProgress(cb) {
     this.channel.addEventListener('message', ({ data }) => { if (data?.type === 'progress') cb(data); });
@@ -110,16 +116,21 @@ export class NativeBackend extends Backend {
     this.reqId = 0;
     this.pending = new Map();
     this.active = new Set();
-    this.handlers = { progress: [], status: [], info: [], notice: [] };
+    this.handlers = { progress: [], status: [], info: [], notice: [], hello: [] };
     this.idleTimer = null;
-    this.info = null;
+    this.info = null; // lo que contestó a «hello»
+    this.limit = 0; // tope de velocidad elegido
+    this.sentLimit = 0; // el que sabe el motor
   }
 
-  /** Devuelve una instancia si el host nativo está instalado, o null. */
-  static async detect() {
+  /** ¿Sabe hacer esto el motor que hay instalado? Los viejos no mandan «features». */
+  has(feature) { return !!this.info?.features?.includes(feature); }
+
+  /** Devuelve una instancia si el host nativo está instalado y contesta a tiempo, o null. */
+  static async detect(timeout = 3000) {
     const b = new NativeBackend();
     try {
-      b.info = await b.request('hello', {}, 3000);
+      b.info = await b.request('hello', {}, timeout);
       b.scheduleIdle();
       return b;
     } catch {
@@ -133,7 +144,7 @@ export class NativeBackend extends Backend {
     const port = chrome.runtime.connectNative(NativeBackend.HOST);
     port.onMessage.addListener((m) => this.onMessage(m));
     port.onDisconnect.addListener(() => {
-      const why = chrome.runtime.lastError?.message || 'El motor nativo se cerró.';
+      const why = chrome.runtime.lastError?.message || 'TurboDL.exe se ha cerrado.';
       if (this.port === port) this.port = null;
       for (const p of this.pending.values()) p.reject(new Error(why));
       this.pending.clear();
@@ -142,7 +153,19 @@ export class NativeBackend extends Backend {
       this.active.clear();
     });
     this.port = port;
+    this.sentLimit = 0;
+    // Puede que lo hayan actualizado desde la última vez: se vuelve a preguntar qué sabe hacer.
+    if (this.info) {
+      this.request('hello').then((info) => { this.info = info; this.emit('hello', info); return this.syncLimit(); }).catch(() => {});
+    }
     return port;
+  }
+
+  /** El tope de velocidad es del proceso: cada uno que arranca hay que decírselo. */
+  async syncLimit() {
+    if (!this.port || !this.has('limit') || this.sentLimit === this.limit) return;
+    this.sentLimit = this.limit;
+    await this.request('setLimit', { limit: this.limit });
   }
 
   disconnect() {
@@ -153,15 +176,17 @@ export class NativeBackend extends Backend {
 
   scheduleIdle() {
     clearTimeout(this.idleTimer);
-    if (!this.active.size) this.idleTimer = setTimeout(() => { if (!this.active.size) this.disconnect(); }, 20_000);
+    const idle = () => !this.active.size && !this.pending.size;
+    if (idle()) this.idleTimer = setTimeout(() => { if (idle()) this.disconnect(); }, 20_000);
   }
 
+  /** timeout 0: sin prisa (elegir una carpeta, mover un archivo grande a otro disco). */
   request(cmd, data = {}, timeout = 15_000) {
     const port = this.connect();
     clearTimeout(this.idleTimer);
     const reqId = ++this.reqId;
     return new Promise((resolve, reject) => {
-      const t = setTimeout(() => { this.pending.delete(reqId); reject(new Error('El motor nativo no responde')); }, timeout);
+      const t = timeout && setTimeout(() => { this.pending.delete(reqId); reject(new Error('TurboDL.exe no contesta. Prueba otra vez.')); }, timeout);
       this.pending.set(reqId, {
         resolve: (v) => { clearTimeout(t); resolve(v); },
         reject: (e) => { clearTimeout(t); reject(e); },
@@ -208,14 +233,17 @@ export class NativeBackend extends Backend {
   /** rec: el registro de IndexedDB; headers: Cookie, Referer y User-Agent del navegador. */
   async start(id, settings, rec, headers = {}) {
     this.active.add(id);
+    this.limit = limitOf(settings);
+    this.syncLimit().catch(() => {});
     await this.request('start', {
       id,
       url: rec.url,
       filename: rec.filename,
       partPath: rec.nativePartPath || '',
-      dir: settings.nativeDir || '',
+      dir: dirFor(settings, rec.filename),
       headers,
       connections: settings.nativeConnections,
+      autoResume: true, // si se corta la red, esta extensión la sigue sola
     });
   }
 
@@ -223,11 +251,19 @@ export class NativeBackend extends Backend {
   pause(id) { return this.request('pause', { id }); }
   cancel(id, rec) { return this.request('cancel', { id, partPath: rec?.nativePartPath || '' }); }
   async updateSettings(settings) {
-    if (this.port) await this.request('setConnections', { n: settings.nativeConnections });
+    this.limit = limitOf(settings);
+    if (!this.port) return;
+    await this.syncLimit();
+    await this.request('setConnections', { n: settings.nativeConnections });
   }
   open(path) { return this.request('open', { path }); }
   show(path) { return this.request('show', { path }); }
   stat(path) { return this.request('stat', { path }); }
+  /** La ventana de elegir carpeta; '' si se cierra sin elegir. */
+  async pickFolder(title, path) { return (await this.request('pickFolder', { title, path }, 0))?.path || ''; }
+  /** Lo lleva a otra carpeta y dice dónde ha quedado. */
+  async move(path, dir) { return (await this.request('move', { path, dir }, 0)).path; }
+  trash(path) { return this.request('trash', { path }, 60_000); }
 }
 
 /**

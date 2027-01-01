@@ -5,68 +5,94 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TurboDL · Descargas</title>
   <link rel="icon" href="icons/icon32.png">
+  <link rel="preload" href="ui/hanken.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="ui/tinta.css">
   <link rel="stylesheet" href="ui/theme.css">
   <link rel="stylesheet" href="ui/manager.css">
+  <script src="ui/aspecto.js"></script>
 </head>
 <body>
   <header class="bar">
     <div class="brand">
       <img class="logo" src="icons/icon48.png" alt="">
-      <div>
-        <h1>TurboDL</h1>
-        <span class="sub">Gestor de descargas</span>
-      </div>
-    </div>
-    <div class="stats">
-      <div><span class="num" id="total-speed">—</span><span class="cap">velocidad total</span></div>
-      <div><span class="num" id="active-count">0</span><span class="cap">activas</span></div>
+      <h1>TurboDL</h1>
     </div>
     <div class="bar-actions">
-      <label class="toggle">
-        <span id="enabled-text">Interceptar</span>
-        <span class="switch"><input id="enabled" type="checkbox" aria-label="Interceptar descargas"><span></span></span>
-      </label>
+      <button class="speed" id="speed-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="limit" title="Poner un límite de velocidad">
+        <span class="num" id="total-speed">—</span><span class="cap" id="speed-cap">velocidad</span>
+      </button>
       <button class="btn" id="settings-btn" aria-expanded="false" aria-controls="settings-panel">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
         Ajustes
       </button>
+      <div id="limit" class="menu limit" role="dialog" aria-label="Límite de velocidad" hidden></div>
     </div>
   </header>
 
   <main>
-    <section id="settings-panel" class="panel settings" hidden>
-      <div class="panel-head"><h2>Ajustes</h2><span class="saved">Guardado</span></div>
+    <p id="off-note" class="off-note" hidden><span>TurboDL está apagado: lo que descargues lo baja Chrome.</span> <button class="btn" id="turn-on" type="button">Encender</button></p>
+
+    <section id="settings-panel" class="panel settings" aria-label="Ajustes" hidden>
+      <div class="panel-head"><h2>Ajustes</h2><span class="saved" role="status">Guardado</span></div>
       <div id="settings" class="fields"></div>
     </section>
 
-    <form id="add-form" class="add" autocomplete="off">
-      <input id="add-url" type="url" placeholder="Pega un enlace para descargarlo con TurboDL" aria-label="Enlace a descargar" required>
+    <form id="add-form" class="add" autocomplete="off" novalidate>
+      <input id="add-url" type="text" inputmode="url" spellcheck="false" placeholder="Pega aquí un enlace, o varios" aria-label="Enlace a descargar">
       <button class="btn primary" type="submit">Descargar</button>
     </form>
-    <p id="add-msg" class="add-msg" role="status"></p>
+    <div id="add-msg" class="add-msg" role="status"></div>
+
+    <section id="links" class="panel links" aria-label="Enlaces pegados" hidden></section>
 
     <section>
-      <div class="section-head"><h2>En curso</h2></div>
+      <div class="section-head">
+        <h2>En curso</h2>
+        <div class="head-btns">
+          <button class="btn ghost" id="pause-all" type="button" hidden>Pausar todo</button>
+          <button class="btn ghost" id="resume-all" type="button" hidden>Reanudar todo</button>
+        </div>
+      </div>
       <div id="active-list" class="list"></div>
-      <div id="active-empty" class="empty">
+      <div id="active-empty" class="empty" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
         <p>No hay descargas en curso.</p>
-        <p class="faint">Haz clic en un enlace de descarga y TurboDL se encargará si el servidor permite descargar por partes.</p>
+        <p class="faint">Pulsa descargar en cualquier web, o pega y arrastra enlaces a esta página.</p>
       </div>
     </section>
 
-    <section id="history-section">
+    <section id="history-section" hidden>
       <div class="section-head">
         <h2>Terminadas</h2>
-        <button class="btn ghost" id="clear-history">Limpiar lista</button>
+        <button class="btn ghost" id="clear-history" type="button">Vaciar lista</button>
+      </div>
+      <div id="finder" class="finder" hidden>
+        <input id="search" type="search" placeholder="Buscar en las terminadas" aria-label="Buscar en las terminadas" spellcheck="false">
+        <button class="btn" id="filter-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="filters">Filtrar</button>
+        <div id="filters" class="menu filters" role="dialog" aria-label="Filtrar las terminadas" hidden>
+          <label for="by-type">Tipo</label><select id="by-type"></select>
+          <label for="by-date">Fecha</label>
+          <select id="by-date"><option value="">Cualquiera</option><option value="1">Hoy</option><option value="7">Última semana</option><option value="31">Último mes</option></select>
+          <label for="by-order">Orden</label>
+          <select id="by-order"><option value="">Últimas primero</option><option value="old">Primeras primero</option><option value="size">Más grandes primero</option><option value="name">Por nombre</option></select>
+          <button class="btn" id="no-filters" type="button">Quitar filtros</button>
+        </div>
       </div>
       <div id="history-list" class="list"></div>
+      <p id="history-none" class="none" hidden></p>
+      <div id="history-more" aria-hidden="true"></div>
     </section>
   </main>
 
+  <div id="picked" class="picked" role="status" hidden>
+    <span id="picked-text"></span>
+    <button class="btn" id="picked-menu" type="button" aria-haspopup="menu" aria-expanded="false">Opciones</button>
+    <button class="btn ghost" id="picked-none" type="button">Quitar selección</button>
+  </div>
+  <div id="drop" class="drop" hidden><p>Suelta aquí los enlaces</p></div>
+
   <template id="card-tpl">
-    <article class="card">
+    <article class="card" tabindex="0">
       <div class="file-icon"></div>
       <div class="body">
         <div class="row1">
@@ -80,11 +106,11 @@
         <div class="figures">
           <span class="pct"></span>
           <span class="bytes"></span>
-          <span class="speed"></span>
+          <span class="rate"></span>
           <span class="eta"></span>
-          <span class="conns"></span>
           <span class="elapsed"></span>
         </div>
+        <p class="soft-note" hidden></p>
         <p class="notice" hidden></p>
         <p class="err-msg" hidden></p>
       </div>

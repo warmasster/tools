@@ -114,7 +114,8 @@ export function createServer(opts) {
     try {
       switch (url.pathname) {
         case '/': return page(res);
-        case '/file.bin': return serveFile(req, res, { size: opts.size, name: `turbodl-test-${label(opts.size)}.bin` });
+        // ?copia=2: otro archivo que se llama igual (su versión es la de siempre más 200).
+        case '/file.bin': return serveFile(req, res, { size: opts.size, name: `turbodl-test-${label(opts.size)}.bin`, copy: Number(url.searchParams.get('copia')) || 0 });
         case '/small.bin': return serveFile(req, res, { size: 1024 * 1024, name: 'pequeno-1MB.bin', small: true });
         case '/html-download': return htmlDownload(res);
         case '/login': return login(res);
@@ -155,8 +156,8 @@ export function createServer(opts) {
     }
   });
 
-  async function serveFile(req, res, { size, name, small }) {
-    const v = small ? 1 : version();
+  async function serveFile(req, res, { size, name, small, copy = 0 }) {
+    const v = (small ? 1 : version()) + copy * 100;
     const etag = etagOf(v), lastModified = lastModOf(v);
     const headers = {
       'Content-Type': 'application/octet-stream',

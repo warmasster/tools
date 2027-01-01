@@ -263,12 +263,13 @@ async function main() {
   });
 
   await test('concurrent', async () => {
-    // Dos descargas del mismo servidor: entre las dos no pueden pasar de 6 conexiones.
+    // Dos descargas del mismo servidor (distintas, pero que se llaman igual): entre las dos no
+    // pueden pasar de 6 conexiones. Dos veces la misma no vale: la segunda no se baja.
     await fetch(`${A.base}/__reset`);
     const before = await knownIds(b);
     await b.openAndClick(`${A.base}/file.bin`);
     const id1 = await waitNewDownload(b, before);
-    await b.openAndClick(`${A.base}/file.bin`);
+    await b.openAndClick(`${A.base}/file.bin?copia=2`);
     const id2 = await waitNewDownload(b, new Set([...before, id1]));
     // Conexiones que el motor tiene asignadas a ese servidor, muestreadas mientras dura.
     let maxAlloc = 0, sampling = true;
@@ -282,7 +283,7 @@ async function main() {
     const [h1, h2] = await Promise.all([waitHistory(b, id1), waitHistory(b, id2)]).finally(() => { sampling = false; });
     await sampler;
     await checkHash(A.base, h1.path);
-    await checkHash(A.base, h2.path);
+    await checkHash(A.base, h2.path, { v: 201 });
     const st = await getJSON(`${A.base}/__stats`);
     if (maxAlloc > 6) throw new Error(`El motor asignó ${maxAlloc} conexiones al mismo servidor`);
     if (h1.path === h2.path) throw new Error('Las dos entregas tienen el mismo nombre (falta uniquify)');
@@ -436,7 +437,7 @@ async function main() {
         const h1 = await waitHistory(b, id1);
         const h2 = await waitHistory(b, id2);
         await checkHash(A.base, h1.path);
-        await checkHash(A.base, h2.path);
+        await checkHash(A.base, h2.path, { v: 201 });
         return 'la segunda esperó en cola y empezó sola al acabar la primera, hash OK';
       } finally {
         await b.evalSW('turbodl.setSettings({ nativeMaxActive: 4 })');

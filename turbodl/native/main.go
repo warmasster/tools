@@ -125,6 +125,7 @@ func cliGet(args []string) int {
 			req.Connections, _ = strconv.Atoi(next())
 		case "-o":
 			req.Dir = next()
+			os.MkdirAll(req.Dir, 0o755) // quien la escribe a mano la quiere ahí
 		case "-n":
 			req.Filename = next()
 		case "-H":

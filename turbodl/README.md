@@ -9,17 +9,21 @@ Gestor de descargas multiconexión que funciona **entero dentro de Chrome**, sin
 - reparte las conexiones entre las IPs del servidor;
 - escribe directamente en la carpeta final, sin copia, y marca el archivo como descargado de Internet, igual que Chrome.
 
-Todo lo demás (interceptación, gestor, pausa y reanudación) funciona igual.
+Además hace falta para elegir carpeta, mover o borrar archivos. Todo lo demás (interceptación, gestor, pausa y reanudación) funciona igual sin él.
 
 - **Hasta 6 conexiones por descarga**, con reparto dinámico: cuando una conexión acaba su trozo, parte por la mitad el trozo pendiente más grande y se pone con esa mitad.
 - **Pausar y reanudar**, también tras cerrar Chrome (o si se cuelga): al volver a abrirlo sigue donde iba.
 - **Reintentos por trozo** (hasta 5, con espera creciente) sin afectar al resto.
 - **Detecta si el archivo cambia en el servidor** (ETag / Last-Modified con If-Range) y en ese caso vuelve a empezar.
 - **Cookies y Referer** de la página original, para descargas que piden sesión.
-- **Gestor de descargas** en una pestaña, con barra de segmentos al estilo IDM, velocidad, tiempo restante y conexiones activas.
-- **Métricas:** cuánto lleva y cuánto tardó cada descarga (sin contar pausas ni cola), con la velocidad media. Salen en el gestor, en el popup y en el aviso de terminada.
-- **Vista rápida en el popup:** las 3 últimas descargas con su porcentaje, y botones para pausar, reanudar o cancelar sin abrir el gestor.
-- **Copiar enlace:** botón al lado de cada descarga.
+- **Gestor de descargas** en una pestaña, con barra de segmentos al estilo IDM, velocidad y tiempo restante.
+- **Carpetas:** eliges dónde se guarda y, si quieres, una carpeta para cada tipo (vídeos, música, documentos…). Lo ya bajado se puede mover.
+- **Varios enlaces de una vez:** pégalos o arrástralos al gestor y elige cuáles bajar.
+- **Varias descargas a la vez:** Ctrl o Mayús y clic para elegirlas, y el botón derecho para pausarlas, seguirlas, cancelarlas o moverlas juntas.
+- **Límite de velocidad** para todas juntas, que se nota al momento.
+- **Si se va Internet, sigue sola** cuando vuelve.
+- **Métricas:** cuánto lleva y cuánto tardó cada descarga (sin contar pausas ni cola), con la velocidad media.
+- **Ventanita del icono:** lo que está bajando ahora, con sus botones, sin abrir el gestor.
 - Interfaz en español, tema oscuro y sin librerías externas.
 
 ## Instalar
@@ -70,19 +74,37 @@ Necesita Chrome 116 o posterior.
 ## Uso
 
 - **Automático**: haz clic en cualquier enlace de descarga. Si el archivo pasa del tamaño mínimo (10 MB por defecto) y el servidor permite descargar por partes, se encarga TurboDL. Si no, la descarga sigue con Chrome como siempre. La de Chrome solo se cancela cuando TurboDL ya tiene la suya en marcha; y si el motor nativo no tiene permiso nada más empezar (inicio de sesión HTTP, enlaces que solo valen desde el navegador), se la vuelve a pasar a Chrome.
-- **Enlace caducado**: si una descarga parada falla porque su enlace ya no vale, vuelve a pulsar Descargar en la web: TurboDL reconoce el mismo archivo y sigue donde iba con el enlace nuevo.
-- **A la fuerza**: clic derecho en un enlace → **Descargar con TurboDL**. Así se ignora el tamaño mínimo y, si el servidor no admite Range, se descarga con una sola conexión. También puedes pegar un enlace en el gestor.
-- **Popup** (icono de la barra):
-  - vista previa de las 3 últimas descargas: porcentaje, velocidad, tiempo restante, lo que llevan o lo que tardaron;
-  - en cada una, botones para pausar o reanudar, cancelar (pide un segundo clic para no borrar nada por error) y copiar el enlace; un clic en el resto de la fila abre el gestor;
-  - activar o desactivar la interceptación;
-  - tamaño mínimo;
-  - conexiones por descarga (1-6) y conexiones totales;
-  - dominios excluidos;
-  - botón para abrir el gestor.
-- **Atajo**: `Alt+Mayús+T` activa o desactiva la interceptación. Se cambia en `chrome://extensions/shortcuts`. Con la interceptación desactivada, el icono muestra `OFF`.
-- **Gestor**: pausar, reanudar, cancelar, reintentar, copiar el enlace, abrir el archivo y mostrarlo en la carpeta. Si una descarga falla, el botón **Descargar con Chrome normal** sirve de plan B.
-- **Motor**: en los ajustes se elige entre **Nativo si está instalado** y **Solo el del navegador**. El popup muestra cuál se está usando. Con el nativo, **Descargas a la vez** (4 por defecto) pone en cola las demás, para no abrir cientos de conexiones de golpe.
+- **Enlace caducado**: si una descarga parada falla porque su enlace ya no vale, vuelve a pulsar Descargar en la web: TurboDL reconoce el mismo archivo y sigue donde iba. También puedes pegarle el enlace nuevo con **Poner enlace nuevo**; si es de otro archivo, avisa antes de tirar lo bajado.
+- **A la fuerza**: clic derecho en un enlace → **Descargar con TurboDL**. Así se ignora el tamaño mínimo y, si el servidor no admite Range, se descarga con una sola conexión. También puedes pegar un enlace en el gestor, con o sin el `https://`. Si lo que contesta la web es una página (la de «entra con tu cuenta», por ejemplo) y no el archivo, te lo dice en vez de guardarla con el nombre del archivo.
+- **Varios enlaces**: pégalos con `Ctrl+V` en cualquier parte del gestor, o arrastra encima enlaces o texto. Sale una lista con el nombre y el tamaño de cada uno (los mira de 3 en 3); quita los que no quieras y pulsa **Descargar**.
+- **El mismo enlace otra vez**: si ya se está bajando, te lo dice; si se había quedado en pausa o con error, sigue donde iba; y si ya lo tienes (mismo tamaño y el archivo sigue en su carpeta), te deja abrirlo, volver a bajarlo o dejarlo. Si lo pides desde la propia web, se baja y un aviso te deja abrir el que tenías o no bajarlo otra vez; un doble clic en Descargar baja uno solo.
+- **Ventanita** (icono de la barra): un interruptor para encender y apagar TurboDL, la velocidad, las 3 descargas que más importan ahora con sus botones (pausar, seguir, cancelar, abrir, mostrar en carpeta…) y los botones **Abrir gestor** y **Ajustes**. Copiar el enlace sale al pasar por la fila o con el botón derecho.
+- **Atajo**: `Alt+Mayús+T` enciende o apaga TurboDL. Se cambia en `chrome://extensions/shortcuts`. Apagado, lo que descargues lo baja Chrome y el icono muestra `OFF`.
+
+### El gestor
+
+- **En curso**: pausar, seguir, cancelar y, en el menú **⋮** o con el botón derecho, lo demás. Cancelar dice cuánto se borra y pide un segundo clic. Si el servidor no deja seguir a medias, la tarjeta lo avisa.
+- **Orden**: arrastra las tarjetas (o **Subir** y **Bajar** en el menú). **Empezar ya** mete una que espera; si no hay sitio, la última que entró lo deja y sigue después por donde iba.
+- **Varias**: Ctrl+clic, Mayús+clic o `Ctrl+A`, y **Opciones**. **Pausar todo** y **Reanudar todo** salen cuando hay más de una.
+- **Límite de velocidad**: pulsa la velocidad, arriba. **Suave** es la mitad de lo que da tu línea; también puedes escribir un número. Se reparte entre todas.
+- **Terminadas**: doble clic para abrir. En el menú: mover a otra carpeta, volver a bajar y borrar el archivo, que siempre va a la Papelera. Si el archivo ya no está, el botón pasa a ser **Volver a bajar**. Se puede buscar y filtrar por tipo y fecha.
+- **Vaciar lista** y **Quitar de la lista** no tocan los archivos y se pueden deshacer durante unos segundos.
+- **Si falla la conexión**, la descarga espera y lo vuelve a intentar sola, cada vez con más calma, o en cuanto vuelve Internet. **Pausar** la para de verdad.
+- **Descargar con Chrome** es el plan B si una falla. La de TurboDL no se quita hasta que Chrome acepta la suya.
+
+| Con el teclado | |
+|---|---|
+| Flechas, espacio, `Mayús`+flechas | Ir de una a otra y elegirlas |
+| `Intro` | Pausar o seguir; abrir una terminada |
+| `Alt`+flechas | Cambiar el orden |
+| `Supr` | Cancelar, o quitar de la lista |
+| `Ctrl+Z` | Deshacer, mientras se ve el aviso |
+
+### Ajustes
+
+Están en el gestor: encender y apagar, los avisos de Windows, el tamaño mínimo, cuántas descargas a la vez (4; las demás esperan en cola), la carpeta y las carpetas por tipo. En **Avanzado**: **Rápido (recomendado)** o **Solo Chrome**, las conexiones por descarga y las webs que se quedan en Chrome (puedes pegar la dirección entera).
+
+Elegir carpeta, mover y borrar necesitan `TurboDL.exe`, y el límite de velocidad no va con uno anterior a esto. Si falta o es viejo, se dice, y lo demás funciona igual. Si la carpeta elegida ya no está, se guarda en Descargas y la tarjeta lo dice. Si falta el disco donde se estaba guardando una, no empieza de cero: lo dice, y con el disco puesto **Reintentar** sigue donde iba.
 
 ## Cómo funciona
 
@@ -104,7 +126,7 @@ BroadcastChannel('turbodl') ← progreso en vivo → manager.html / popup.html
 - **Guardado del progreso** cada ~1 s, en este orden: se copian las posiciones, se hace `flush()` y luego se escribe en IndexedDB. Así lo guardado nunca va por delante de lo que está realmente en disco, y sobrevive a un cierre brusco.
 - **Interceptación** (`onDeterminingFilename`):
   - se ignoran las descargas creadas por extensiones, incluida la entrega final de TurboDL, para que no haya bucles;
-  - se hace un `GET` con `Range: bytes=0-0` (3 s como máximo) y solo se toma el control si responde 206, el tamaño coincide y no es HTML;
+  - se hace un `GET` con `Range: bytes=0-0` (3 s como máximo; 20 s si el enlace lo pides tú) y solo se toma el control si responde 206, el tamaño coincide y no es HTML;
   - siempre se llama a `suggest()`.
 - **Cookies y Referer**: `fetch` no deja fijarlos, así que se ponen con reglas de sesión de `declarativeNetRequest`. Se limitan a `tabIds: [-1]` y al dominio de la descarga, y se borran al pausar o terminar (y, si el service worker murió a mitad, al volver a arrancar). Las cookies solo se fuerzan si con `credentials: 'include'` el servidor responde como si no hubieran llegado. Si Chrome no dice de qué página viene la descarga, solo se usa como Referer la pestaña activa cuando es del mismo sitio.
 - **Entrega**: se crea un blob URL sobre el archivo de OPFS (sin copiarlo a memoria) y se pasa a `chrome.downloads.download`. Cuando se completa, se borra el temporal y el estado.
@@ -178,4 +200,4 @@ Opciones:
 - **Sin soporte de Range no hay reanudación**: con una sola conexión, pausar o reiniciar Chrome hace que vuelva a empezar.
 - **Descargas que dependen de un POST** (formularios) no se pueden repetir con GET. TurboDL las detecta (el servidor devuelve HTML o un tamaño distinto) y las deja a Chrome.
 - **Archivos comprimidos al vuelo** (`Content-Encoding: gzip`, etc.) no se pueden partir por rangos y se dejan a Chrome.
-- Los enlaces firmados que caducan pueden fallar al reanudar mucho después. Vuelve a pulsar el enlace en la web para seguir con uno nuevo; si no, el plan B es **Descargar con Chrome normal**.
+- Los enlaces firmados que caducan pueden fallar al reanudar mucho después. Vuelve a pulsar el enlace en la web para seguir con uno nuevo; si no, el plan B es **Descargar con Chrome**.

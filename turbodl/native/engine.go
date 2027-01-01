@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net"
 	"net/http"
@@ -66,6 +67,7 @@ const (
 	rampGain           = 1.10 // duplicar solo si la velocidad subió al menos un 10 %
 	probeEvery         = 30 * time.Second
 	maxCooldown        = 2 * time.Minute
+	maxBusy            = 6         // esperas antes de empezar si el servidor dice que está ocupado (~1 min)
 	drainLimit         = 256 << 10 // si al cortar un rango quedan menos bytes, se leen para reutilizar la conexión
 	partExt            = ".turbodl"
 	stateExt           = ".turbodl.json"
@@ -79,6 +81,7 @@ var (
 	errSlow     = errors.New("conexión lenta")
 	errYield    = errors.New("conexión sobrante")
 	errStall    = errors.New("conexión parada")
+	errShort    = errors.New("la conexión se cerró antes de tiempo")
 	errRestart  = errors.New("reinicio")
 )
 
@@ -90,8 +93,9 @@ type Request struct {
 	PartPath    string            `json:"partPath,omitempty"` // reanudar este .turbodl
 	Headers     map[string]string `json:"headers,omitempty"`  // Cookie, Referer, User-Agent...
 	Connections int               `json:"connections,omitempty"`
-	HTTP2       bool              `json:"http2,omitempty"`    // permitir HTTP/2 (desactivado: 1 TCP por conexión)
-	NoSpread    bool              `json:"noSpread,omitempty"` // no repartir entre IPs
+	HTTP2       bool              `json:"http2,omitempty"`      // permitir HTTP/2 (desactivado: 1 TCP por conexión)
+	NoSpread    bool              `json:"noSpread,omitempty"`   // no repartir entre IPs
+	AutoResume  bool              `json:"autoResume,omitempty"` // quien la pide la sigue sola si falla la red: no insistir tanto aquí
 }
 
 type Progress struct {
@@ -110,6 +114,7 @@ type Info struct {
 	Size      int64  `json:"size"`
 	RangeOK   bool   `json:"rangeOK"`
 	Resumed   bool   `json:"resumed"`
+	LostDir   string `json:"lostDir,omitempty"` // la carpeta elegida, si no vale: va a Descargas
 }
 
 type HTTPError struct {
@@ -216,6 +221,7 @@ type Download struct {
 	file      *os.File
 	finalPath string
 	partPath  string
+	lostDir   string // la carpeta pedida en la que no se ha podido guardar
 	failErr   error
 	restartOf error // errChanged / errNoRange pendiente
 	limited   bool
@@ -247,6 +253,14 @@ func (d *Download) SetConnections(n int) {
 	d.trimLocked()
 	d.mu.Unlock()
 	d.poke()
+}
+
+// limitChanged: con otro tope de velocidad, lo medido al abrir conexiones ya no vale. Se
+// vuelve a probar si más conexiones dan más.
+func (d *Download) limitChanged() {
+	d.mu.Lock()
+	d.plateau, d.flat = false, 0
+	d.mu.Unlock()
 }
 
 // Pause y Cancel paran la descarga; Run devuelve ErrPaused / ErrCanceled.
@@ -287,6 +301,8 @@ func (d *Download) notice(msg string) {
 func (d *Download) Run(parent context.Context) (string, error) {
 	d.ctx, d.cancel = context.WithCancelCause(parent)
 	defer d.cancel(nil)
+	defer d.unclaim()
+	defer speedLimit.forget(d)
 	if d.lookupIP == nil {
 		d.lookupIP = func(ctx context.Context, host string) ([]net.IP, error) {
 			return net.DefaultResolver.LookupIP(ctx, "ip", host)
@@ -321,8 +337,12 @@ func (d *Download) stopErr(err error) error {
 // leyendo (no se desperdicia un viaje de ida y vuelta en "sondear").
 func (d *Download) prepare() (*http.Response, *worker, error) {
 	d.workers = map[int]*worker{}
-	if d.Req.PartPath == "" && d.Req.Dir != "" {
-		d.Req.PartPath = findResumable(d.Req.Dir, d.Req.URL)
+	if d.restartOf == nil {
+		if d.Req.PartPath != "" && !d.claim(d.Req.PartPath) {
+			d.Req.PartPath = "" // lo está usando otra descarga: esta va aparte
+		} else if d.Req.PartPath == "" && d.Req.Dir != "" {
+			d.Req.PartPath = findResumable(d.Req.Dir, d.Req.URL, d.claim)
+		}
 	}
 	if d.Req.PartPath != "" && d.restartOf == nil {
 		if ok, err := d.loadState(); err != nil {
@@ -347,23 +367,7 @@ func (d *Download) prepare() (*http.Response, *worker, error) {
 
 	w := d.newWorker()
 	firstEnd := int64(-1) // fin del tramo pedido (-1: hasta el final)
-	var resp *http.Response
-	for attempt := 0; ; attempt++ {
-		resp, err = d.do(w, d.Req.URL, 0, firstChunk, false)
-		if err == nil || attempt >= 3 || d.ctx.Err() != nil {
-			break
-		}
-		// Fallo de red en la primera petición: otra IP y otra vez.
-		w.tr.CloseIdleConnections()
-		if len(d.ips) > 0 {
-			w.ip = d.ips[d.ipNext%len(d.ips)]
-			d.ipNext++
-		}
-		select {
-		case <-time.After(time.Duration(500<<attempt) * time.Millisecond):
-		case <-d.ctx.Done():
-		}
-	}
+	resp, err := d.firstContact(w)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -401,21 +405,28 @@ func (d *Download) prepare() (*http.Response, *worker, error) {
 		if name == "" {
 			name = filenameFrom(resp, d.url)
 		}
-		dir := d.Req.Dir
+		dir, down := d.Req.Dir, DownloadsDir()
 		if dir == "" {
-			dir = DownloadsDir()
+			dir = down
 		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			resp.Body.Close()
-			return nil, nil, err
+		chosen := !strings.EqualFold(filepath.Clean(dir), filepath.Clean(down))
+		final, err := "", errFolder
+		if !chosen || isDir(dir) {
+			final, err = reserveIn(dir, name)
 		}
-		final, f, err := reservePath(filepath.Join(dir, sanitizeFilename(name)))
+		if chosen && err != nil && !diskFull(err) {
+			// La carpeta elegida ya no está (borrada, en otro disco, en la red…) o no deja escribir.
+			if final, err = reserveIn(down, name); err == nil {
+				d.lostDir = dir
+				d.notice(fmt.Sprintf("No se puede guardar en «%s»: se guarda en Descargas.", dir))
+			}
+		}
 		if err != nil {
 			resp.Body.Close()
 			return nil, nil, err
 		}
-		f.Close()
 		d.finalPath, d.partPath = final, final+partExt
+		d.claim(d.partPath)
 	}
 	if d.size > 0 {
 		if free, ok := freeSpace(filepath.Dir(d.partPath)); ok && free < uint64(d.size)+64<<20 {
@@ -436,19 +447,93 @@ func (d *Download) prepare() (*http.Response, *worker, error) {
 	d.segs[0].reqEnd = firstEnd
 	w.seg = d.segs[0]
 	if d.OnInfo != nil {
-		d.OnInfo(Info{FinalPath: d.finalPath, PartPath: d.partPath, Size: d.size, RangeOK: d.rangeOK})
+		d.OnInfo(Info{FinalPath: d.finalPath, PartPath: d.partPath, Size: d.size, RangeOK: d.rangeOK, LostDir: d.lostDir})
 	}
 	d.saveState()
 	return resp, w, nil
+}
+
+// firstContact pide el principio del archivo. Insiste si falla la red, espera si el
+// servidor pide esperar (429 o 503) y, si no sabe decir cuánto pesa, lo pide entero.
+func (d *Download) firstContact(w *worker) (*http.Response, error) {
+	from := int64(0) // -1: sin Range
+	busy, failed := 0, 0
+	wait := func(t time.Duration) {
+		select {
+		case <-time.After(t):
+		case <-d.ctx.Done():
+		}
+	}
+	for {
+		resp, err := d.do(w, d.Req.URL, from, firstChunk, false)
+		if err != nil {
+			if failed >= 3 || d.ctx.Err() != nil {
+				return nil, err
+			}
+			// Fallo de red: otra IP y otra vez.
+			w.tr.CloseIdleConnections()
+			if len(d.ips) > 0 {
+				w.ip = d.ips[d.ipNext%len(d.ips)]
+				d.ipNext++
+			}
+			wait(time.Duration(500<<failed) * time.Millisecond)
+			failed++
+			continue
+		}
+		switch st := resp.StatusCode; {
+		case st == http.StatusTooManyRequests || st == http.StatusServiceUnavailable:
+			pause := max(httpError(resp).RetryAfter, time.Second<<busy)
+			if busy >= maxBusy || pause > maxCooldown {
+				return resp, nil // demasiado: que lo diga y se reintente a mano
+			}
+			resp.Body.Close()
+			if busy++; busy == 1 {
+				d.notice("El servidor está ocupado y pide esperar un momento: la descarga empezará sola.")
+			}
+			wait(pause)
+			if d.ctx.Err() != nil {
+				return nil, context.Cause(d.ctx)
+			}
+			continue
+		case from == 0 && (st == http.StatusRequestedRangeNotSatisfiable || st == http.StatusPartialContent && unknownTotal(resp)):
+			resp.Body.Close()
+			from = -1
+			continue
+		}
+		if busy > 0 {
+			d.notice("")
+		}
+		return resp, nil
+	}
+}
+
+// unknownTotal: el servidor acepta partes pero no dice cuánto pesa («bytes 0-9/*»).
+func unknownTotal(resp *http.Response) bool {
+	cr, ok := parseContentRange(resp.Header.Get("Content-Range"))
+	return ok && cr.total < 0
 }
 
 func (d *Download) loadState() (bool, error) {
 	if !isPartPath(d.Req.PartPath) {
 		return false, nil // no es un parcial de TurboDL: no se toca
 	}
+	if vol := filepath.VolumeName(d.Req.PartPath); vol != "" && !isDir(vol+`\`) {
+		// El disco no está conectado: lo que había sigue allí. Empezar de cero sería perderlo.
+		return false, fmt.Errorf("no se encuentra «%s», donde se estaba guardando. Conéctalo y pulsa Reintentar", vol)
+	}
 	raw, err := os.ReadFile(statePath(d.Req.PartPath))
+	for i := 0; i < 20 && err != nil && !errors.Is(err, fs.ErrNotExist); i++ { // cogido un momento por otro programa
+		time.Sleep(50 * time.Millisecond)
+		raw, err = os.ReadFile(statePath(d.Req.PartPath))
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		// Sin estado no se puede seguir (el servidor no dejaba bajar por partes): se
+		// empieza de cero, y lo que había sobra.
+		remove(d.Req.PartPath)
+		return false, nil
+	}
 	if err != nil {
-		return false, nil // sin estado: empezar de cero
+		return false, err
 	}
 	var st savedState
 	fi, ferr := os.Stat(d.Req.PartPath)
@@ -456,8 +541,7 @@ func (d *Download) loadState() (bool, error) {
 		!strings.EqualFold(st.FinalPath+partExt, d.Req.PartPath) || !validSegments(st.Segments, st.Size) {
 		// Estado roto o que no cuadra: lo que hay no sirve para seguir. Se borra para
 		// no dejar un parcial de gigas huérfano (y que el nombre quede libre).
-		os.Remove(d.Req.PartPath)
-		os.Remove(statePath(d.Req.PartPath))
+		removePart(d.Req.PartPath)
 		return false, nil
 	}
 	d.url, d.size, d.etag, d.lastMod, d.rangeOK = st.FinalURL, st.Size, st.ETag, st.LastModified, true
@@ -517,8 +601,7 @@ func (d *Download) closeFile() {
 func (d *Download) removeFiles() {
 	d.closeFile()
 	if d.partPath != "" {
-		os.Remove(d.partPath)
-		os.Remove(statePath(d.partPath))
+		removePart(d.partPath)
 	}
 }
 
@@ -595,7 +678,7 @@ func (d *Download) newWorker() *worker {
 	return w
 }
 
-// do hace una petición de rango [from, to) (to = -1 hasta el final).
+// do hace una petición de rango [from, to) (to = -1 hasta el final; from = -1, el archivo entero sin Range).
 func (d *Download) do(w *worker, rawURL string, from, to int64, ifRange bool) (*http.Response, error) {
 	ctx, cancel := context.WithCancelCause(d.ctx)
 	d.mu.Lock()
@@ -621,7 +704,9 @@ func (d *Download) do(w *worker, rawURL string, from, to int64, ifRange bool) (*
 		}
 		req.Header.Set(k, v)
 	}
-	if to >= 0 {
+	if from < 0 {
+		// Entero, sin Range.
+	} else if to >= 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, to-1))
 	} else {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
@@ -798,7 +883,7 @@ func (d *Download) handle(w *worker, seg *segment, err error, retries *int) bool
 	*retries++
 	limit := maxRetries
 	var he2 *HTTPError
-	if others == 0 && !errors.As(err, &he2) {
+	if others == 0 && !errors.As(err, &he2) && !d.Req.AutoResume {
 		limit = maxRetriesAlone // cortes de red con una sola conexión: aguantar más
 	}
 	if *retries > limit {
@@ -934,6 +1019,9 @@ func (d *Download) stream(w *worker, seg *segment, resp *http.Response, requeste
 		}
 	}()
 
+	ctx, owe := resp.Request.Context(), 0 // lo leído que aún no se ha «pagado» al tope de velocidad
+	defer func() { speedLimit.pay(ctx, d, owe) }()
+
 	stall := time.AfterFunc(stallTimeout, func() {
 		d.mu.Lock()
 		c := w.cancel
@@ -950,8 +1038,18 @@ func (d *Download) stream(w *worker, seg *segment, resp *http.Response, requeste
 				return err
 			}
 		}
-		m, rerr := resp.Body.Read(buf[n:])
+		if owe > 0 && speedLimit.on() {
+			stall.Stop() // la que espera es esta punta: el servidor no tiene la culpa
+			speedLimit.pay(ctx, d, owe)
+			if ctx.Err() != nil {
+				return context.Cause(ctx) // parada mientras esperaba: lo que quede por leer ya no se quiere
+			}
+			stall.Reset(stallTimeout)
+		}
+		owe = 0
+		m, rerr := resp.Body.Read(buf[n : n+speedLimit.slice(len(buf)-n)])
 		if m > 0 {
+			owe = m
 			stall.Reset(stallTimeout)
 			d.mu.Lock()
 			if seg.w != w {
@@ -995,7 +1093,7 @@ func (d *Download) stream(w *worker, seg *segment, resp *http.Response, requeste
 			short := target >= 0 && seg.pos < target
 			d.mu.Unlock()
 			if short {
-				return errors.New("la conexión se cerró antes de tiempo")
+				return errShort
 			}
 			return nil
 		}
@@ -1287,8 +1385,7 @@ func (d *Download) loop(first *http.Response, w0 *worker) (string, error) {
 
 func (d *Download) restart(reason error) error {
 	d.closeFile()
-	os.Remove(d.partPath)
-	os.Remove(statePath(d.partPath))
+	removePart(d.partPath)
 	if errors.Is(reason, errChanged) {
 		d.notice("El archivo ha cambiado en el servidor: la descarga empieza de cero.")
 	} else {
@@ -1349,7 +1446,7 @@ func (d *Download) finish() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("no se pudo renombrar el archivo terminado: %w", err)
 	}
-	os.Remove(statePath(d.partPath))
+	removeState(d.partPath)
 	d.markFromInternet(final)
 	return final, nil
 }
@@ -1450,9 +1547,9 @@ func (d *Download) evictSlow(window time.Duration) {
 			slowest = w
 		}
 	}
-	// Con pocas conexiones, o si el servidor está limitando (reconectar sería otro
-	// rechazo), no se sustituye ninguna.
-	if len(speeds) < 6 || slowest == nil || d.limited || d.rateLimit {
+	// Con pocas conexiones, si el servidor está limitando (reconectar sería otro rechazo)
+	// o si hay un tope puesto (van despacio a propósito), no se sustituye ninguna.
+	if len(speeds) < 6 || slowest == nil || d.limited || d.rateLimit || speedLimit.on() {
 		return
 	}
 	sort.Float64s(speeds)
@@ -1520,23 +1617,104 @@ func siteOf(host string) string {
 	return strings.Join(p[len(p)-n:], ".")
 }
 
-// findResumable busca en dir una descarga a medias de la misma URL.
-func findResumable(dir, rawURL string) string {
-	matches, _ := filepath.Glob(filepath.Join(dir, "*"+stateExt))
-	for _, m := range matches {
-		raw, err := os.ReadFile(m)
+// Parciales que está usando alguna descarga de este proceso: dos no pueden escribir en
+// el mismo archivo.
+var (
+	partsMu sync.Mutex
+	parts   = map[string]*Download{}
+)
+
+// claim aparta un parcial para esta descarga. false si ya lo tiene otra.
+func (d *Download) claim(part string) bool {
+	k := strings.ToLower(filepath.Clean(part))
+	partsMu.Lock()
+	defer partsMu.Unlock()
+	if o := parts[k]; o != nil && o != d {
+		return false
+	}
+	parts[k] = d
+	return true
+}
+
+func (d *Download) unclaim() {
+	partsMu.Lock()
+	defer partsMu.Unlock()
+	for k, o := range parts {
+		if o == d {
+			delete(parts, k)
+		}
+	}
+}
+
+// remove borra un archivo. Insiste un momento: Windows no deja borrar uno que otro esté
+// leyendo (otra descarga que busca la suya, el antivirus…).
+func remove(p string) {
+	for i := 0; i < 20; i++ {
+		if err := os.Remove(p); err == nil || errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func removeState(part string) {
+	remove(statePath(part))
+	remove(statePath(part) + ".tmp")
+}
+
+func removePart(part string) {
+	remove(part)
+	removeState(part)
+}
+
+// states: los estados guardados que hay en dir, con su contenido.
+func states(dir string) map[string]savedState {
+	out := map[string]savedState{}
+	files, _ := os.ReadDir(dir) // no Glob: una carpeta con corchetes en el nombre no se encontraría
+	for _, f := range files {
+		if !strings.HasSuffix(strings.ToLower(f.Name()), stateExt) {
+			continue
+		}
+		p := filepath.Join(dir, f.Name())
+		raw, err := os.ReadFile(p)
 		if err != nil {
 			continue
 		}
 		var st savedState
-		if json.Unmarshal(raw, &st) == nil && st.URL == rawURL {
-			part := strings.TrimSuffix(m, stateExt) + partExt
-			if _, err := os.Stat(part); err == nil {
-				return part
-			}
+		if json.Unmarshal(raw, &st) == nil && st.Version > 0 {
+			out[p] = st
+		}
+	}
+	return out
+}
+
+func partOf(state string) string { return state[:len(state)-len(stateExt)] + partExt }
+
+// findResumable busca en dir una descarga a medias de la misma URL que esté libre.
+func findResumable(dir, rawURL string, claim func(string) bool) string {
+	for p, st := range states(dir) {
+		if st.URL != rawURL {
+			continue
+		}
+		if _, err := os.Stat(partOf(p)); err == nil && claim(partOf(p)) {
+			return partOf(p)
 		}
 	}
 	return ""
+}
+
+// cleanOrphans quita de dir los estados de TurboDL que se quedaron sin su descarga.
+func cleanOrphans(dir string) {
+	for p, st := range states(dir) {
+		if _, err := os.Stat(partOf(p)); !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		fi, err := os.Stat(p)
+		if err != nil || time.Since(fi.ModTime()) < time.Minute || !strings.EqualFold(filepath.Base(st.FinalPath)+stateExt, filepath.Base(p)) {
+			continue
+		}
+		remove(p)
+	}
 }
 
 type contentRange struct{ start, end, total int64 }
@@ -1573,15 +1751,27 @@ func parseContentRange(h string) (contentRange, bool) {
 func filenameFrom(resp *http.Response, rawURL string) string {
 	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
 		if _, params, err := mime.ParseMediaType(cd); err == nil && params["filename"] != "" {
-			return params["filename"]
+			return validText(params["filename"])
 		}
 	}
 	if u, err := url.Parse(rawURL); err == nil {
-		if name, err := url.PathUnescape(path.Base(u.Path)); err == nil && name != "/" && name != "." && name != "" {
-			return name
+		if name := path.Base(u.Path); name != "/" && name != "." && name != "" { // u.Path ya viene sin los %XX
+			return validText(name)
 		}
 	}
 	return "descarga"
+}
+
+// validText: si no es UTF-8, es de una web antigua (Latin-1): cada byte es una letra.
+func validText(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	out := make([]rune, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		out = append(out, rune(s[i]))
+	}
+	return string(out)
 }
 
 func sanitizeFilename(name string) string {
@@ -1631,6 +1821,23 @@ func reservedName(name string) bool {
 		}
 	}
 	return false
+}
+
+// reserveIn aparta en dir un nombre libre para el archivo. El nombre puede venir de una
+// web: aquí se limpia y se comprueba que no se sale de la carpeta.
+func reserveIn(dir, name string) (string, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	p := filepath.Join(dir, sanitizeFilename(name))
+	if !strings.EqualFold(filepath.Dir(p), filepath.Clean(dir)) {
+		return "", fmt.Errorf("nombre de archivo no válido: %s", name)
+	}
+	final, f, err := reservePath(p)
+	if err != nil {
+		return "", err
+	}
+	return final, f.Close()
 }
 
 // reservePath elige un nombre libre y crea su .turbodl con O_EXCL: si dos descargas

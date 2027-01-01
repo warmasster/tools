@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,9 @@ import (
 
 // DownloadsDir es la carpeta "Descargas" del usuario (aunque la haya movido).
 func DownloadsDir() string {
+	if enPruebas() {
+		return filepath.Join(os.Getenv("TURBOQA"), "Descargas")
+	}
 	if p, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, 0); err == nil && p != "" {
 		return p
 	}
@@ -38,6 +42,11 @@ func freeSpace(dir string) (uint64, bool) {
 		return 0, false
 	}
 	return free, true
+}
+
+// diskFull: el error es que no queda sitio en el disco.
+func diskFull(err error) bool {
+	return errors.Is(err, windows.ERROR_DISK_FULL) || errors.Is(err, windows.ERROR_HANDLE_DISK_FULL)
 }
 
 // setSparse marca (o desmarca) el archivo como disperso.

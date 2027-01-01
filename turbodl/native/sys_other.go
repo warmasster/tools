@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,9 @@ import (
 )
 
 func DownloadsDir() string {
+	if enPruebas() {
+		return filepath.Join(os.Getenv("TURBOQA"), "Descargas")
+	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, "Downloads")
 }
@@ -31,6 +35,8 @@ func freeSpace(dir string) (uint64, bool) {
 	return uint64(st.Bavail) * uint64(st.Bsize), true
 }
 
+func diskFull(err error) bool { return errors.Is(err, syscall.ENOSPC) }
+
 func setSparse(*os.File, bool) {} // en Linux/macOS los huecos ya son dispersos
 
 func openPath(p string) error {
@@ -45,6 +51,22 @@ func showInFolder(p string) error {
 		return exec.Command("open", "-R", p).Start()
 	}
 	return exec.Command("xdg-open", filepath.Dir(p)).Start()
+}
+
+// Elegir carpeta y la Papelera solo están hechas para Windows.
+func folderDialog(title, initial string) (string, error) {
+	return "", errors.New("Elegir carpeta solo funciona en Windows.")
+}
+
+func recycle(path string) error { return errNoTrash }
+
+func fileBusy(err error) bool { return errors.Is(err, syscall.ETXTBSY) }
+
+func moveFile(from, to string) error {
+	if _, err := os.Lstat(to); err == nil {
+		return os.ErrExist
+	}
+	return os.Rename(from, to)
 }
 
 func messageBox(title, text string, isError bool) { println(title + ": " + text) }
