@@ -53,7 +53,7 @@ func main() {
 		}
 	}
 	app := NewApp()
-	err := wails.Run(&options.App{
+	err := wails.Run(aspectoAplicar("turbocam", &options.App{
 		Title:            "TurboCAM",
 		Width:            1240,
 		Height:           780,
@@ -61,7 +61,7 @@ func main() {
 		MinHeight:        minH,
 		Frameless:        true,
 		BackgroundColour: &options.RGBA{R: 16, G: 18, B: 22, A: 255},
-		AssetServer:      &assetserver.Options{Assets: assets},
+		AssetServer:      &assetserver.Options{Middleware: aspectoServir("turbocam"), Assets: assets},
 		OnStartup:        app.startup,
 		OnDomReady:       app.domReady,
 		OnBeforeClose:    app.beforeClose,
@@ -82,7 +82,7 @@ func main() {
 			DisablePinchZoom:    true,
 			WindowClassName:     windowClass,
 		},
-	})
+	}))
 	if err != nil {
 		fatal("No se pudo abrir TurboCAM:\n\n" + err.Error())
 	}

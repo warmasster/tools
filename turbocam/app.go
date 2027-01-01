@@ -648,7 +648,7 @@ func (a *App) SetWindowMode(on bool) {
 		runtime.WindowSetAlwaysOnTop(a.ctx, getSettings().OnTop)
 	} else {
 		runtime.WindowSetAlwaysOnTop(a.ctx, false)
-		runtime.WindowSetMinSize(a.ctx, minW, minH)
+		runtime.WindowSetMinSize(a.ctx, aspectoMedida("turbocam", minW), aspectoMedida("turbocam", minH))
 		if a.savedW > 0 {
 			runtime.WindowSetSize(a.ctx, a.savedW, a.savedH)
 		}

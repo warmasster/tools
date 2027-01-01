@@ -165,7 +165,7 @@
     if (apps.length) h += `<span class="pill live" title="Apps que están usando la cámara ahora mismo"><i class="dot"></i>En uso por <b>${esc(apps.join(", "))}</b></span>`;
     else h += `<span class="pill" title="Ninguna app está usando la cámara TurboCAM"><i class="dot"></i>Ninguna app usa la cámara</span>`;
     if (e.autoProfile) h += `<span class="pill prof">${ic("layers")}Perfil <b>${esc(e.autoProfile)}</b></span>`;
-    if (st.camera.error) h += `<span class="pill" style="color:var(--bad);border-color:rgba(255,143,133,.4)">${ic("err")}<b>La cámara virtual no está registrada</b></span>`;
+    if (st.camera.error) h += `<span class="pill" style="color:var(--bad);border-color:color-mix(in srgb, var(--bad) 40%, transparent)">${ic("err")}<b>La cámara virtual no está registrada</b></span>`;
     // Windows 11 sin la cámara nativa: Discord (desde octubre de 2026) no ve la otra.
     if (st.camera.nativeSupported && !st.camera.native)
       h += `<button class="pill warn" id="pill-native" title="Discord y la app Cámara de Windows solo ven la cámara nativa">${ic("cam")}<b>Activa la cámara de Windows 11</b> para Discord</button>`;
