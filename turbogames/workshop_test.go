@@ -52,7 +52,7 @@ func TestPresetCodeRoundTrip(t *testing.T) {
 	for i := uint64(0); i < 300; i++ {
 		p.Mods = append(p.Mods, PresetMod{ID: 450814997 + i*7919, Title: "x"})
 	}
-	code := encodeCode(p)
+	code := encodeCode(p, codeNotes)
 	if !strings.HasPrefix(code, codePrefix) || len(code) > 3000 {
 		t.Fatalf("código de %d caracteres", len(code))
 	}
@@ -277,15 +277,15 @@ func TestModHistoryAndTags(t *testing.T) {
 	title := func(id uint64) string { return "M" + strconv.FormatUint(id, 10) }
 	a.mstore.record("acc", 5, []uint64{1, 2, 3}, title)
 	a.mstore.record("acc", 5, []uint64{2, 3, 4}, title)
-	removed, since := a.mstore.history("acc", 5)
+	removed, since, _ := a.mstore.history("acc", 5)
 	if len(removed) != 1 || removed[0].ID != 1 || removed[0].Title != "M1" || len(since) != 3 || since[4] == 0 {
 		t.Fatalf("%+v %v", removed, since)
 	}
 	a.mstore.record("acc", 5, []uint64{1, 2, 3, 4}, title) // vuelve a suscribirse
-	if removed, _ := a.mstore.history("acc", 5); len(removed) != 0 {
+	if removed, _, _ := a.mstore.history("acc", 5); len(removed) != 0 {
 		t.Fatalf("%+v", removed)
 	}
-	if removed, _ := a.mstore.history("otra", 5); len(removed) != 0 {
+	if removed, _, _ := a.mstore.history("otra", 5); len(removed) != 0 {
 		t.Fatal("el historial es por cuenta")
 	}
 	got, err := a.SetModTags([]uint64{7, 8}, []string{"gráficos", "#probar"}, nil)
@@ -295,6 +295,13 @@ func TestModHistoryAndTags(t *testing.T) {
 	got, _ = a.SetModTags([]uint64{7}, nil, []string{"Gráficos"})
 	if len(got["7"]) != 1 || got["7"][0] != "probar" || len(a.mstore.tags(8)) != 2 {
 		t.Fatalf("%v %v", got, a.mstore.tags(8))
+	}
+}
+
+func TestSubscribedOnDisk(t *testing.T) {
+	local := map[uint64]steam.WorkshopItem{1: {ID: 1}, 2: {ID: 2, SubscribedBy: 7}}
+	if !subscribedOnDisk(local, 7) || subscribedOnDisk(local, 8) || subscribedOnDisk(local, 0) || subscribedOnDisk(nil, 7) {
+		t.Error("no distingue de quién son los mods del disco")
 	}
 }
 

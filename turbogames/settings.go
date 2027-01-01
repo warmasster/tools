@@ -17,6 +17,8 @@ type Settings struct {
 	// WorkshopManual: no conectar con Steam solo por abrir los mods de un juego
 	// (mientras está conectado, los amigos ven «jugando a…»)
 	WorkshopManual bool `json:"workshopManual"`
+	// TaskbarAccounts: las tres últimas cuentas, con clic derecho en el icono de la barra de tareas
+	TaskbarAccounts bool `json:"taskbarAccounts"`
 }
 
 func defaultSettings() Settings {

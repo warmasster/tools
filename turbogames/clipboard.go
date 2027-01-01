@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"runtime"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -86,6 +87,10 @@ func setClipboard(text string, secret bool) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Windows apunta qué hilo lo tiene abierto: si Go cambiara de hilo a medias, no se podría
+	// ni escribir ni cerrar, y se quedaría bloqueado para todos los programas.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if err := openClipboard(); err != nil {
 		return 0, err
 	}
@@ -125,14 +130,27 @@ func clipboardSeq() uint32 {
 
 func lastSecretSeq() uint32 { return lastSecret.Load() }
 
-// clearClipboardIf vacía el portapapeles si nadie ha copiado nada después.
-func clearClipboardIf(seq uint32) {
-	if seq == 0 || clipboardSeq() != seq {
-		return
+// clearClipboardIf vacía el portapapeles si nadie ha copiado nada después. Dice si lo ha hecho.
+// Si otro programa lo tiene cogido, insiste hasta tries veces (cada una, medio segundo como
+// mucho): a la primera, la contraseña se quedaría ahí para siempre.
+func clearClipboardIf(seq uint32, tries int) bool {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	for i := 0; i < tries; i++ {
+		if seq == 0 || clipboardSeq() != seq {
+			return false
+		}
+		if openClipboard() != nil {
+			continue
+		}
+		ok := uintptr(0)
+		if clipboardSeq() == seq { // justo mientras se esperaba pueden haber copiado otra cosa
+			ok, _, _ = procEmptyClipboard.Call()
+		}
+		procCloseClipboard.Call()
+		if ok != 0 {
+			return true
+		}
 	}
-	if openClipboard() != nil {
-		return
-	}
-	procEmptyClipboard.Call()
-	procCloseClipboard.Call()
+	return false
 }

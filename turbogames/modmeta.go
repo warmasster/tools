@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -94,7 +95,8 @@ func (s *modStore) record(account string, appid uint32, ids []uint64, title func
 // history devuelve los mods de ese juego a los que la cuenta estuvo suscrita y
 // ya no (los más recientes primero), y cuándo se suscribió a cada uno de los
 // que tiene.
-func (s *modStore) history(account string, appid uint32) (removed []histItem, since map[uint64]int64) {
+// first es cuándo se miraron por primera vez: los de ese día ya estaban de antes.
+func (s *modStore) history(account string, appid uint32) (removed []histItem, since map[uint64]int64, first int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	since = map[uint64]int64{}
@@ -103,6 +105,9 @@ func (s *modStore) history(account string, appid uint32) (removed []histItem, si
 		id, err := strconv.ParseUint(k, 10, 64)
 		if err != nil {
 			continue
+		}
+		if first == 0 || e.First < first {
+			first = e.First
 		}
 		if e.Removed > 0 {
 			removed = append(removed, histItem{ID: id, Title: e.Title, Removed: e.Removed, First: e.First})
@@ -114,7 +119,7 @@ func (s *modStore) history(account string, appid uint32) (removed []histItem, si
 	if len(removed) > 1000 {
 		removed = removed[:1000]
 	}
-	return removed, since
+	return removed, since, first
 }
 
 type histItem struct {
@@ -127,6 +132,9 @@ type histItem struct {
 // SetModTags añade y quita etiquetas tuyas a unos mods (para ordenarlos a tu
 // manera: «imprescindible», «gráficos», «probar»…). Devuelve cómo quedan.
 func (a *App) SetModTags(ids []uint64, add, remove []string) (map[string][]string, error) {
+	if err := tagsError(add); err != nil {
+		return nil, err
+	}
 	add, remove = cleanTags(add), cleanTags(remove)
 	drop := map[string]bool{}
 	for _, t := range remove {
@@ -136,6 +144,7 @@ func (a *App) SetModTags(ids []uint64, add, remove []string) (map[string][]strin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := map[string][]string{}
+	full := 0
 	for _, id := range dedupe(ids) {
 		k := strconv.FormatUint(id, 10)
 		var tags []string
@@ -144,13 +153,24 @@ func (a *App) SetModTags(ids []uint64, add, remove []string) (map[string][]strin
 				tags = append(tags, t)
 			}
 		}
-		tags = cleanTags(append(tags, add...))
+		tags = append(tags, add...)
+		if tagsError(tags) != nil {
+			full++
+		}
+		out[k] = cleanTags(tags)
+	}
+	if full == 1 && len(out) == 1 {
+		return nil, fmt.Errorf("Como mucho %d etiquetas por mod", maxTags)
+	}
+	if full > 0 {
+		return nil, fmt.Errorf("No se ha cambiado nada: %d de los elegidos ya tienen %d etiquetas, que es el máximo", full, maxTags)
+	}
+	for k, tags := range out {
 		if len(tags) == 0 {
 			delete(s.Tags, k)
 		} else {
 			s.Tags[k] = tags
 		}
-		out[k] = tags
 	}
 	return out, s.saveLocked()
 }

@@ -1,9 +1,12 @@
 package steam
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strconv"
@@ -43,12 +46,24 @@ type AppMeta struct {
 }
 
 // ParseAppInfo lee appinfo.vdf y devuelve el bloque "common" de cada app.
+//
+// El archivo puede pasar de 200 MB, y casi todo son depósitos y versiones que no
+// miramos: de cada ficha solo se lee el principio, que es donde está "common".
 func ParseAppInfo(path string) (map[uint32]AppMeta, error) {
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	return parseAppInfo(b)
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	return readAppInfo(f, st.Size())
+}
+
+func parseAppInfo(b []byte) (map[uint32]AppMeta, error) {
+	return readAppInfo(bytes.NewReader(b), int64(len(b)))
 }
 
 type binReader struct {
@@ -93,24 +108,52 @@ func (r *binReader) key() (string, error) {
 	return r.strings[i], nil
 }
 
-func parseAppInfo(b []byte) (map[uint32]AppMeta, error) {
-	if len(b) < 8 {
+// appInfoChunk es lo que se lee de cada ficha de primeras; si "common" no cabe, se lee entera.
+const appInfoChunk = 8 << 10
+
+func readAppInfo(f io.ReaderAt, total int64) (map[uint32]AppMeta, error) {
+	// at lee n bytes desde off (o los que queden)
+	buf := make([]byte, appInfoChunk)
+	at := func(off, n int64) ([]byte, error) {
+		n = min(n, total-off)
+		if n <= 0 {
+			return nil, errShort
+		}
+		if int64(cap(buf)) < n {
+			buf = make([]byte, n)
+		}
+		b := buf[:n]
+		if k, err := f.ReadAt(b, off); int64(k) < n {
+			if err == nil || err == io.EOF {
+				err = errShort
+			}
+			return nil, err
+		}
+		return b, nil
+	}
+	head, err := at(0, 16)
+	if err != nil || len(head) < 8 {
 		return nil, errShort
 	}
-	magic := binary.LittleEndian.Uint32(b)
-	r := &binReader{b: b, pos: 8}
+	magic := binary.LittleEndian.Uint32(head)
+	pos := int64(8)
+	var table []string
 	switch magic {
 	case appInfoV27, appInfoV28:
 	case appInfoV29:
-		if len(b) < 16 {
+		if len(head) < 16 {
 			return nil, errShort
 		}
-		off := int64(binary.LittleEndian.Uint64(b[8:]))
-		r.pos = 16
-		if off <= 16 || off >= int64(len(b)) {
+		off := int64(binary.LittleEndian.Uint64(head[8:]))
+		pos = 16
+		if off <= 16 || off >= total {
 			return nil, errors.New("appinfo: tabla de cadenas no válida")
 		}
-		t := &binReader{b: b, pos: int(off)}
+		b := make([]byte, total-off)
+		if k, err := f.ReadAt(b, off); k < len(b) {
+			return nil, cmp.Or(err, errShort)
+		}
+		t := &binReader{b: b}
 		n, err := t.u32()
 		if err != nil {
 			return nil, err
@@ -118,52 +161,143 @@ func parseAppInfo(b []byte) (map[uint32]AppMeta, error) {
 		if n > 10_000_000 {
 			return nil, errors.New("appinfo: tabla de cadenas no válida")
 		}
-		r.strings = make([]string, 0, n)
+		table = make([]string, 0, min(int(n), len(b)))
 		for i := uint32(0); i < n; i++ {
 			s, err := t.cstr()
 			if err != nil {
 				return nil, err
 			}
-			r.strings = append(r.strings, s)
+			table = append(table, s)
 		}
 	default:
 		return nil, fmt.Errorf("appinfo: versión desconocida %#x", magic)
 	}
 
+	// cabecera fija antes del KeyValues
+	hdr := 4 + 4 + 8 + 20 + 4
+	if magic != appInfoV27 {
+		hdr += 20
+	}
 	out := make(map[uint32]AppMeta, 1024)
 	for {
-		appid, err := r.u32()
+		b, err := at(pos, appInfoChunk)
 		if err != nil {
 			return out, err
 		}
+		if len(b) < 4 {
+			return out, errShort
+		}
+		appid := binary.LittleEndian.Uint32(b)
 		if appid == 0 {
 			return out, nil
 		}
-		size, err := r.u32()
-		if err != nil {
-			return out, err
-		}
-		end := r.pos + int(size)
-		if end > len(r.b) || end < r.pos {
+		if len(b) < 8 {
 			return out, errShort
 		}
-		// cabecera fija antes del KeyValues
-		hdr := 4 + 4 + 8 + 20 + 4
-		if magic != appInfoV27 {
-			hdr += 20
-		}
-		r.pos += hdr
-		if r.pos > end {
+		size := int64(binary.LittleEndian.Uint32(b[4:]))
+		body := pos + 8
+		if body+size > total || size < int64(hdr) {
 			return out, errShort
 		}
-		root := vdf.NewObject("")
-		if err := r.readObject(root, end, 0); err == nil {
-			if m, ok := metaFrom(root); ok {
+		b = b[8:]
+		if int64(len(b)) > size {
+			b = b[:size]
+		}
+		r := &binReader{strings: table}
+		var c *vdf.Node
+		if len(b) >= hdr {
+			r.b = b[hdr:]
+			c, err = r.common()
+		}
+		if (len(b) < hdr || err != nil) && int64(len(b)) < size { // no ha cabido: entera
+			if b, err = at(body, size); err != nil {
+				return out, err
+			}
+			r = &binReader{strings: table, b: b[hdr:]}
+			c, err = r.common()
+		}
+		if err == nil && c != nil {
+			if m, ok := metaFrom(c); ok {
 				out[appid] = m
 			}
 		}
-		r.pos = end
+		pos = body + size
 	}
+}
+
+// common busca el bloque appinfo\common y lo lee; lo que va antes se salta sin guardarlo.
+func (r *binReader) common() (*vdf.Node, error) {
+	return r.find([]string{"appinfo", "common"})
+}
+
+func (r *binReader) find(path []string) (*vdf.Node, error) {
+	for r.pos < len(r.b) {
+		t := r.b[r.pos]
+		r.pos++
+		if t == 0x08 || t == 0x0B {
+			return nil, nil
+		}
+		k, err := r.key()
+		if err != nil {
+			return nil, err
+		}
+		if t == 0x00 && strings.EqualFold(k, path[0]) {
+			if len(path) > 1 {
+				return r.find(path[1:])
+			}
+			n := vdf.NewObject(k)
+			return n, r.readObject(n, len(r.b), 0)
+		}
+		if err := r.skip(t, 0); err != nil {
+			return nil, err
+		}
+	}
+	return nil, errShort
+}
+
+// skip salta un valor (o un bloque entero) sin guardarlo.
+func (r *binReader) skip(t byte, depth int) error {
+	switch t {
+	case 0x00:
+		if depth > 32 {
+			return errors.New("appinfo: demasiado anidado")
+		}
+		for r.pos < len(r.b) {
+			t := r.b[r.pos]
+			r.pos++
+			if t == 0x08 || t == 0x0B {
+				return nil
+			}
+			if _, err := r.key(); err != nil {
+				return err
+			}
+			if err := r.skip(t, depth+1); err != nil {
+				return err
+			}
+		}
+		return errShort
+	case 0x01:
+		_, err := r.cstr()
+		return err
+	case 0x02, 0x03, 0x04, 0x06:
+		r.pos += 4
+	case 0x07, 0x0A:
+		r.pos += 8
+	case 0x05:
+		for r.pos+2 <= len(r.b) {
+			r.pos += 2
+			if r.b[r.pos-2] == 0 && r.b[r.pos-1] == 0 {
+				return nil
+			}
+		}
+		return errShort
+	default:
+		return fmt.Errorf("appinfo: tipo %#x desconocido", t)
+	}
+	if r.pos > len(r.b) {
+		return errShort
+	}
+	return nil
 }
 
 // readObject lee un bloque de KeyValues binario hasta su marca de fin.
@@ -235,14 +369,10 @@ func (r *binReader) readObject(parent *vdf.Node, end, depth int) error {
 			return fmt.Errorf("appinfo: tipo %#x desconocido", t)
 		}
 	}
-	return nil
+	return errShort
 }
 
-func metaFrom(root *vdf.Node) (AppMeta, bool) {
-	c := root.Path("appinfo", "common")
-	if c == nil {
-		return AppMeta{}, false
-	}
+func metaFrom(c *vdf.Node) (AppMeta, bool) {
 	m := AppMeta{
 		Name:   strings.TrimSpace(c.Str("name")),
 		Type:   strings.ToLower(c.Str("type")),

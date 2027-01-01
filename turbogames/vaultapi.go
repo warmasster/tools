@@ -270,8 +270,9 @@ func (a *App) copyText(s string, secret bool) error {
 			select {
 			case <-stop:
 			case <-time.After(d):
-				clearClipboardIf(seq)
-				a.emit("clipCleared", nil)
+				if clearClipboardIf(seq, 600) { // hasta cinco minutos
+					a.emit("clipCleared", nil)
+				}
 			}
 		}()
 	}
@@ -287,7 +288,7 @@ func (a *App) shutdownClip() {
 	a.vmu.Unlock()
 	if stop != nil {
 		close(stop)
-		clearClipboardIf(lastSecretSeq())
+		clearClipboardIf(lastSecretSeq(), 4)
 	}
 	a.vault.Lock()
 }

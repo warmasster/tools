@@ -4,8 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TurboGAMES</title>
+<link rel="preload" href="hanken.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="tinta.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="aspecto.css">
 </head>
 <body>
 <!-- pantalla de carga: se ve nada más abrir, antes de que llegue nada de Go -->
@@ -43,21 +45,28 @@
   <main class="view split on" id="v-accounts">
     <section class="main">
       <div class="toolbar">
+        <h2 class="vtitle" id="acc-title">¿Con qué cuenta entras?</h2>
         <div class="search" id="acc-search">
           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           <input id="acc-q" placeholder="Buscar cuentas (Ctrl+F)" spellcheck="false" autocomplete="off">
           <button class="x" data-clear="acc-q" title="Borrar búsqueda"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
         </div>
-        <div class="seg" id="acc-filter"></div>
-        <select class="fsel" id="acc-tag" title="Etiqueta" hidden></select>
-        <select class="fsel" id="acc-sort" title="Orden">
-          <option value="recent">Recientes</option>
+        <span class="grow"></span>
+        <button class="btn ghost sm fbtn" id="acc-more" title="Filtrar y ordenar" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg><span id="acc-more-t">Buscar y ordenar</span><small id="acc-fcount"></small></button>
+        <button class="btn ghost sm" id="acc-add" title="Añadir cuenta"><svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg><span>Añadir</span></button>
+      </div>
+      <div class="optrow" id="acc-opts" hidden>
+        <div class="opt"><span>Mostrar</span><div class="seg" id="acc-filter"></div></div>
+        <label class="opt" id="acc-tag-o"><span>Etiqueta</span><select class="fsel" id="acc-tag"></select></label>
+        <label class="opt"><span>Orden</span><select class="fsel" id="acc-sort">
+          <option value="recent">Recientes primero</option>
           <option value="name">Por nombre</option>
           <option value="hours">Más horas</option>
-        </select>
-        <span class="grow"></span>
-        <button class="btn primary sm" id="acc-add" title="Añadir cuenta"><svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg><span>Añadir</span></button>
+          <option value="mine">A mi gusto (arrastrando)</option>
+        </select></label>
+        <button class="btn ghost xs" id="acc-clear" hidden>Quitar filtros</button>
       </div>
+      <div class="nosteam-bar" id="acc-nosteam" hidden></div>
       <div class="scroller" id="acc-scroll"><div class="acc-grid" id="acc-grid"></div></div>
     </section>
     <aside class="detail" id="acc-detail"></aside>
@@ -72,18 +81,23 @@
           <input id="game-q" placeholder="Buscar juegos (Ctrl+F)" spellcheck="false" autocomplete="off">
           <button class="x" data-clear="game-q" title="Borrar búsqueda"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
         </div>
-        <div class="seg" id="game-filter"><button data-v="all" class="on">Todos</button><button data-v="installed">Instalados</button></div>
-        <select class="fsel" id="game-acc" title="Cuenta"></select>
-        <select class="fsel" id="game-tag" title="Etiquetas, colecciones y más jugados"></select>
-        <select class="fsel" id="game-sort" title="Orden">
-          <option value="recent">Recientes</option>
+        <div class="seg" id="game-filter"><button data-v="all">Todos</button><button data-v="installed">Instalados</button></div>
+        <button class="btn ghost sm fbtn" id="game-more" title="Filtrar por cuenta o etiqueta, y ordenar" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>Filtros<small id="game-fcount"></small></button>
+        <span class="grow"></span>
+        <span class="fstat" id="game-stat"></span>
+        <button class="btn ghost sm" id="game-space" title="Qué ocupan los juegos y cuáles llevas meses sin abrir"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 14h18M7 16.5h.01"/></svg><span>Espacio</span></button>
+      </div>
+      <div class="optrow" id="game-opts" hidden>
+        <label class="opt" id="game-acc-o"><span>Cuenta</span><select class="fsel" id="game-acc"></select></label>
+        <label class="opt"><span>Ver solo</span><select class="fsel" id="game-tag"></select></label>
+        <label class="opt"><span>Orden</span><select class="fsel" id="game-sort">
+          <option value="recent">Jugados hace poco</option>
           <option value="name">Por nombre</option>
           <option value="hours">Más horas</option>
           <option value="2w">Estas 2 semanas</option>
           <option value="size">Más espacio</option>
-        </select>
-        <span class="grow"></span>
-        <span class="fstat" id="game-stat"></span>
+        </select></label>
+        <button class="btn ghost xs" id="game-clear" hidden>Quitar filtros</button>
       </div>
       <div class="scroller" id="game-scroll"><div class="game-grid" id="game-grid"></div></div>
     </section>
@@ -94,10 +108,10 @@
   <main class="view split" id="v-mods">
     <section class="main">
       <div class="toolbar">
-        <button class="btn ghost sm" id="mod-back" title="Volver a todos los juegos" hidden><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>Juegos</button>
+        <button class="btn ghost sm" id="mod-back" title="Volver a todos los juegos" hidden><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg><span>Juegos</span></button>
         <h2 class="mod-home-title" id="mod-home-title">Mods de tus juegos</h2>
         <select class="fsel game-pick" id="mod-game" title="Juego"></select>
-        <div class="seg" id="mod-tab"><button data-v="subs">Suscritos<small id="mod-n-subs"></small></button><button data-v="presets">Presets<small id="mod-n-presets"></small></button><button data-v="search">Buscar en el Workshop</button></div>
+        <div class="seg" id="mod-tab"><button data-v="subs">Suscritos<small id="mod-n-subs"></small></button><button data-v="presets">Presets<small id="mod-n-presets"></small></button><button data-v="search"><i>Buscar en el </i>Workshop</button></div>
         <span class="grow"></span>
         <span id="mod-live"></span>
       </div>
@@ -107,17 +121,22 @@
           <input id="mod-q" placeholder="Buscar (Ctrl+F)" spellcheck="false" autocomplete="off">
           <button class="x" data-clear="mod-q" title="Borrar búsqueda"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
         </div>
-        <button class="btn ghost sm fbtn" id="mod-fbtn" title="Filtrar"><svg viewBox="0 0 24 24"><path d="M3 6h18M7 12h10M10 18h4"/></svg>Filtros<small id="mod-fcount"></small></button>
-        <div class="sortbox" id="mod-sortbox"></div>
-        <div class="seg views" id="mod-views" title="Cómo se ven los mods"><button data-v="list" title="Lista"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></button><button data-v="details" title="Detalles: imagen grande, descripción y más datos"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="6" rx="1"/><rect x="3" y="14" width="7" height="6" rx="1"/><path d="M13 5h8M13 9h5M13 15h8M13 19h5"/></svg></button><button data-v="grid" title="Cuadrícula: imágenes grandes"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button></div>
+        <button class="btn ghost sm fbtn" id="mod-fbtn" title="Filtrar, ordenar y cambiar cómo se ven"><svg viewBox="0 0 24 24"><path d="M3 6h18M7 12h10M10 18h4"/></svg>Filtros<small id="mod-fcount"></small></button>
         <span class="grow"></span>
         <span class="fstat" id="mod-stat"></span>
         <span id="mod-actions"></span>
       </div>
-      <div class="fpanel" id="mod-filters" hidden></div>
+      <div class="fpanel" id="mod-opts" hidden>
+        <div class="optrow in">
+          <div class="opt"><span>Orden</span><div class="sortbox" id="mod-sortbox"></div></div>
+          <div class="opt" id="mod-views-o"><span>Cómo se ven</span><div class="seg views" id="mod-views"><button data-v="list" title="Lista"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></button><button data-v="details" title="Detalles: imagen grande, descripción y más datos"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="6" rx="1"/><rect x="3" y="14" width="7" height="6" rx="1"/><path d="M13 5h8M13 9h5M13 15h8M13 19h5"/></svg></button><button data-v="grid" title="Cuadrícula: imágenes grandes"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button></div></div>
+        </div>
+        <div id="mod-filters"></div>
+      </div>
       <div class="activef" id="mod-active" hidden></div>
       <div class="scroller" id="mod-scroll"><div id="mod-list"></div></div>
       <div class="bulkbar" id="mod-bulk" hidden></div>
+      <div class="tray" id="mod-tray" hidden></div>
     </section>
     <aside class="detail" id="mod-detail"></aside>
   </main>
@@ -132,6 +151,7 @@
         <button class="btn primary" id="ns-pick"><svg viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2z"/></svg>Elegir la carpeta de Steam…</button>
         <button class="btn ghost" id="ns-retry">Buscar otra vez</button>
       </div>
+      <button class="btn ghost sm" id="ns-accounts">Ver mis cuentas guardadas</button>
     </div>
   </main>
 
@@ -241,6 +261,7 @@
         <label class="row toggle" id="mf-steam-row"><div><b>Que Steam también la olvide</b><span>Borra su sesión guardada en este PC. Para volver a usarla tendrás que entrar con la contraseña.</span></div><input type="checkbox" id="mf-steam"><i></i></label>
         <div class="warn-box" id="mf-note" hidden></div>
         <label class="row toggle" id="mf-vault-row"><div><b>Borrar sus datos de la bóveda</b><span>Contraseña, correo, código de recuperación y notas privadas.</span></div><input type="checkbox" id="mf-vault"><i></i></label>
+        <div class="warn-box red" id="mf-lose" hidden>Se pierden para siempre su contraseña, su correo y su código de recuperación. No se puede deshacer.</div>
       </div>
       <div class="modal-foot">
         <button class="btn ghost sm" data-close>Cancelar</button>
@@ -273,7 +294,7 @@
         <button class="wb" data-close title="Cerrar"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>
       <div class="modal-body">
-        <p class="lead">Pega el texto que te han mandado: un preset de TurboGAMES, enlaces del Workshop (también de colecciones) o sus números, uno por línea.</p>
+        <p class="lead">Un preset es una lista de mods que pones de golpe. Pega lo que te han mandado: un preset de TurboGAMES, enlaces del Workshop (también de colecciones), sus números o la lista de mods de un servidor.</p>
         <textarea class="inp paste-area" id="mp-text" spellcheck="false" placeholder="Preset de TurboGAMES: «…»&#10;…&#10;TGP1:…"></textarea>
         <div class="hint" id="mp-err"></div>
       </div>
@@ -296,20 +317,41 @@
       <form class="modal-body" id="mpr-form" autocomplete="off">
         <div id="mpr-sum"></div>
         <label class="field"><span>Nombre</span><input id="mpr-name" maxlength="80" spellcheck="false"></label>
+        <div id="mpr-mods"></div>
+        <details class="d-fold" id="mpr-more" data-fold="mpr-more"><summary><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg><span class="label">Quién lo hizo, etiquetas y notas</span><span class="mini"></span></summary><div class="fold-in">
         <div class="field-row">
           <label class="field"><span>Lo hizo</span><input id="mpr-author" maxlength="64" spellcheck="false" placeholder="quien lo montó"></label>
           <label class="field"><span>Te lo ha pasado</span><input id="mpr-from" maxlength="64" spellcheck="false" placeholder="vacío si es tuyo"></label>
         </div>
         <label class="field"><span>Etiquetas</span><input id="mpr-tags" maxlength="200" spellcheck="false" placeholder="coop, milsim, ligero… (separadas por comas)"></label>
         <label class="field"><span>Notas</span><textarea id="mpr-notes" rows="2" maxlength="4000" spellcheck="false" placeholder="Para qué es, en qué servidor se usa… (opcional)"></textarea></label>
-        <div id="mpr-mods"></div>
+        </div></details>
       </form>
       <div class="modal-foot">
         <button class="btn ghost sm" data-close>Cancelar</button>
         <button class="btn primary sm" type="submit" form="mpr-form" id="mpr-go">Guardar preset</button>
+        <button class="btn go sm" type="submit" form="mpr-form" id="mpr-play" hidden>Guardar y jugar…</button>
       </div>
     </div>
   </div>
+
+  <!-- espacio que ocupan los juegos -->
+  <div class="modal" id="m-space" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Espacio</h2>
+        <button class="wb" data-close title="Cerrar"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <div class="modal-body" id="sp-body"></div>
+      <div class="modal-foot">
+        <span class="ver" id="sp-sum"></span>
+        <button class="btn ghost sm" data-close>Cerrar</button>
+        <button class="btn primary sm" id="sp-go" disabled>Desinstalar</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="dropveil" id="dropveil" hidden><b>Suelta para abrir el preset</b></div>
 
   <!-- progreso de suscripciones -->
   <div class="modal" id="m-progress" hidden>
@@ -322,6 +364,9 @@
       </div>
       <div class="modal-foot">
         <button class="btn ghost sm" id="mg-stop">Parar</button>
+        <span class="grow" id="mg-more" hidden></span>
+        <button class="btn ghost sm" id="mg-dl" hidden>Ver descargas de Steam</button>
+        <button class="btn primary sm" id="mg-play" hidden>Jugar ya</button>
       </div>
     </div>
   </div>
@@ -339,6 +384,7 @@
         <label class="row toggle"><div><b>Preguntar antes de cambiar de cuenta</b><span>Pide confirmación antes de cerrar Steam para entrar con otra cuenta. Si hay un juego abierto, pregunta siempre.</span></div><input type="checkbox" id="s-confirm"><i></i></label>
         <label class="row toggle"><div><b>Abrir Steam minimizado</b><span>Al cambiar de cuenta, Steam se abre directamente en la bandeja, sin ventana.</span></div><input type="checkbox" id="s-silent"><i></i></label>
         <label class="row toggle"><div><b>Conectar con Steam al ver los mods</b><span>Para saber al momento a qué estás suscrito (aunque el juego no esté instalado). Mientras está conectado, tus amigos te ven «jugando» a ese juego. Si lo desactivas, se conecta solo al pulsar «Conectar» o al suscribirte.</span></div><input type="checkbox" id="s-wsauto"><i></i></label>
+        <label class="row toggle"><div><b>Cuentas en la barra de tareas</b><span>Con el clic derecho en el icono de TurboGAMES salen tus tres últimas cuentas, para entrar directamente.</span></div><input type="checkbox" id="s-taskbar"><i></i></label>
         <div class="row"><div><b>Después de cambiar de cuenta</b><span>Qué hace TurboGAMES cuando ya has entrado.</span></div>
           <div class="seg" id="s-after"><button data-v="nada">Nada</button><button data-v="minimizar">Minimizarse</button></div></div>
         <div class="row"><div><b>Cerrar la bóveda tras</b><span>Minutos sin usarla. Al cerrar TurboGAMES también se cierra.</span></div>
@@ -348,13 +394,14 @@
       </div>
       <div class="modal-foot">
         <span class="ver" id="s-ver"></span>
-        <button class="btn ghost sm" data-close>Cancelar</button>
-        <button class="btn primary sm" id="s-save">Guardar</button>
+        <span class="saved" id="s-saved">Guardado</span>
+        <button class="btn primary sm" data-close>Cerrar</button>
       </div>
     </div>
   </div>
 </div>
 <script src="comun.js"></script>
+<script src="mock.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

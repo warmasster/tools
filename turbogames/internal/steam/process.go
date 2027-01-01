@@ -43,6 +43,17 @@ func isSteamProc(name string) bool {
 	return false
 }
 
+// WindowReady dice si Steam ya enseña sus ventanas (las dibuja steamwebhelper.exe). Mientras
+// se pone al día o arranca, solo está steam.exe.
+func (in *Install) WindowReady() bool {
+	for _, p := range processes() {
+		if strings.EqualFold(p.name, "steamwebhelper.exe") {
+			return true
+		}
+	}
+	return false
+}
+
 func steamPIDs(onlyMain bool) []uint32 {
 	var out []uint32
 	for _, p := range processes() {
@@ -150,4 +161,3 @@ func killPID(pid uint32) {
 		windows.WaitForSingleObject(h, 3000)
 	}
 }
-

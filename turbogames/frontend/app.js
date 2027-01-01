@@ -86,6 +86,11 @@
     paste: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
     file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
     layers: '<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/>',
+    chev: '<path d="m9 6 6 6-6 6"/>',
+    back: '<path d="m15 18-6-6 6-6"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+    move: '<path d="M12 3v18M3 12h18"/><path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>',
+    disk: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 14h18M7 16.5h.01"/>',
     save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/>',
   };
   const ic = (n) => `<svg viewBox="0 0 24 24">${P[n] || ""}</svg>`;
@@ -93,16 +98,19 @@
   // ---------- puente con Go (o datos de muestra en el navegador) ----------
   const hasGo = !!(window.go && window.go.main && window.go.main.App);
   const rt = window.runtime || { EventsOn() { }, WindowMinimise() { }, WindowToggleMaximise() { }, Quit() { }, BrowserOpenURL(u) { window.open(u); } };
-  const api = hasGo ? window.go.main.App : mockApi();
+  if (!hasGo) { window.__mockHandlers = {}; rt.EventsOn = (n, f) => { (window.__mockHandlers[n] = window.__mockHandlers[n] || []).push(f); }; }
+  const api = hasGo ? window.go.main.App : window.mockApi(); // mock.js
 
   // ---------- estado ----------
   const S = {
     view: store.get("view", "accounts"),
     steam: { found: true }, settings: {}, vault: {}, version: "",
     accounts: [], accSel: store.get("accSel", ""),
-    accFilter: store.get("accFilter", "all"), accTag: "", accSort: store.get("accSort", "recent"), accQ: "",
+    // se recuerdan el orden y la vista; los filtros empiezan limpios
+    accFilter: "all", accTag: "", accSort: store.get("accSort", "recent"), accQ: "", accOpen: false,
     games: null, gamesAt: 0, gameSel: 0,
-    gameFilter: store.get("gameFilter", "all"), gameAcc: "", gameSort: store.get("gameSort", "recent"), gameQ: "", gameTag: store.get("gameTag", ""),
+    gameFilter: "all", gameAcc: "", gameSort: store.get("gameSort", "recent"), gameQ: "", gameTag: "", gameOpen: false,
+    onlyAccounts: false, // sin Steam, pero viendo las cuentas guardadas
     secrets: new Map(), reveal: new Set(),
     switching: null,
   };
@@ -119,6 +127,7 @@
     const img = a.avatar ? `<img src="${esc(a.avatar)}" alt="" draggable="false" onerror="this.remove()">` : "";
     return `<div class="av ${cls}" style="--avc:${AVC[hash(a.key) % AVC.length]}"><span>${esc(initials(display(a)))}</span>${img}${status && a.active ? '<i class="st"></i>' : ""}</div>`;
   }
+  const plural = (n, one, many) => nf0.format(n) + " " + (n === 1 ? one : many);
   const accByKey = (k) => S.accounts.find((a) => a.key === k);
   const activeAcc = () => S.accounts.find((a) => a.active);
 
@@ -127,6 +136,138 @@
     catch (e) { toast(errText(e), "error"); throw e; }
   }
   const errText = (e) => String(e && e.message ? e.message : e).replace(/^Error: /, "");
+
+  // ---------- dibujar sin molestar a quien escribe ----------
+  // Las fichas se vuelven a dibujar cuando llegan datos nuevos. Si se está escribiendo en
+  // una y el campo no se ha tocado, se dibuja y se devuelve el cursor a su sitio; si tiene
+  // algo sin guardar (o el ratón está pulsado dentro), se espera a que se salga de él.
+  // of dice de quién es la ficha: si es de otra cosa, se dibuja siempre. Devuelve por qué
+  // se ha dejado para luego, o "" si se ha dibujado.
+  const waiting = new Map(); // caja -> la función que la vuelve a dibujar
+  let pressed = null, lastSave = Promise.resolve();
+  const fieldIn = (box) => { const f = document.activeElement; return f && f.id && box.contains(f) && f.matches("input:not([type=checkbox]), textarea") ? f : null; };
+  function drawCard(box, of, paint, again) {
+    const f = box.dataset.of === of ? fieldIn(box) : null;
+    const why = f && f.value !== f.defaultValue ? "typing" : box.dataset.of === of && pressed && box.contains(pressed) ? "mouse" : "";
+    if (why) { waiting.set(box, again); return why; }
+    waiting.delete(box);
+    box.dataset.of = of;
+    if (f) keepField(box, paint); else paint();
+    return "";
+  }
+  // dibuja una caja y deja el cursor (y lo escrito) donde estaba
+  function keepField(box, paint) {
+    const f = fieldIn(box), was = f && { id: f.id, v: f.value, a: f.selectionStart, b: f.selectionEnd };
+    paint();
+    const n = was && document.getElementById(was.id);
+    if (!n) return;
+    if (n.value !== was.v) n.value = was.v;
+    n.focus({ preventScroll: true });
+    n.setSelectionRange(was.a, was.b);
+  }
+  async function drawWaiting() {
+    if (!waiting.size) return;
+    await lastSave.catch(() => { }); // lo que se acaba de escribir, primero se guarda
+    for (const [box, again] of [...waiting]) { waiting.delete(box); again(); }
+  }
+  document.addEventListener("focusout", () => { if (!pressed) setTimeout(drawWaiting, 0); });
+  document.addEventListener("mousedown", (e) => { pressed = e.target; }, true);
+  for (const t of ["mouseup", "dragend"]) document.addEventListener(t, () => { pressed = null; setTimeout(drawWaiting, 0); }, true);
+  window.addEventListener("blur", () => { pressed = null; });
+
+  // Poner el cursor en un campo sin quitárselo a quien ya se ha ido a otro: guardar y abrir
+  // ventanas tardan un poco, y mientras tanto se puede haber pulsado en otro sitio.
+  const isField = (el) => !!el && el.matches("input, textarea, select");
+  function focusBack(i) {
+    const a = document.activeElement;
+    if (i && (a === i || !isField(a))) i.focus();
+  }
+  // al abrir una ventana, un momento después (si no, el Intro que la abre pulsaría su botón)
+  function focusSoon(get) {
+    const was = document.activeElement;
+    setTimeout(() => {
+      const a = document.activeElement, i = get();
+      if (i && (a === was || !isField(a))) i.focus();
+    }, 50);
+  }
+
+  // ---------- plegables ----------
+  // lo que no se usa a diario va plegado, y se recuerda si lo has abierto o cerrado
+  const folds = store.get("folds", {});
+  function fold(id, title, html, o = {}) {
+    const on = folds[id] === undefined ? !!o.open : folds[id];
+    return `<details class="d-fold" data-fold="${id}"${on ? " open" : ""}><summary>${ic("chev")}<span class="label">${title}</span><span class="mini">${o.extra || ""}</span></summary><div class="fold-in">${html}</div></details>`;
+  }
+  document.addEventListener("click", (e) => {
+    const s = e.target.closest && e.target.closest("summary"), d = s && s.parentElement;
+    if (!d || !d.dataset.fold) return;
+    folds[d.dataset.fold] = !d.open;
+    store.set("folds", folds);
+  });
+
+  // las listas largas se dibujan por tandas: lo primero, ya; lo demás, en los ratos libres
+  const soon = window.requestIdleCallback ? (f) => requestIdleCallback(f, { timeout: 150 }) : (f) => setTimeout(f, 16);
+  const fills = new WeakMap(); // caja -> la tanda que vale (si se vuelve a dibujar, la anterior se deja)
+  // stays(el): si esa tarjeta sigue saliendo. Las que ya están en su sitio no se tocan.
+  function fillBox(box, n, make, stays, first = 80, step = 120) {
+    const tok = {};
+    fills.set(box, tok);
+    for (const el of [...box.children]) if (!stays(el)) el.remove();
+    let i = 0, cur = box.firstElementChild;
+    const put = (to) => {
+      for (const el of make(i, to)) if (el === cur) cur = cur.nextElementSibling; else box.insertBefore(el, cur);
+      i = to;
+    };
+    const more = () => {
+      if (fills.get(box) !== tok || i >= n) return;
+      put(Math.min(i + step, n));
+      if (i < n) soon(more);
+    };
+    put(Math.min(first, n));
+    if (i < n) soon(more);
+  }
+  // un aviso en lugar de la lista: si quedaban tandas por llegar, ya no llegan
+  function emptyBox(box, html) { fills.delete(box); box.innerHTML = html; }
+  // Lo mismo para listas que se vuelven a dibujar a menudo: cada fila se guarda y solo se
+  // cambia si cambia lo que dice, así que buscar, filtrar u ordenar es recolocar.
+  // keys: las claves en orden; make(clave) da su HTML; touch(el, clave) le pone lo que cambia sin redibujarla
+  const rowsOf = new WeakMap(); // caja -> { set, rows: clave -> { html, el } }
+  const tpl = document.createElement("template");
+  function syncRows(box, set, keys, make, touch) {
+    let st = rowsOf.get(box);
+    if (!st || st.set !== set || st.rows.size > 4000) { rowsOf.set(box, st = { set, rows: new Map() }); box.replaceChildren(); }
+    const tok = {}, n = keys.length, want = new Set(keys.map(String));
+    fills.set(box, tok);
+    for (const el of [...box.children]) if (!want.has(el.dataset.k)) el.remove();
+    const sc = box.closest(".scroller");
+    // si se ha bajado por la lista, se redibuja de una vez todo lo que había, para no moverse del sitio
+    const first = Math.min(n, sc && sc.scrollTop > 300 ? Math.max(60, box.childElementCount) : 60);
+    let i = 0, cur = box.firstChild;
+    const put = (to) => {
+      for (; i < to; i++) {
+        const k = keys[i], html = make(k);
+        let c = st.rows.get(k);
+        if (!c || c.html !== html) {
+          if (c && c.el.parentNode === box) { if (cur === c.el) cur = cur.nextSibling; c.el.remove(); }
+          tpl.innerHTML = html;
+          c = { html, el: tpl.content.firstElementChild };
+          c.el.dataset.k = k;
+          st.rows.set(k, c);
+        }
+        if (touch) touch(c.el, k);
+        if (c.el === cur) cur = cur.nextSibling; else box.insertBefore(c.el, cur);
+      }
+      if (i >= n) while (cur) { const x = cur.nextSibling; cur.remove(); cur = x; }
+    };
+    put(first);
+    const more = () => {
+      if (fills.get(box) !== tok || i >= n) return;
+      if (cur && cur.parentNode !== box) cur = box.children[i] || null; // algo lo ha movido mientras tanto
+      put(Math.min(n, i + 90));
+      if (i < n) soon(more);
+    };
+    if (i < n) soon(more);
+  }
 
   // ---------- barra de título ----------
   function renderPills() {
@@ -140,19 +281,22 @@
       parts.push(`<span class="pill clickable" id="pill-steam" title="Abrir Steam"><i class="dot"></i>Steam cerrado</span>`);
     } else {
       const a = S.accounts.find((x) => x.steamId === s.activeId);
-      if (s.activeId) parts.push(`<span class="pill clickable" id="pill-steam" title="Ver la cuenta"><i class="dot ok"></i>Steam · <b>${esc(a ? display(a) : "cuenta desconocida")}</b></span>`);
+      if (s.activeId) parts.push(a ? `<span class="pill clickable" id="pill-steam" title="Ver la cuenta"><i class="dot ok"></i>Steam · <b>${esc(display(a))}</b></span>`
+        : `<span class="pill clickable" id="pill-steam" title="Steam está abierto con una cuenta que no tienes en la lista"><i class="dot ok"></i>Steam · <b>otra cuenta</b> · Añadirla</span>`);
       else parts.push(`<span class="pill"><i class="dot idle"></i>Steam abierto · <b>sin cuenta</b></span>`);
     }
     if (s.runningApp) {
-      const g = S.games && S.games.games.find((x) => x.appid === s.runningApp);
+      const g = gameById(s.runningApp);
       parts.push(`<span class="pill play">${ic("play")}<b>${esc(g ? g.name : (S.runningName || "Jugando"))}</b></span>`);
     }
+    if (S.syncing) parts.push(`<span class="pill quiet" title="Lo que ves es lo de la última vez. Se está leyendo lo de ahora."><span class="spinner"></span>Poniéndose al día…</span>`);
     el.innerHTML = parts.join("");
     const p = $("#pill-steam");
     if (p) p.addEventListener("click", () => {
       if (!s.running) { openSteam(); return; }
-      const a = activeAcc();
+      const a = S.accounts.find((x) => x.steamId === s.activeId);
       if (a) { setView("accounts"); selectAccount(a.key, true); }
+      else openAdd("Steam está abierto con una cuenta que no tienes en la lista. Escribe con qué usuario has entrado y la tendrás aquí.");
     });
   }
 
@@ -170,11 +314,23 @@
     $("#cnt-games").textContent = S.games ? (S.games.games.length || "") : "";
   }
 
+  // coverSecrets vuelve a tapar las contraseñas que se habían dejado a la vista
+  let revealTimer = null;
+  function coverSecrets() {
+    clearTimeout(revealTimer);
+    if (!S.reveal.size) return;
+    S.reveal.clear();
+    const a = accByKey(S.accSel), box = $("#d-access");
+    if (a && box) box.innerHTML = accessHTML(a, S.secrets.get(a.key));
+  }
+
   function setView(v) {
+    coverSecrets();
     S.view = v;
     store.set("view", v);
     $$("#nav button").forEach((b) => b.classList.toggle("on", b.dataset.view === v));
-    const found = S.steam.found;
+    const found = S.steam.found || (S.onlyAccounts && v === "accounts");
+    if (S.steam.found) S.onlyAccounts = false;
     $("#v-nosteam").classList.toggle("on", !found);
     $("#v-accounts").classList.toggle("on", found && v === "accounts");
     $("#v-games").classList.toggle("on", found && v === "games");
@@ -213,10 +369,22 @@
       name: (x, y) => display(x).localeCompare(display(y), "es", { sensitivity: "base" }),
       hours: (x, y) => (y.minutes || 0) - (x.minutes || 0),
     }[S.accSort] || ((x, y) => 0);
-    list.sort((x, y) => (y.pinned - x.pinned) || (y.active - x.active) || by(x, y));
+    if (S.accSort === "mine") list.sort((x, y) => (x.order || 0) - (y.order || 0) || (y.lastUsed || 0) - (x.lastUsed || 0));
+    else list.sort((x, y) => (y.pinned - x.pinned) || (y.active - x.active) || by(x, y));
     return list;
   }
 
+  // con pocas cuentas, buscar y ordenar está detrás de un botón (o de Ctrl+F)
+  const MANY = 8;
+  function showAccOpts(on) {
+    S.accOpen = on;
+    renderAccFilters();
+  }
+  function clearAccFilters() {
+    S.accFilter = "all"; S.accTag = ""; S.accQ = "";
+    const q = $("#acc-q");
+    q.value = ""; q.parentElement.classList.remove("has");
+  }
   function renderAccFilters() {
     const c = accCounts();
     const items = [["all", "Todas", c.all, ""], ["token", "Con sesión", c.token, "Steam entra sin pedir la contraseña"], ["ask", "Sin sesión", c.ask, "Steam pedirá la contraseña"]];
@@ -225,11 +393,27 @@
     $("#acc-filter").innerHTML = items.map(([v, l, n, t]) => `<button data-v="${v}" class="${S.accFilter === v ? "on" : ""}"${t ? ` title="${t}"` : ""}>${l}<small>${n}</small></button>`).join("");
     const tags = [...new Set(S.accounts.flatMap((a) => a.tags || []).map((t) => t))].sort((x, y) => x.localeCompare(y, "es"));
     const sel = $("#acc-tag");
-    sel.hidden = !tags.length;
     if (S.accTag && !tags.some((t) => t.toLowerCase() === S.accTag.toLowerCase())) S.accTag = "";
-    sel.innerHTML = `<option value="">Todas las etiquetas</option>` + tags.map((t) => `<option value="${esc(t)}"${t === S.accTag ? " selected" : ""}>#${esc(t)}</option>`).join("");
+    $("#acc-tag-o").hidden = !tags.length;
+    sel.innerHTML = `<option value="">Todas</option>` + tags.map((t) => `<option value="${esc(t)}"${t === S.accTag ? " selected" : ""}>#${esc(t)}</option>`).join("");
     sel.classList.toggle("on", !!S.accTag);
     $("#acc-sort").value = S.accSort;
+    const many = S.accounts.length > MANY, search = many || S.accOpen || !!S.accQ;
+    const n = (S.accFilter !== "all") + !!S.accTag;
+    $("#acc-search").hidden = !search;
+    $("#acc-title").hidden = search;
+    $("#acc-more-t").textContent = many ? "Filtros" : "Buscar y ordenar";
+    $("#acc-fcount").textContent = n || "";
+    $("#acc-more").classList.toggle("on", n > 0);
+    $("#acc-more").setAttribute("aria-expanded", S.accOpen);
+    $("#acc-more").hidden = S.accounts.length < 2;
+    $("#acc-add").hidden = !S.accounts.length; // sin ninguna, el botón está en el centro
+    $("#acc-opts").hidden = !S.accOpen;
+    $("#acc-clear").hidden = !n && !S.accQ;
+    const off = !S.steam.found && S.onlyAccounts, bar = $("#acc-nosteam");
+    $("#acc-title").textContent = off ? "Tus cuentas guardadas" : "¿Con qué cuenta entras?";
+    bar.hidden = !off;
+    if (off) setHTML(bar, `<span>No encuentro Steam en este PC. Aquí tienes tus cuentas y lo que guardaste en la bóveda; para entrar con ellas hace falta Steam.</span><button class="btn ghost xs" data-act="back-nosteam">${ic("folder")}Elegir la carpeta de Steam</button>`);
   }
 
   function accChips(a, full = false) {
@@ -239,10 +423,27 @@
     else if (a.inSteam) out.push(`<span class="chip ask" title="La sesión caducó o no se guardó: Steam pedirá la contraseña">${ic("key")}Pide contraseña</span>`);
     else out.push(`<span class="chip off" title="Steam no la recuerda en este PC">${ic("user")}Solo aquí</span>`);
     if (a.offline) out.push(`<span class="chip off">${ic("wifioff")}Sin conexión</span>`);
-    if (a.hasSecret) out.push(`<span class="chip key" title="Tiene datos guardados en la bóveda">${ic("lock")}En la bóveda</span>`);
     if (full && a.autoLogin && !a.active) out.push(`<span class="chip off" title="Steam entrará con ella al abrirse">${ic("login")}Inicio automático</span>`);
-    for (const t of a.tags || []) out.push(`<span class="chip tag">#${esc(t)}</span>`);
     return out.join("");
+  }
+
+  // Dos líneas y un botón: cuándo la usaste, y lo que hay que saber antes de entrar.
+  function accCard(a) {
+    const bg = a.recent ? `<div class="bg" style="background-image:url('/img/app/${a.recent.appid}/hero')"></div>` : "";
+    const g = a.active && S.steam.runningApp ? gameById(S.steam.runningApp) : null;
+    const line1 = a.active ? `<b class="on">${g ? "Jugando a " + esc(g.name) : "Dentro ahora"}</b>` : `<span>${a.lastUsed ? "Usada " + ago(a.lastUsed) : "Sin usar en este PC"}</span>`;
+    const asks = !a.active && !a.hasToken;
+    const line2 = asks ? `<span class="ask" title="${a.inSteam ? "La sesión caducó o no se guardó" : "Steam no la recuerda en este PC"}">${ic("key")}Pedirá la contraseña</span>`
+      : `<span>${a.recent ? esc(a.recent.name) : a.games ? plural(a.games, "juego", "juegos") : "&nbsp;"}</span>`;
+    const tags = (a.tags || []).length ? `<span class="acc-tags">${a.tags.map((t) => "#" + esc(t)).join(" ")}</span>` : "";
+    return `<div class="acc${a.key === S.accSel ? " sel" : ""}${a.active ? " active" : ""}${a.hidden ? " hidden-acc" : ""}" data-key="${esc(a.key)}" tabindex="-1" draggable="true">${bg}
+        <div class="acc-top">${avatarHTML(a)}
+          <div class="acc-txt"><div class="acc-name"><span>${esc(display(a))}</span>${a.pinned ? `<svg viewBox="0 0 24 24">${P.star}</svg>` : ""}</div><span class="acc-user">${esc(a.name)}</span>${tags}</div>
+          <button class="ibtn more" data-act="menu" title="Más opciones">${ic("more")}</button>
+        </div>
+        <div class="acc-foot"><div class="meta">${line1}${line2}</div>
+          ${a.active || !S.steam.found ? "" : `<button class="btn ghost sm" data-act="switch">${ic("login")}Entrar</button>`}</div>
+      </div>`;
   }
 
   function renderAccounts() {
@@ -251,42 +452,52 @@
     const list = visibleAccounts();
     const grid = $("#acc-grid");
     if (!S.accounts.length) {
-      grid.innerHTML = `<div class="empty">${ic("users")}<b>Todavía no hay cuentas</b><p>Entra en Steam con una cuenta (marcando «Recordarme») y aparecerá aquí sola, o añádela a mano.</p><div class="row-btns"><button class="btn primary sm" data-act="add">${ic("plus")}Añadir cuenta</button></div></div>`;
+      setHTML(grid, `<div class="empty">${ic("users")}<b>Todavía no hay cuentas</b><p>Entra en Steam con una cuenta (marcando «Recordarme») y aparecerá aquí sola, o añádela a mano.</p><div class="row-btns"><button class="btn primary sm" data-act="add">${ic("plus")}Añadir cuenta</button></div></div>`);
       renderAccDetail();
       return;
     }
     if (!list.length) {
-      grid.innerHTML = `<div class="empty">${ic("search")}<b>Ninguna cuenta coincide</b><p>Prueba con otro nombre, etiqueta o filtro.</p></div>`;
+      setHTML(grid, `<div class="empty">${ic("search")}<b>Ninguna cuenta coincide</b><p>Prueba con otro nombre, etiqueta o filtro.</p><div class="row-btns"><button class="btn ghost sm" data-act="acc-clear">Ver todas</button></div></div>`);
       renderAccDetail();
       return;
     }
-    if (!S.accSel || !list.some((a) => a.key === S.accSel)) S.accSel = (list.find((a) => a.active) || list[0]).key;
-    grid.innerHTML = list.map((a, i) => {
-      const bg = a.recent ? `<div class="bg" style="background-image:url('/img/app/${a.recent.appid}/hero')"></div>` : "";
-      const line1 = a.active ? (S.steam.runningApp ? "Jugando ahora" : "Dentro ahora mismo") : (a.lastUsed ? "Usada " + ago(a.lastUsed) : "Sin usar en este PC");
-      const line2 = a.games ? `<b>${a.games}</b> ${a.games === 1 ? "juego" : "juegos"}${a.minutes ? " · " + fmtHours(a.minutes) : ""}${a.recent ? " · " + esc(a.recent.name) : ""}` : (a.notes ? esc(a.notes.split("\n")[0]) : "&nbsp;");
-      return `<div class="acc${a.key === S.accSel ? " sel" : ""}${a.active ? " active" : ""}${a.hidden ? " hidden-acc" : ""}" data-key="${esc(a.key)}" tabindex="-1" style="animation-delay:${Math.min(i, 12) * 0.03}s">${bg}
-        <div class="acc-top">${avatarHTML(a)}
-          <div class="acc-txt"><div class="acc-name"><span>${esc(display(a))}</span>${a.pinned ? `<svg viewBox="0 0 24 24">${P.star}</svg>` : ""}</div><span class="acc-user">${esc(a.name)}</span></div>
-          <button class="ibtn more" data-act="menu" title="Más opciones">${ic("more")}</button>
-        </div>
-        <div class="acc-chips">${accChips(a)}</div>
-        <div class="acc-foot"><div class="meta"><span>${esc(line1)}</span><span>${line2}</span></div>
-          <button class="btn primary xs" data-act="switch">${ic("login")}Entrar</button></div>
-      </div>`;
-    }).join("") + `<button class="acc add-card" data-act="add"><div class="tile">${ic("plus")}</div><b>Añadir cuenta</b><span>Guárdala con su usuario y, si quieres, su contraseña</span></button>`;
+    if (!S.accSel || !list.some((a) => a.key === S.accSel)) { coverSecrets(); S.accSel = (list.find((a) => a.active) || list[0]).key; }
+    setHTML(grid, list.map(accCard).join(""));
+    grid.classList.toggle("mine", S.accSort === "mine");
     renderAccDetail();
+  }
+
+  // el orden a mano: se arrastran las tarjetas (o «Mover…» en su menú)
+  function setAccOrder(keys) {
+    const was = { sort: S.accSort, keys: [...S.accounts].sort((x, y) => (x.order || 0) - (y.order || 0)).map((a) => a.key) };
+    const put = (ks, sort) => {
+      for (const a of S.accounts) { const i = ks.indexOf(a.key); a.order = (i < 0 ? ks.length : i) + 1; }
+      S.accSort = sort;
+      store.set("accSort", sort);
+      renderAccounts();
+      api.SetAccountOrder(ks).catch((e) => toast(errText(e), "error"));
+    };
+    put(keys, "mine");
+    if (was.sort !== "mine") undoToast("Las cuentas quedan en el orden que tú pongas", () => put(was.keys, was.sort));
+  }
+  function moveAcc(key, to) { // to: posición entre las que se ven
+    const keys = visibleAccounts().map((a) => a.key), i = keys.indexOf(key);
+    if (i < 0) return;
+    keys.splice(i, 1);
+    keys.splice(Math.max(0, Math.min(to, keys.length)), 0, key);
+    setAccOrder([...keys, ...S.accounts.map((a) => a.key).filter((k) => !keys.includes(k))]);
   }
 
   function selectAccount(key, scroll) {
     if (S.accSel === key && !scroll) return;
+    if (S.accSel !== key) coverSecrets();
     S.accSel = key;
     store.set("accSel", key);
     $$("#acc-grid .acc[data-key]").forEach((el) => el.classList.toggle("sel", el.dataset.key === key));
     renderAccDetail();
     if (scroll) {
       const el = $(`#acc-grid .acc[data-key="${CSS.escape(key)}"]`);
-      if (el) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      if (el) el.scrollIntoView({ block: "nearest", behavior: scroll === "ya" ? "auto" : "smooth" });
     }
   }
 
@@ -296,45 +507,48 @@
     const box = $("#acc-detail");
     const a = accByKey(S.accSel);
     if (!a) {
-      box.innerHTML = `<div class="empty-d">${ic("user")}<b>Elige una cuenta</b><span>Aquí verás sus datos, su contraseña guardada y sus juegos.</span></div>`;
+      waiting.delete(box);
+      box.dataset.of = "";
+      box.innerHTML = S.accounts.length ? `<div class="empty-d">${ic("user")}<b>Elige una cuenta</b><span>Aquí verás sus datos, su contraseña guardada y sus juegos.</span></div>`
+        : `<div class="empty-d">${ic("login")}<b>De una cuenta a otra con un clic</b><span>Cada cuenta con la que entres en Steam en este PC sale aquí. Para cambiar, pulsas «Entrar» y Steam se abre ya dentro, sin volver a escribir la contraseña.</span></div>`;
       return;
     }
+    if (drawCard(box, a.key, () => paintAccDetail(box, a), renderAccDetail) !== "typing") return;
+    // mientras se escribe en la ficha, lo de alrededor sí se pone al día
+    $("#d-access").innerHTML = accessHTML(a, S.secrets.get(a.key));
+    loadSecret(a, ++detailToken);
+    renderAccGames(a);
+  }
+  function paintAccDetail(box, a) {
     const tok = ++detailToken;
     const heroBg = a.recent ? `<div class="bg" style="background-image:url('/img/app/${a.recent.appid}/hero')"></div>` : "";
-    const actions = a.active
-      ? `<button class="btn ghost sm wide" data-act="open-steam">${ic("open")}Abrir Steam</button><button class="ibtn" data-act="menu" title="Más opciones">${ic("more")}</button>`
-      : `<button class="btn primary sm" data-act="switch">${ic("login")}Entrar con esta cuenta</button><button class="btn ghost sm" data-act="offline" title="${a.hasToken ? "Entrar en modo sin conexión" : "Sin conexión solo funciona si la cuenta tiene la sesión guardada en este PC"}"${a.hasToken ? "" : " disabled"}>${ic("wifioff")}</button><button class="ibtn" data-act="menu" title="Más opciones">${ic("more")}</button>`;
+    const go = !S.steam.found ? "" : a.active ? `<button class="btn ghost sm wide" data-act="open-steam">${ic("open")}Abrir Steam</button>` : `<button class="btn primary sm" data-act="switch">${ic("login")}Entrar con esta cuenta</button>`;
+    const asks = !a.active && !a.hasToken;
+    const tags = (a.tags || []).map((t) => "#" + esc(t)).join(" ");
     box.innerHTML = `
       <div class="d-hero">${heroBg}
         <div class="d-id">${avatarHTML(a, "lg")}
           <div class="txt"><h2>${esc(display(a))}</h2>
             <div class="sub"><span>${esc(a.name)}</span><button class="ibtn" data-copy-field="name" title="Copiar el usuario">${ic("copy")}</button></div>
-            ${a.alias && a.persona && a.alias !== a.persona ? `<div class="sub"><span>En Steam: ${esc(a.persona)}</span></div>` : ""}
+            <div class="d-chips">${accChips(a, true)}</div>
           </div>
         </div>
-        <div class="d-chips">${accChips(a, true)}</div>
-        <div class="d-actions">${actions}</div>
+        ${go ? `<div class="d-actions">${go}<button class="ibtn" data-act="menu" title="Más opciones">${ic("more")}</button></div>` : ""}
       </div>
-      <div class="d-sec" id="d-access">${accessHTML(a)}</div>
-      <div class="d-sec" id="d-card">
-        <div class="sec-h"><span class="label">Ficha</span><span class="saved" id="d-saved">${ic("check")} Guardado</span></div>
+      <div class="d-sec" id="d-games"></div>
+      ${fold("acceso", "Contraseña y acceso", `<div id="d-access">${accessHTML(a)}</div>`, { open: asks || !S.steam.found, extra: a.hasSecret ? ic("lock") + "guardada" : "sin guardar" })}
+      ${fold("ficha", "Apodo, etiquetas y notas", `<div id="d-card">
         <div class="alias-row"><input class="inp" id="d-alias" maxlength="40" placeholder="Apodo (opcional, solo para ti)" value="${esc(a.alias)}" spellcheck="false"></div>
         <div class="tags" id="d-tags">${(a.tags || []).map((t) => `<span class="chip tag">#${esc(t)}<button data-untag="${esc(t)}" title="Quitar">${ic("x")}</button></span>`).join("")}<input class="tag-add" id="d-tag" maxlength="24" placeholder="+ etiqueta" spellcheck="false" title="Escribe y pulsa Intro"><span class="tag-err" id="d-tag-err"></span></div>
         <textarea class="inp note-area" id="d-notes" maxlength="2000" placeholder="Notas: para qué la usas, con quién la compartes… (no es secreto: para eso está la bóveda)" spellcheck="false">${esc(a.notes)}</textarea>
-      </div>
-      <div class="d-sec" id="d-games"></div>
-      <div class="dfoot">
-        ${a.steamId ? `<button class="btn ghost xs" data-act="profile">${ic("globe")}Perfil de Steam</button><button class="btn ghost xs" data-act="copy-id">${ic("id")}Copiar SteamID</button>` : ""}
-        <button class="btn ghost xs" data-act="${a.hidden ? "unhide" : "hide"}">${ic(a.hidden ? "eye" : "hide")}${a.hidden ? "Volver a mostrar" : "Ocultar"}</button>
-        <button class="btn ghost xs danger-txt" data-act="forget">${ic("trash")}Olvidar…</button>
-      </div>`;
+        <div class="fold-foot">${a.persona && a.alias ? `<span>En Steam: ${esc(a.persona)}</span>` : ""}${a.steamId ? `<button class="btn ghost xs" data-act="copy-id" title="${esc(a.steamId)}">${ic("id")}Copiar SteamID</button>` : ""}<span class="saved" id="d-saved">${ic("check")} Guardado</span></div></div>`, { extra: tags || (a.notes ? "con notas" : "") })}`;
     loadSecret(a, tok);
     renderAccGames(a);
   }
 
   function accessHTML(a, entry) {
     const v = S.vault;
-    const head = `<div class="sec-h"><span class="label">Acceso</span>${v.unlocked ? `<span class="mini">${ic("unlock")}</span>` : ""}</div>`;
+    const head = "";
     const user = `<div class="frow"><span class="k">Usuario</span><span class="v mono">${esc(a.name)}</span><span class="acts"><button class="ibtn" data-copy-field="name" title="Copiar">${ic("copy")}</button></span></div>`;
     if (v.damaged) return head + user + `<div class="warn-box red">No se puede leer la bóveda: ${esc(v.damaged)}${v.rescue ? `<div style="margin-top:10px"><button class="btn primary xs" data-act="vault-rescue">Recuperar la copia</button></div>` : ""}</div>`;
     if (!v.exists) {
@@ -380,16 +594,21 @@
       return;
     }
     if (!S.games) {
-      box.innerHTML = `<div class="sec-h"><span class="label">Juegos</span><span class="mini">${a.games}</span></div><div class="note">Cargando…</div>`;
+      const head = `<div class="sec-h"><span class="label">Juegos</span><span class="mini">${a.games}</span></div>`;
+      if (S.gamesErr) { // no se vuelve a pedir sola: se pediría sin parar
+        box.innerHTML = head + `<div class="note">No se pudo leer la biblioteca: ${esc(S.gamesErr)}</div><div class="sec-foot"><button class="btn ghost xs" data-act="games-retry">${ic("refresh")}Reintentar</button></div>`;
+        return;
+      }
+      box.innerHTML = head + `<div class="note wait"><span class="spinner"></span>Leyendo tu biblioteca…</div>`;
       ensureGames().then(() => { if (S.accSel === a.key) renderAccGames(a); });
       return;
     }
     // los que ha jugado y, detrás, los de su biblioteca que aún no ha jugado aquí
-    const mine = S.games.games.map((g) => ({ g, p: g.players.find((p) => p.steamId === a.steamId) || ((g.inLibrary || []).includes(a.steamId) ? { minutes: 0, lastPlayed: 0, unplayed: true } : null) })).filter((x) => x.p)
+    const mine = S.games.games.filter((g) => hasPlayed(g, a.steamId) || inLib(g, a.steamId)).map((g) => ({ g, p: g.players.find((p) => p.steamId === a.steamId) || ((g.inLibrary || []).includes(a.steamId) ? { minutes: 0, lastPlayed: 0, unplayed: true } : null) })).filter((x) => x.p)
       .sort((x, y) => (y.p.lastPlayed - x.p.lastPlayed) || (y.p.minutes - x.p.minutes) || x.g.name.localeCompare(y.g.name, "es"));
     const top = mine.slice(0, 6);
     box.innerHTML = `<div class="sec-h"><span class="label">Juegos</span><span class="mini">${mine.length}${a.minutes ? " · " + fmtHours(a.minutes) : ""}</span></div>
-      <div class="glist">${top.map(({ g, p }) => `<div class="gitem" data-game="${g.appid}">${thumbHTML(g)}<div style="min-width:0"><div class="gn">${esc(g.name)}</div><div class="gs">${[fmtHours(p.minutes), ago(p.lastPlayed)].filter(Boolean).join(" · ") || (p.unplayed ? "Sin jugar" : "—")}</div></div><button class="ibtn" data-play="${g.appid}" title="Jugar con esta cuenta">${ic("play")}</button></div>`).join("")}</div>
+      <div class="glist">${top.map(({ g, p }) => `<div class="gitem" data-game="${g.appid}">${thumbHTML(g)}<div style="min-width:0"><div class="gn">${esc(g.name)}</div><div class="gs">${[fmtHours(p.minutes), ago(p.lastPlayed)].filter(Boolean).join(" · ") || (p.unplayed ? "Sin jugar" : "—")}</div></div>${S.steam.found ? `<button class="ibtn" data-play="${g.appid}" title="Jugar con esta cuenta">${ic("play")}</button>` : ""}</div>`).join("")}</div>
       ${mine.length > top.length ? `<div class="sec-foot"><button class="btn ghost xs" data-act="all-games">Ver sus ${mine.length} juegos</button></div>` : ""}`;
   }
 
@@ -399,7 +618,8 @@
 
   // guarda la ficha al salir del campo
   const savedFlash = debounce(() => { const s = $("#d-saved"); if (s) s.classList.remove("on"); }, 1400);
-  async function patchAccount(a, patch) {
+  function patchAccount(a, patch) { return lastSave = saveAccount(a, patch); }
+  async function saveAccount(a, patch) {
     try {
       await api.UpdateAccount(a.name, patch);
       Object.assign(a, Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, v])));
@@ -415,6 +635,7 @@
   async function switchTo(a, opts = {}) {
     if (!a) return;
     if (S.switching) { toast("Ya se está cambiando de cuenta", "error"); return; }
+    if (S.deciding) return; // un doble clic no pregunta dos veces
     const st = S.steam;
     if (!st.found) { toast("No encuentro Steam en este PC", "error"); return; }
     if (a.active && !opts.offline && !opts.appid) { toast("Ya estás dentro con " + display(a)); return; }
@@ -423,36 +644,44 @@
       return;
     }
     const willClose = st.running && !(a.active && !opts.offline);
-    const game = st.runningApp && willClose ? (S.games && S.games.games.find((x) => x.appid === st.runningApp)) : null;
-    const target = opts.appid && S.games && S.games.games.find((x) => x.appid === opts.appid);
-    const asked = (st.runningApp && willClose) || opts.forceAsk || (S.settings.confirmSwitch !== false && (willClose || !a.hasToken));
+    const game = st.runningApp && willClose ? gameById(st.runningApp) : null;
+    const target = opts.appid && gameById(opts.appid);
+    const noNet = navigator.onLine === false && !opts.offline;
+    let down = []; // lo que Steam está bajando ahora: al cerrarlo se para
+    if (willClose) {
+      S.deciding = true;
+      try { down = (await api.Downloading()) || []; } catch { /* sin saberlo, se sigue */ } finally { S.deciding = false; }
+      if (S.switching) return;
+    }
+    const stops = willClose && (!!st.runningApp || down.length > 0), from = activeAcc();
+    // desde un acceso directo no se pregunta, salvo que se corte algo (un juego, una descarga) o falte Internet
+    const asked = opts.direct ? stops || noNet : noNet || stops || opts.forceAsk || (S.settings.confirmSwitch !== false && (willClose || !a.hasToken));
     if (asked) {
       let html = opts.note ? `<p>${opts.note}</p>` : "";
       html += `<p>${willClose ? "Steam se cerrará un momento y volverá a abrirse" : "Steam se abrirá"} con <b>${esc(display(a))}</b>${opts.offline ? " en modo sin conexión" : ""}.${target ? ` Después se abrirá <b>${esc(target.name)}</b>.` : ""}</p>`;
       if (st.runningApp && willClose) html += `<div class="warn-box red">También se cerrará <b>${esc(game ? game.name : S.runningName || "el juego que tienes abierto")}</b>. Guarda la partida antes.</div>`;
+      if (down.length) html += `<div class="warn-box">Steam está bajando ${names(down.map((title) => ({ title })))}. Se parará ahora y seguirá por donde iba ${from ? `cuando vuelvas a entrar con <b>${esc(display(from))}</b>` : "más adelante"}.</div>`;
+      if (noNet) html += `<div class="warn-box">Parece que no hay Internet: Steam no podrá entrar${a.hasToken ? ", salvo en modo sin conexión" : ""}.</div>`;
       if (!a.hasToken) html += `<div class="warn-box">Esta cuenta no tiene la sesión guardada: Steam te pedirá la contraseña.${a.hasSecret ? " La tienes en la bóveda y podrás copiarla desde aquí." : " No la tienes guardada en la bóveda."}</div>`;
       const r = await ask({
         title: target ? `¿Jugar con ${display(a)}?` : `¿Cambiar a ${display(a)}?`,
         html,
         ok: target ? "Cambiar y jugar" : opts.offline ? "Entrar sin conexión" : "Cambiar de cuenta",
-        alt: opts.alt,
-        check: S.settings.confirmSwitch !== false && !opts.forceAsk ? "No volver a preguntar" : "",
+        alt: opts.alt || (noNet && a.hasToken ? "Entrar sin conexión" : ""),
+        check: S.settings.confirmSwitch !== false && !opts.forceAsk && !opts.direct && !noNet ? "No volver a preguntar" : "",
       });
       if (r.checked) {
         S.settings.confirmSwitch = false;
         api.SaveSettings({ ...S.settings }).then(() => toast("Ya no te preguntaré. Puedes volver a activarlo en Ajustes.")).catch(() => { });
       }
-      if (r.alt) { if (opts.onAlt) opts.onAlt(); return; }
+      if (r.alt) { if (opts.alt) opts.onAlt(); else switchTo(a, { ...opts, offline: true, direct: true }); return; }
       if (!r.ok) return;
     }
     showSwitch(a, opts);
     try {
       const r = await api.SwitchTo({ name: a.name, offline: !!opts.offline, appid: opts.appid || 0 });
       finishSwitch(a, r, opts);
-    } catch (e) {
-      hideSwitch();
-      toast(errText(e), "error");
-    }
+    } catch (e) { failSwitch(a, errText(e), opts); }
     loadAccounts();
   }
 
@@ -475,25 +704,41 @@
 
   function accMenu(a, x, y) {
     const items = [{ head: display(a) }];
-    if (!a.active) {
+    const off = !S.steam.found;
+    if (off) items.pop();
+    else if (!a.active) {
       items.push({ icon: "login", label: "Entrar con esta cuenta", fn: () => switchTo(a) });
       items.push({ icon: "wifioff", label: "Entrar sin conexión", fn: () => switchTo(a, { offline: true }), disabled: !a.hasToken });
     } else items.push({ icon: "open", label: "Abrir Steam", fn: openSteam });
-    items.push("-");
+    if (!off) items.push({ icon: "link", label: "Crear acceso directo", fn: () => makeShortcut(() => api.AccountShortcut(a.name)) }, "-");
     items.push({ icon: "copy", label: "Copiar usuario", fn: () => copyField(a, "name") });
     if (a.hasSecret) items.push({ icon: "key", label: "Copiar contraseña", fn: () => copyField(a, "password") });
     items.push({ icon: "edit", label: S.vault.exists ? "Datos de acceso…" : "Guardar su contraseña…", fn: () => editSecret(a) });
     items.push("-");
     items.push({ icon: "star", label: a.pinned ? "Quitar de fijadas" : "Fijar arriba", fn: async () => { await patchAccount(a, { pinned: !a.pinned }); renderAccounts(); } });
+    const list = visibleAccounts(), at = list.findIndex((q) => q.key === a.key);
+    if (list.length > 1 && at >= 0) {
+      items.push({ icon: "move", label: "Mover…", fn: () => showMenu([{ head: "Mover " + display(a) },
+        { icon: "move", label: "Mover antes", disabled: at === 0, fn: () => moveAcc(a.key, at - 1) },
+        { icon: "move", label: "Mover después", disabled: at === list.length - 1, fn: () => moveAcc(a.key, at + 1) },
+        { icon: "move", label: "Poner la primera", disabled: at === 0, fn: () => moveAcc(a.key, 0) }], x, y) });
+    }
     if (a.steamId) items.push({ icon: "globe", label: "Abrir su perfil de Steam", fn: () => openProfile(a) });
     items.push({ icon: a.hidden ? "eye" : "hide", label: a.hidden ? "Volver a mostrar" : "Ocultar", fn: () => setHidden(a, !a.hidden) });
     items.push({ icon: "trash", label: "Olvidar…", danger: true, fn: () => openForget(a) });
     showMenu(items, x, y);
   }
 
+  // los accesos directos solo se crean cuando se piden
+  async function makeShortcut(fn) {
+    try { toast(`«${String(await fn()).replace(/\.lnk$/i, "")}» está en tu escritorio`); }
+    catch (e) { toast(errText(e), "error"); }
+  }
+
   async function setHidden(a, hidden) {
     if (await patchAccount(a, { hidden })) {
-      toast(hidden ? `${display(a)} oculta. La tienes en el filtro «Ocultas».` : `${display(a)} vuelve a la lista`);
+      if (hidden) undoToast(`${display(a)} oculta. La tienes en el filtro «Ocultas».`, () => setHidden(a, false));
+      else toast(`${display(a)} vuelve a la lista`);
       await loadAccounts();
     }
   }
@@ -506,7 +751,8 @@
     sw.classList.remove("done", "warn");
     $("#sw-av").innerHTML = avatarHTML({ ...a, active: false });
     $("#sw-title").textContent = (opts.offline ? "Entrando sin conexión como " : "Entrando como ") + display(a);
-    const g = opts.appid && S.games && S.games.games.find((x) => x.appid === opts.appid);
+    const g = opts.appid && gameById(opts.appid);
+    $("#sw-ok").innerHTML = ic("check");
     $("#sw-sub").textContent = g ? "Y después se abrirá " + g.name : (S.steam.running ? "Steam se cerrará un momento" : "");
     $("#sw-steps").innerHTML = STEPS.map(([k, l]) => `<li data-step="${k}"><i>${ic("check")}</i>${l}</li>`).join("");
     $("#sw-help").hidden = true;
@@ -515,6 +761,7 @@
     S.steam.switching = true;
     renderPills();
   }
+  let slowTimer = null;
   function setStep(step) {
     if (!S.switching) return;
     const order = STEPS.map((s) => s[0]);
@@ -525,12 +772,15 @@
         li.classList.toggle("doing", i === idx);
       });
     }
-    const g = S.switching.opts.appid && S.games && S.games.games.find((x) => x.appid === S.switching.opts.appid);
-    const subs = { close: "Cerrando Steam con cuidado…", prepare: "Dejando la cuenta lista para entrar sola", open: "Abriendo Steam…", login: g ? "Esperando a que entre. Después se abrirá " + g.name : "Esperando a que Steam entre…" };
+    const g = S.switching.opts.appid && gameById(S.switching.opts.appid);
+    clearTimeout(slowTimer);
+    const subs = { close: "Cerrando Steam con cuidado…", prepare: "Dejando la cuenta lista para entrar sola", open: "Abriendo Steam…", login: g ? "Esperando a que entre. Después se abrirá " + g.name : "Esperando a que Steam entre…",
+      updating: "Steam se está poniendo al día. Puede tardar unos minutos, y entrará solo al terminar." };
     if (subs[step]) $("#sw-sub").textContent = subs[step];
     if (step === "login") {
       $("#sw-btns").innerHTML = `<button class="btn ghost sm" id="sw-stop">Dejar de esperar</button>`;
       $("#sw-stop").onclick = () => api.CancelWait();
+      slowTimer = setTimeout(() => { if (S.switching) $("#sw-sub").textContent = "Steam está tardando más de lo normal. Se sigue esperando: si no te hace falta, deja de esperar y él seguirá solo."; }, 15000);
     }
     if (step === "password") showPwHelp();
     if (step === "game") $("#sw-sub").textContent = "Abriendo el juego…";
@@ -552,8 +802,8 @@
   function finishSwitch(a, r, opts) {
     const sw = $("#switch");
     $$("#sw-steps li").forEach((li) => { li.classList.remove("doing"); });
-    if (r.already) { hideSwitch(); toast(opts.appid ? "Abriendo el juego…" : "Ya estabas dentro con " + display(a)); return; }
-    if (r.canceled) { hideSwitch(); toast("Steam sigue entrando por su cuenta"); return; }
+    if (r.already) { hideSwitch(); toast(opts.appid ? "Abriendo el juego…" : "Ya estabas dentro con " + display(a)); quitAfterLaunch(2500); return; }
+    if (r.canceled) { hideSwitch(); toast("Steam sigue entrando por su cuenta"); quitAfterLaunch(2500); return; }
     if (r.ok) {
       $$("#sw-steps li").forEach((li) => li.classList.add("ok"));
       sw.classList.add("done");
@@ -561,11 +811,12 @@
       $("#sw-sub").textContent = opts.appid ? "El juego se está abriendo" : "Listo";
       $("#sw-help").hidden = true;
       $("#sw-btns").innerHTML = "";
-      setTimeout(hideSwitch, 1300);
+      setTimeout(() => { hideSwitch(); quitAfterLaunch(); }, 1300);
       return;
     }
     sw.classList.add("done", "warn");
     $("#sw-ok").innerHTML = ic("alert");
+    $("#sw-help").hidden = !r.needLogin;
     if (r.other) {
       $("#sw-title").textContent = "Steam ha entrado con " + r.other;
       $("#sw-sub").textContent = "Se eligió otra cuenta en la ventana de Steam.";
@@ -573,10 +824,50 @@
       $("#sw-title").textContent = "Steam no ha terminado de entrar";
       $("#sw-sub").textContent = r.needLogin ? "Sigue esperando la contraseña en su ventana." : "Mira la ventana de Steam por si te pide algo.";
     }
-    $("#sw-btns").innerHTML = `<button class="btn primary sm" id="sw-close">Entendido</button>`;
+    swButtons(a, opts);
+  }
+  // si algo falla, se dice en la misma pantalla y se puede volver a probar
+  function failSwitch(a, msg, opts) {
+    clearTimeout(slowTimer);
+    const sw = $("#switch");
+    $$("#sw-steps li").forEach((li) => { li.classList.remove("doing"); });
+    sw.classList.add("done", "warn");
+    $("#sw-ok").innerHTML = ic("alert");
+    $("#sw-title").textContent = "No se ha podido cambiar a " + display(a);
+    $("#sw-sub").textContent = msg;
+    $("#sw-help").hidden = true;
+    swButtons(a, opts);
+  }
+  function swButtons(a, opts) {
+    $("#sw-btns").innerHTML = `<button class="btn ghost sm" id="sw-again">${ic("refresh")}Probar otra vez</button><button class="btn primary sm" id="sw-close">Cerrar</button>`;
     $("#sw-close").onclick = hideSwitch;
+    $("#sw-again").onclick = () => { hideSwitch(); switchTo(accByKey(a.key) || a, { ...opts, forceAsk: false, note: "", alt: "", direct: true }); };
+    $("#sw-close").focus();
+  }
+  // si se abrió con un acceso directo solo para esto, el programa se cierra al terminar
+  function quitAfterLaunch(ms = 200) {
+    if (!S.quitAfter) return;
+    S.quitAfter = false;
+    setTimeout(() => rt.Quit(), ms);
+  }
+  async function runLaunch(l, quit) {
+    if (!l || (!l.account && !l.appid) || S.switching) return;
+    if (!S.steam.found) { toast("No encuentro Steam en este PC", "error"); return; }
+    S.quitAfter = !!quit;
+    const a = l.account && accByKey(String(l.account).toLowerCase());
+    if (l.account && !a) { S.quitAfter = false; toast(`La cuenta «${l.account}» del acceso directo ya no está en la lista`, "error"); return; }
+    if (!l.appid) {
+      if (a.active) { toast("Ya estás dentro con " + display(a)); openSteam(); quitAfterLaunch(2500); return; }
+      await switchTo(a, { direct: true });
+    } else {
+      await ensureGames();
+      const g = gameById(l.appid);
+      if (!g) { S.quitAfter = false; toast("El juego del acceso directo ya no está en tu biblioteca", "error"); return; }
+      await playGame(g, a || null, { direct: true });
+    }
   }
   function hideSwitch() {
+    clearTimeout(slowTimer);
     $("#switch").hidden = true;
     S.steam.switching = false;
     $("#sw-ok").innerHTML = ic("check");
@@ -586,20 +877,61 @@
 
   // ---------- juegos ----------
   let gamesLoading = null;
+  const gameMap = new Map();
+  const gameById = (id) => gameMap.get(id) || null;
+  function setGames(d) {
+    S.games = { games: (d && d.games) || [], libraries: (d && d.libraries) || [] };
+    S.gamesRaw = "";
+    gameMap.clear();
+    for (const g of S.games.games) gameMap.set(g.appid, g);
+    if (!$("#m-space").hidden && !SP.run) drawSpace();
+  }
+  // ensureGames se encarga de que haya juegos que enseñar. Si ya los hay (los de antes o los
+  // de la última vez) no se espera: se ponen al día por detrás y se cambia lo que haya cambiado.
   function ensureGames(force) {
-    if (gamesLoading) return gamesLoading;
-    if (S.games && !force && Date.now() - S.gamesAt < 30000) { renderGames(); return Promise.resolve(); }
-    if (!S.games) $("#game-grid").innerHTML = `<div class="empty"><div class="spinner"></div><b>Leyendo tu biblioteca…</b></div>`;
+    const fresh = S.games && !force && Date.now() - S.gamesAt < 30000;
+    if (S.view === "games") renderGames();
+    if (!fresh && !gamesLoading) loadGames();
+    return S.games && !force ? Promise.resolve() : gamesLoading || Promise.resolve();
+  }
+  function loadGames() {
+    if (!S.games) $("#game-grid").innerHTML = `<div class="empty"><div class="spinner"></div><b>Leyendo tu biblioteca…</b><p>La primera vez tarda un poco más: hay que mirar los juegos de todas tus cuentas.</p></div>`;
+    S.gamesErr = "";
     gamesLoading = api.Games().then((d) => {
-      S.games = { games: (d && d.games) || [], libraries: (d && d.libraries) || [] };
+      const raw = JSON.stringify(d || {});
       S.gamesAt = Date.now();
+      if (S.games && raw === (S.gamesRaw || JSON.stringify(S.games))) { S.gamesRaw = raw; return; } // todo sigue igual
+      setGames(d);
+      S.gamesRaw = raw;
       renderGames();
       renderPills();
       renderCounts();
+      if (S.view === "accounts") renderAccDetail();
     }).catch((e) => {
-      $("#game-grid").innerHTML = `<div class="empty">${ic("alert")}<b>No se pudo leer la biblioteca</b><p>${esc(errText(e))}</p></div>`;
+      if (S.games) { toast("No se pudo leer la biblioteca: " + errText(e), "error", 0, { label: "Reintentar", fn: () => ensureGames(true) }); return; } // se sigue con la que había
+      S.gamesErr = errText(e);
+      $("#game-grid").innerHTML = gamesErrHTML();
     }).finally(() => { gamesLoading = null; });
     return gamesLoading;
+  }
+  const gamesErrHTML = () => `<div class="empty">${ic("alert")}<b>No se pudo leer la biblioteca</b><p>${esc(S.gamesErr)}</p><div class="row-btns"><button class="btn primary sm" data-act="games-retry">${ic("refresh")}Reintentar</button></div></div>`;
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("[data-act=games-retry]")) return;
+    ensureGames(true).then(() => { renderAccDetail(); if (S.view === "mods") ensureMods(); });
+    if (S.view === "mods") renderMods();
+  });
+
+  // showGames lleva a Juegos con los de una cuenta, sin la búsqueda ni los filtros que
+  // hubiera puestos: esconderían justo lo que se ha pedido
+  function showGames(a, appid) {
+    S.gameQ = ""; S.gameTag = ""; S.gameFilter = "all"; S.gameAcc = a.key; S.gameOpen = true;
+    const q = $("#game-q");
+    q.value = ""; q.parentElement.classList.remove("has");
+    if (appid) S.gameSel = appid;
+    setView("games");
+    renderGames();
+    const el = appid && $(`#game-grid .game[data-appid="${appid}"]`);
+    if (el) el.scrollIntoView({ block: "nearest" });
   }
 
   // cuentas que tienen un juego en su biblioteca sin haberlo jugado en este PC
@@ -609,12 +941,18 @@
   // si una cuenta tiene que ver con el juego: lo ha jugado, lo tiene o lo instaló
   const hasGame = (g, sid) => hasPlayed(g, sid) || inLib(g, sid) || (!!sid && g.owner === sid);
 
+  const collator = new Intl.Collator("es", { sensitivity: "base", numeric: true });
+  const byName = (x, y) => collator.compare(x.name, y.name);
+  const hays = new Map(); // nombre → cómo se busca
   function visibleGames() {
     const q = norm(S.gameQ.trim());
     const acc = S.gameAcc && accByKey(S.gameAcc);
-    const minutesOf = (g) => acc ? ((g.players.find((p) => p.steamId === acc.steamId) || {}).minutes || 0) : g.minutes;
-    const lastOf = (g) => acc ? ((g.players.find((p) => p.steamId === acc.steamId) || {}).lastPlayed || 0) : g.lastPlayed;
-    const m2wOf = (g) => acc ? ((g.players.find((p) => p.steamId === acc.steamId) || {}).minutes2w || 0) : (g.minutes2w || 0);
+    const mine = new Map(acc ? S.games.games.map((g) => [g, g.players.find((p) => p.steamId === acc.steamId) || {}]) : []);
+    const minutesOf = (g) => acc ? (mine.get(g).minutes || 0) : g.minutes;
+    const lastOf = (g) => acc ? (mine.get(g).lastPlayed || 0) : g.lastPlayed;
+    const m2wOf = (g) => acc ? (mine.get(g).minutes2w || 0) : (g.minutes2w || 0);
+    const words = q ? q.split(/\s+/) : [];
+    const nameOf = (g) => { let h = hays.get(g.name); if (h === undefined) hays.set(g.name, h = norm(g.name)); return h; };
     const tg = S.gameTag;
     // con #algo se busca en las etiquetas y colecciones
     const tagHay = (g) => norm([...(g.tags || []), ...(g.collections || [])].join(" "));
@@ -625,19 +963,19 @@
       if (tg === "mods" && !g.mods) return false;
       if (tg.startsWith("t:") && !(g.tags || []).some((t) => t.toLowerCase() === tg.slice(2).toLowerCase())) return false;
       if (tg.startsWith("c:") && !(g.collections || []).includes(tg.slice(2))) return false;
-      if (q && !q.split(/\s+/).every((w) => w.startsWith("#") ? tagHay(g).includes(w.slice(1)) : (norm(g.name).includes(w) || String(g.appid) === w || tagHay(g).includes(w)))) return false;
+      if (q && !words.every((w) => w.startsWith("#") ? tagHay(g).includes(w.slice(1)) : (nameOf(g).includes(w) || String(g.appid) === w || tagHay(g).includes(w)))) return false;
       return true;
     });
     const by = {
-      recent: (x, y) => (lastOf(y) - lastOf(x)) || x.name.localeCompare(y.name, "es"),
-      name: (x, y) => x.name.localeCompare(y.name, "es", { sensitivity: "base" }),
-      hours: (x, y) => (minutesOf(y) - minutesOf(x)) || x.name.localeCompare(y.name, "es"),
-      "2w": (x, y) => (m2wOf(y) - m2wOf(x)) || (lastOf(y) - lastOf(x)) || x.name.localeCompare(y.name, "es"),
-      size: (x, y) => (y.size - x.size) || x.name.localeCompare(y.name, "es"),
+      recent: (x, y) => (lastOf(y) - lastOf(x)) || byName(x, y),
+      name: byName,
+      hours: (x, y) => (minutesOf(y) - minutesOf(x)) || byName(x, y),
+      "2w": (x, y) => (m2wOf(y) - m2wOf(x)) || (lastOf(y) - lastOf(x)) || byName(x, y),
+      size: (x, y) => (y.size - x.size) || byName(x, y),
     }[S.gameSort] || ((x, y) => 0);
     if (tg === "top") {
       // los más jugados: los 20 con más horas (de la cuenta elegida, si hay)
-      list = list.filter((g) => minutesOf(g) > 0).sort((x, y) => (minutesOf(y) - minutesOf(x)) || x.name.localeCompare(y.name, "es")).slice(0, 20);
+      list = list.filter((g) => minutesOf(g) > 0).sort((x, y) => (minutesOf(y) - minutesOf(x)) || byName(x, y)).slice(0, 20);
     } else list.sort((x, y) => (y.running - x.running) || by(x, y));
     return { list, minutesOf, lastOf, m2wOf };
   }
@@ -646,9 +984,9 @@
     const sel = $("#game-acc");
     const withGames = S.accounts.filter((a) => a.steamId && (a.games || S.games && S.games.games.some((g) => hasGame(g, a.steamId))));
     if (S.gameAcc && !withGames.some((a) => a.key === S.gameAcc)) S.gameAcc = "";
-    sel.innerHTML = `<option value="">Todas las cuentas</option>` + withGames.map((a) => `<option value="${esc(a.key)}"${a.key === S.gameAcc ? " selected" : ""}>${esc(display(a))}</option>`).join("");
+    setHTML(sel, `<option value="">Todas</option>` + withGames.map((a) => `<option value="${esc(a.key)}"${a.key === S.gameAcc ? " selected" : ""}>${esc(display(a))}</option>`).join(""));
     sel.classList.toggle("on", !!S.gameAcc);
-    sel.hidden = withGames.length < 2;
+    $("#game-acc-o").hidden = withGames.length < 2;
   }
 
   function renderGameTagSelect() {
@@ -660,52 +998,76 @@
     const ok = new Set(["", "top", "2w", ...(anyMods ? ["mods"] : []), ...tags.map((t) => "t:" + t), ...cols.map((c) => "c:" + c)]);
     if (!ok.has(S.gameTag)) S.gameTag = "";
     const o = (v, l) => `<option value="${esc(v)}"${v === S.gameTag ? " selected" : ""}>${esc(l)}</option>`;
-    sel.innerHTML = o("", "Etiquetas y colecciones") + o("top", "★ Más jugados") + o("2w", "Jugados estas 2 semanas") + (anyMods ? o("mods", "Con mods") : "") +
+    setHTML(sel, o("", "Todos") + o("top", "Los más jugados") + o("2w", "Jugados estas 2 semanas") + (anyMods ? o("mods", "Con mods") : "") +
       (tags.length ? `<optgroup label="Tus etiquetas">${tags.map((t) => o("t:" + t, "#" + t)).join("")}</optgroup>` : "") +
-      (cols.length ? `<optgroup label="Colecciones de Steam">${cols.map((c) => o("c:" + c, c)).join("")}</optgroup>` : "");
+      (cols.length ? `<optgroup label="Colecciones de Steam">${cols.map((c) => o("c:" + c, c)).join("")}</optgroup>` : ""));
     sel.classList.toggle("on", !!S.gameTag);
   }
 
-  function renderGames() {
-    if (!S.games) return;
-    renderGameAccSelect();
-    renderGameTagSelect();
+  function clearGameFilters() {
+    S.gameQ = ""; S.gameTag = ""; S.gameAcc = ""; S.gameFilter = "all";
+    const q = $("#game-q");
+    q.value = ""; q.parentElement.classList.remove("has");
+  }
+  // typing: se está escribiendo en el buscador. Los desplegables no cambian y la ficha
+  // espera a que se acabe, que si no va saltando de juego en juego a cada letra.
+  const gameDetailSoon = debounce(() => renderGameDetail(), 200);
+  function renderGames(typing) {
+    if (!S.games || S.view !== "games") return; // se dibuja al entrar en Juegos
+    const detail = typing === true ? gameDetailSoon : renderGameDetail;
+    if (typing !== true) { renderGameAccSelect(); renderGameTagSelect(); }
     $$("#game-filter button").forEach((b) => b.classList.toggle("on", b.dataset.v === S.gameFilter));
-    $("#game-sort").value = S.gameSort;
+    const sort = $("#game-sort"), top = S.gameTag === "top";
+    sort.value = top ? "hours" : S.gameSort;
+    sort.disabled = top;
+    sort.title = top ? "Los más jugados van siempre por horas" : "Orden";
     const { list, minutesOf, lastOf, m2wOf } = visibleGames();
-    const inst = S.games.games.filter((g) => g.installed);
+    const total = S.games.games.length, inst = S.games.games.filter((g) => g.installed);
     const size = inst.reduce((s, g) => s + (g.size || 0), 0);
-    $("#game-stat").innerHTML = `<b>${list.length}</b> de ${S.games.games.length} · ${inst.length} instalados · ${fmtBytes(size)}`;
+    const n = !!S.gameAcc + !!S.gameTag, some = list.length !== total;
+    $("#game-stat").innerHTML = some ? `<b>${nf0.format(list.length)}</b> de ${nf0.format(total)}` : plural(total, "juego", "juegos");
+    $("#game-stat").title = `${plural(inst.length, "instalado", "instalados")} · ${fmtBytes(size)}`;
+    $("#game-fcount").textContent = n || "";
+    $("#game-more").classList.toggle("on", n > 0);
+    $("#game-more").setAttribute("aria-expanded", S.gameOpen);
+    $("#game-opts").hidden = !S.gameOpen;
+    $("#game-clear").hidden = !some;
+    $("#game-space").hidden = !inst.length;
     const grid = $("#game-grid");
     if (!S.games.games.length) {
-      grid.innerHTML = `<div class="empty">${ic("game")}<b>No hay juegos todavía</b><p>Aquí salen los juegos instalados y los que tiene o ha jugado cada cuenta en este PC.</p></div>`;
-      renderGameDetail();
+      emptyBox(grid, `<div class="empty">${ic("game")}<b>No hay juegos todavía</b><p>Aquí salen los juegos instalados y los que tiene o ha jugado cada cuenta en este PC.</p></div>`);
+      detail();
       return;
     }
     if (!list.length) {
-      grid.innerHTML = `<div class="empty">${ic("search")}<b>Ningún juego coincide</b><p>Prueba con otro nombre o quita los filtros.</p></div>`;
-      renderGameDetail();
+      emptyBox(grid, `<div class="empty">${ic("search")}<b>Ningún juego coincide</b><p>Prueba con otro nombre o quita los filtros.</p><div class="row-btns"><button class="btn ghost sm" data-act="game-clear">Ver todos</button></div></div>`);
+      detail();
       return;
     }
     if (!S.gameSel || !list.some((g) => g.appid === S.gameSel)) S.gameSel = list[0].appid;
     // las tarjetas se reutilizan: al buscar o filtrar solo se recolocan, y la
     // portada que ya estaba cargada no vuelve a parpadear
     let fresh = 0;
-    grid.replaceChildren(...list.map((g) => {
+    const ids = new Set(list.map((g) => String(g.appid)));
+    fillBox(grid, list.length, (from, to) => list.slice(from, to).map((g) => {
       let el = gameEls.get(g.appid);
       if (!el) { el = gameCard(g, fresh++); gameEls.set(g.appid, el); }
       const m = minutesOf(g), l = lastOf(g);
-      const meta = S.gameSort === "2w" && m2wOf(g) ? fmtHours(m2wOf(g)) + " en 2 semanas" : [fmtHours(m), l ? ago(l) : (g.installed || (g.inLibrary || []).length ? "Sin jugar" : "")].filter(Boolean).join(" · ") || (g.installed ? fmtBytes(g.size) : "—");
+      const meta = S.gameSort === "2w" && m2wOf(g) ? fmtHours(m2wOf(g)) + " en 2 semanas" : S.gameSort === "size" && g.installed ? fmtBytes(g.size) : [fmtHours(m), l ? ago(l) : (g.installed || (g.inLibrary || []).length ? "Sin jugar" : "")].filter(Boolean).join(" · ") || (g.installed ? fmtBytes(g.size) : "—");
       el.classList.toggle("sel", g.appid === S.gameSel);
+      // lo escrito se compara con lo de antes sin volver a leer la tarjeta
+      const now = [g.installed, g.running, g.type, g.state, g.name, meta].join("|");
+      if (el.now === now) return el;
+      el.now = now;
       el.classList.toggle("notinst", !g.installed);
       setHTML(el.querySelector(".badges"), (g.running ? `<span class="run">En marcha</span>` : "") + (g.type === "demo" ? "<span>Demo</span>" : "") + (STATE[g.state] ? `<span class="st-${g.state}">${STATE[g.state].short}</span>` : ""));
-      el.querySelector(".playb").title = g.installed ? "Jugar" : "Instalar o jugar";
+      el.querySelector(".playb").title = (g.installed ? "Jugar a " : "Instalar o jugar a ") + g.name;
       const gn = el.querySelector(".gname");
       if (gn.textContent !== g.name) { gn.textContent = g.name; gn.title = g.name; el.querySelector(".ph span").textContent = g.name; }
       setHTML(el.querySelector(".gmeta"), (g.installed ? "<i></i>" : "") + `<span>${esc(meta)}</span>`);
       return el;
-    }));
-    renderGameDetail();
+    }), (el) => ids.has(el.dataset.appid), 60, 90);
+    detail();
   }
 
   const gameEls = new Map();
@@ -713,7 +1075,7 @@
     const el = document.createElement("div");
     el.className = "game";
     el.dataset.appid = g.appid;
-    el.style.animationDelay = Math.min(n, 24) * 0.015 + "s";
+    if (n < 24) el.style.animationDelay = n * 0.012 + "s"; else el.classList.add("seen"); // solo se animan las primeras
     el.innerHTML = `<div class="cover"><div class="ph"><span></span></div>
       <img loading="lazy" decoding="async" alt="" draggable="false">
       <div class="shade"></div><div class="badges"></div>
@@ -728,14 +1090,19 @@
     img.src = `/img/app/${g.appid}/cover`;
     return el;
   }
-  // setHTML solo toca el DOM si cambia algo
-  function setHTML(el, html) { if (el.innerHTML !== html) el.innerHTML = html; }
+  // setHTML solo toca el DOM si cambia algo (se recuerda lo último: el navegador lo reescribe a su manera)
+  function setHTML(el, html) {
+    if (el.lastHTML === html && el.lastNode === el.firstChild) return;
+    el.innerHTML = html;
+    el.lastHTML = html; el.lastNode = el.firstChild;
+  }
 
   // estados de instalación que hay que avisar (los da Go en g.state)
   const STATE = {
     update: { short: "Actualizar", long: "Necesita actualizarse", cls: "ask", tip: "Steam lo actualizará antes de abrirlo" },
     updating: { short: "Actualizando", long: "Actualizándose", cls: "token", tip: "Steam lo está descargando o verificando" },
     incomplete: { short: "Incompleto", long: "Instalación incompleta", cls: "ask", tip: "Le faltan archivos o no terminó de instalarse" },
+    away: { short: "Disco quitado", long: "Su disco no está", cls: "ask", tip: "Está instalado en un disco que ahora no está conectado" },
     missing: { short: "Falta la carpeta", long: "Falta la carpeta", cls: "bad", tip: "Steam lo da por instalado pero su carpeta ya no está" },
   };
 
@@ -751,6 +1118,8 @@
   function bestAccountFor(g) {
     const active = activeAcc();
     const known = (sid) => S.accounts.find((a) => a.steamId === sid && !a.hidden) || S.accounts.find((a) => a.steamId === sid);
+    const fav = g.account && accByKey(g.account);
+    if (fav && !fav.hidden) return fav; // la de la estrella
     if (active && hasGame(g, active.steamId)) return active;
     for (const p of g.players) { const a = known(p.steamId); if (a) return a; }
     for (const sid of g.inLibrary || []) { const a = known(sid); if (a) return a; }
@@ -761,7 +1130,8 @@
   // playGame abre un juego comprobando antes que se puede: que no esté ya
   // abierto, que esté instalado y bien, y con qué cuenta. Si hay que cambiar
   // de cuenta, siempre pregunta.
-  async function playGame(g, a) {
+  let launched = { appid: 0, at: 0 }; // el último juego que se ha mandado abrir
+  async function playGame(g, a, o = {}) { // o.direct: desde un acceso directo, sin preguntar lo que ya se sabe
     if (!S.steam.found) { toast("No encuentro Steam en este PC", "error"); return; }
     if (g.running) { toast(`${g.name} ya está abierto`); return; }
     const chosen = !!a;
@@ -770,6 +1140,14 @@
     const fail = (e) => toast(errText(e), "error");
     const needSwitch = a && !a.active;
 
+    if (g.state === "away") {
+      const r = await ask({ title: "Su disco no está conectado", html: `<p><b>${esc(g.name)}</b> está instalado en</p><div class="warn-box"><span class="mono">${esc(g.library)}</span></div><p style="margin-top:8px">y ese disco ahora no aparece. Conéctalo y vuelve a mirar.</p>`, ok: "Volver a mirar" });
+      if (!r.ok) return;
+      await ensureGames(true);
+      const n = gameById(g.appid);
+      if (n && n.state !== "away") playGame(n, chosen ? a : null, o); else toast("El disco sigue sin aparecer", "error");
+      return;
+    }
     if (!g.installed) {
       if (!needSwitch) {
         const r = await ask({ title: `${g.name} no está instalado`, html: "<p>Steam te ofrecerá instalarlo. Si la cuenta abierta no lo tiene, te llevará a la tienda.</p>", ok: "Instalar" });
@@ -789,17 +1167,20 @@
       if (!r.ok) return;
     }
     if (S.steam.runningApp && !needSwitch) {
-      const other = S.games && S.games.games.find((x) => x.appid === S.steam.runningApp);
+      const other = gameById(S.steam.runningApp);
       const r = await ask({ title: "Ya hay un juego abierto", html: `<p>Tienes abierto <b>${esc(other ? other.name : S.runningName || "otro juego")}</b>. Steam suele abrir solo uno a la vez.</p>`, ok: "Abrir igualmente" });
       if (!r.ok) return;
     }
     const pre = g.state === "updating" ? "Steam lo está actualizando: se abrirá cuando termine" : g.state === "update" ? "Steam lo actualizará antes de abrirlo" : "";
     const launch = async () => {
+      if (launched.appid === g.appid && Date.now() - launched.at < 2000) return; // un doble clic es una sola orden
+      launched = { appid: g.appid, at: Date.now() };
       toast(pre || `Abriendo ${g.name}…`);
-      try { await api.PlayGame(g.appid, ""); }
-      catch (e) { fail(e); }
+      try { await api.PlayGame(g.appid, ""); quitAfterLaunch(2500); }
+      catch (e) { launched.appid = 0; S.quitAfter = false; toast(errText(e), "error", 0, { label: "Reintentar", fn: launch }); }
     };
-    if (!needSwitch) { launch(); return; }
+    if (!needSwitch) { await launch(); return; }
+    if (o.direct) { await switchTo(a, { appid: g.appid, direct: true }); return; }
 
     // hay que cambiar de cuenta: preguntar siempre y ofrecer jugar con la actual
     let note = "";
@@ -815,66 +1196,149 @@
 
   function renderGameDetail() {
     const box = $("#game-detail");
-    const g = S.games && S.games.games.find((x) => x.appid === S.gameSel);
+    const g = gameById(S.gameSel);
     if (!g) {
-      box.innerHTML = `<div class="empty-d">${ic("game")}<b>Elige un juego</b><span>Verás quién lo ha jugado, cuánto ocupa y podrás abrirlo con la cuenta que quieras.</span></div>`;
+      waiting.delete(box);
+      box.dataset.of = "";
+      box.innerHTML = !S.games || S.games.games.length ? `<div class="empty-d">${ic("game")}<b>Elige un juego</b><span>Verás quién lo ha jugado, cuánto ocupa y podrás abrirlo con la cuenta que quieras.</span></div>`
+        : `<div class="empty-d">${ic("play")}<b>Cada juego, con su cuenta</b><span>Cuando haya juegos, los abrirás desde aquí: si hace falta otra cuenta, Steam cambia a la que lo tiene.</span></div>`;
       return;
     }
+    drawCard(box, "juego:" + g.appid, () => paintGameDetail(box, g), renderGameDetail);
+  }
+  function paintGameDetail(box, g) {
     const best = bestAccountFor(g);
-    const playLabel = best && !best.active ? `Jugar con ${esc(display(best))}` : (g.installed ? "Jugar" : "Instalar");
+    const playLabel = g.state === "away" ? "Jugar" : best && !best.active ? `Jugar con ${esc(display(best))}` : (g.installed ? "Jugar" : "Instalar");
     const row = (sid, persona, sub, hours) => {
       const a = S.accounts.find((x) => x.steamId === sid);
-      const av = a ? avatarHTML(a, "sm", false) : `<div class="av sm" style="--avc:#343b47"><span>${esc(initials(persona || "?"))}</span></div>`;
+      const av = a ? avatarHTML(a, "sm", false) : `<div class="av sm" style="--avc:${AVC[1]}"><span>${esc(initials(persona || "?"))}</span></div>`;
       const name = a ? display(a) : (persona || "Cuenta sin guardar");
-      return `<div class="pitem">${av}<div style="min-width:0"><div class="pn">${esc(name)}${a && a.active ? ' <span class="chip live" style="margin-left:4px">En uso</span>' : ""}</div><div class="ps">${esc(sub)}</div></div><span class="ph">${esc(hours || "—")}</span>${a ? `<button class="btn ghost xs" data-play-as="${esc(a.key)}" title="${a.active ? "Jugar" : "Cambiar a esta cuenta y jugar"}">${ic("play")}</button>` : "<span></span>"}</div>`;
+      const on = a && g.account === a.key;
+      return `<div class="pitem">${a ? `<button class="ibtn starb${on ? " on" : ""}" data-star="${esc(a.key)}" aria-pressed="${on}" title="${on ? "Se abre siempre con esta cuenta. Pulsa para quitarlo" : "Abrirlo siempre con esta cuenta"}">${ic("star")}</button>` : "<span></span>"}${av}<div style="min-width:0"><div class="pn">${esc(name)}</div><div class="ps">${a && a.active ? '<b class="on">En uso</b> · ' : ""}${esc([hours, sub].filter(Boolean).join(" · "))}</div></div>${a ? `<button class="ibtn go" data-play-as="${esc(a.key)}" title="${a.active ? "Jugar" : "Cambiar a esta cuenta y jugar"}">${ic("play")}</button>` : "<span></span>"}</div>`;
     };
     const lib = g.inLibrary || [];
-    const players = g.players.map((p) => row(p.steamId, p.persona, ago(p.lastPlayed) || "—", fmtHours(p.minutes)))
-      .concat(lib.map((sid) => row(sid, "", "En su biblioteca · sin jugar", ""))).join("");
+    const rows = g.players.map((p) => row(p.steamId, p.persona, ago(p.lastPlayed), fmtHours(p.minutes)))
+      .concat(lib.map((sid) => row(sid, "", "Sin jugar", "")));
+    const st = STATE[g.state];
+    const chips = (g.running ? '<span class="chip live">En marcha</span>' : "") + (st ? `<span class="chip ${st.cls}" title="${esc(st.tip)}">${ic("alert")}${st.long}</span>` : g.installed ? "" : `<span class="chip off">No instalado</span>`) + (g.type === "demo" ? '<span class="chip">Demo</span>' : "");
+    const line = [fmtHours(g.minutes), g.lastPlayed ? "última vez " + ago(g.lastPlayed) : "", g.minutes2w ? fmtHours(g.minutes2w) + " estas 2 semanas" : ""].filter(Boolean).join(" · ") || "Todavía no se ha jugado en este PC";
+    const tags = (g.tags || []).map((t) => "#" + esc(t)).join(" "), cols = g.collections || [];
     box.innerHTML = `
       <div class="g-hero" style="background-image:url('/img/app/${g.appid}/hero'),url('/img/app/${g.appid}/header')"><div class="logo" style="background-image:url('/img/app/${g.appid}/logo')"></div></div>
       <div class="g-head">
         <h2>${esc(g.name)}</h2>
-        <div class="d-chips">${g.running ? '<span class="chip live">En marcha</span>' : ""}${g.installed ? (STATE[g.state] ? `<span class="chip ${STATE[g.state].cls}" title="${esc(STATE[g.state].tip)}">${ic("alert")}${STATE[g.state].long}</span>` : `<span class="chip token">${ic("check")}Instalado</span>`) : `<span class="chip off">No instalado</span>`}${g.type === "demo" ? '<span class="chip">Demo</span>' : ""}</div>
-        <div class="g-play"><button class="btn go sm" data-act="play">${ic("play")}${playLabel}</button>${S.accounts.filter((a) => a.steamId).length > 1 ? `<button class="ibtn" data-act="play-menu" title="Jugar con otra cuenta">${ic("users")}</button>` : ""}<button class="ibtn" data-act="game-menu" title="Más opciones">${ic("more")}</button></div>
+        <p class="g-line">${esc(line)}</p>
+        ${chips ? `<div class="d-chips">${chips}</div>` : ""}
+        <div class="g-play"><button class="btn go" data-act="play">${ic("play")}${playLabel}</button><button class="ibtn" data-act="game-menu" title="Más opciones">${ic("more")}</button></div>
+        ${g.workshop || g.mods ? `<button class="btn ghost sm wide" data-act="mods">${ic("puzzle")}Mods${g.mods ? " · " + nf0.format(g.mods) : ""}</button>` : ""}
       </div>
       <div class="d-sec">
-        <div class="facts">
-          <div class="fact"><b>${g.minutes ? fmtHours(g.minutes) : "—"}</b><span>${g.minutes2w ? esc(fmtHours(g.minutes2w)) + " estas 2 semanas" : "jugado en este PC"}</span></div>
-          <div class="fact"><b>${g.lastPlayed ? esc(ago(g.lastPlayed)) : "—"}</b><span>última partida</span></div>
-          <div class="fact"><b>${g.installed ? fmtBytes(g.size) : "—"}</b><span>en disco</span></div>
-          <div class="fact"><b>${g.updated ? fmtDate(g.updated) : "—"}</b><span>actualizado</span></div>
-        </div>
-        ${g.installed && g.dir ? `<div class="path"><span title="${esc(g.dir)}">&lrm;${esc(g.dir)}&lrm;</span><button class="ibtn" data-act="folder" title="Abrir la carpeta">${ic("folder")}</button></div>` : ""}
+        <div class="sec-h"><span class="label">${lib.length ? "Cuentas con este juego" : "Quién lo ha jugado"}</span></div>
+        ${rows.length ? `<div class="plist">${rows.join("")}</div>${rows.length > 1 && !g.account ? `<div class="note tip">Marca la estrella de una cuenta para abrirlo siempre con ella.</div>` : ""}` : `<div class="note">Ninguna cuenta lo ha jugado todavía en este PC.</div>`}
       </div>
-      <div class="d-sec">
-        <div class="sec-h"><span class="label">Etiquetas</span><span class="saved" id="g-saved">${ic("check")} Guardado</span></div>
-        <div class="tags" style="margin-bottom:${(g.collections || []).length ? 8 : 0}px">${(g.tags || []).map((t) => `<span class="chip tag">#${esc(t)}<button data-guntag="${esc(t)}" title="Quitar">${ic("x")}</button></span>`).join("")}<input class="tag-add" id="g-tag" maxlength="24" placeholder="+ etiqueta" spellcheck="false" title="Escribe y pulsa Intro: coop, pendiente, con-amigos…"><span class="tag-err" id="g-tag-err"></span></div>
-        ${(g.collections || []).length ? `<div class="g-tags">${g.collections.map((c) => `<span class="chip coll" data-gcoll="${esc(c)}" title="Colección de tu biblioteca de Steam: ver sus juegos">${ic("layers")}${esc(c)}</span>`).join("")}</div>` : ""}
-      </div>
-      <div class="d-sec">
-        <div class="sec-h"><span class="label">${lib.length ? "Cuentas con este juego" : "Quién lo ha jugado"}</span><span class="mini">${g.players.length + lib.length || ""}</span></div>
-        ${players ? `<div class="plist">${players}</div>` : `<div class="note">Ninguna cuenta lo ha jugado todavía en este PC.</div>`}
-      </div>
-      <div class="dfoot">
-        <button class="btn ghost xs" data-act="steam-lib">${ic("open")}Ver en Steam</button>
-        <button class="btn ghost xs" data-act="store">${ic("store")}Tienda</button>
-        ${g.workshop || g.mods ? `<button class="btn ghost xs" data-act="mods">${ic("puzzle")}Mods${g.mods ? " · " + g.mods : ""}</button>` : ""}
-        ${g.installed ? `<button class="btn ghost xs" data-act="verify">${ic("verify")}Verificar archivos</button>` : `<button class="btn ghost xs" data-act="install">${ic("download")}Instalar</button>`}
-      </div>`;
+      ${fold("g-tags", "Etiquetas y colecciones", `<div class="tags">${(g.tags || []).map((t) => `<span class="chip tag">#${esc(t)}<button data-guntag="${esc(t)}" title="Quitar">${ic("x")}</button></span>`).join("")}<input class="tag-add" id="g-tag" maxlength="24" placeholder="+ etiqueta" spellcheck="false" title="Escribe y pulsa Intro: coop, pendiente, con-amigos…"><span class="tag-err" id="g-tag-err"></span><span class="saved" id="g-saved">${ic("check")} Guardado</span></div>
+        ${cols.length ? `<div class="g-tags">${cols.map((c) => `<button class="chip coll" data-gcoll="${esc(c)}" title="Colección de tu biblioteca de Steam: ver sus juegos">${ic("layers")}${esc(c)}</button>`).join("")}</div>` : ""}`, { extra: tags || (cols.length ? esc(cols[0]) : "") })}
+      ${g.installed || g.state === "away" ? fold("g-disk", "En el disco", `<div class="kv">${g.size ? `<span>Ocupa</span><b>${fmtBytes(g.size)}</b>` : ""}${g.updated ? `<span>Actualizado</span><b>${fmtDate(g.updated)}</b>` : ""}</div>
+        ${g.dir || g.library ? `<div class="path"><span title="${esc(g.dir || g.library)}">&lrm;${esc(g.dir || g.library)}&lrm;</span>${g.installed ? `<button class="ibtn" data-act="folder" title="Abrir la carpeta">${ic("folder")}</button>` : ""}</div>` : ""}
+        ${g.installed ? `<div class="sec-foot"><button class="btn ghost xs" data-act="verify">${ic("verify")}Verificar archivos</button><button class="btn ghost xs" data-act="uninstall">${ic("trash")}Desinstalar…</button></div>` : ""}`, { extra: g.size ? fmtBytes(g.size) : "" }) : ""}`;
   }
 
+  const steamURL = (u, ok) => api.SteamURL("steam://" + u).then(() => { if (ok) toast(ok); }).catch((e) => toast(errText(e), "error"));
   function gameMenu(g, x, y) {
     showMenu([
       { head: g.name },
-      { icon: "open", label: "Ver en la biblioteca de Steam", fn: () => api.SteamURL("steam://nav/games/details/" + g.appid).catch((e) => toast(errText(e), "error")) },
+      S.accounts.filter((a) => a.steamId && !a.hidden).length > 1 ? { icon: "users", label: "Jugar con otra cuenta…", fn: () => playAsMenu(g, x, y) } : null,
+      { icon: "link", label: "Crear acceso directo", fn: () => makeShortcut(() => api.GameShortcut(g.appid)) },
+      "-",
+      { icon: "open", label: "Ver en la biblioteca de Steam", fn: () => steamURL("nav/games/details/" + g.appid) },
       { icon: "store", label: "Página de la tienda", fn: () => rt.BrowserOpenURL("https://store.steampowered.com/app/" + g.appid) },
+      "-",
       g.installed ? { icon: "folder", label: "Abrir la carpeta", fn: () => api.OpenFolder(g.dir).catch((e) => toast(errText(e), "error")) } : null,
-      g.installed ? { icon: "verify", label: "Verificar archivos", fn: () => api.SteamURL("steam://validate/" + g.appid).catch((e) => toast(errText(e), "error")) } : { icon: "download", label: "Instalar", fn: () => playGame(g) },
-      g.installed ? { icon: "copy", label: "Copiar la ruta", fn: () => api.CopyText(g.dir).then(() => toast("Ruta copiada")) } : null,
-      { icon: "id", label: "Copiar el número del juego (" + g.appid + ")", fn: () => api.CopyText(String(g.appid)).then(() => toast("Copiado")) },
+      g.installed ? { icon: "verify", label: "Verificar archivos", fn: () => steamURL("validate/" + g.appid, "Steam está verificando los archivos") } : { icon: "download", label: "Instalar", fn: () => playGame(g) },
+      g.installed ? { icon: "copy", label: "Copiar la ruta", fn: () => api.CopyText(g.dir).then(() => toast("Ruta copiada")).catch(fail) } : null,
+      { icon: "id", label: "Copiar el número del juego (" + g.appid + ")", fn: () => api.CopyText(String(g.appid)).then(() => toast("Copiado")).catch(fail) },
+      g.installed ? { icon: "trash", label: "Desinstalar…", danger: true, fn: () => steamURL("uninstall/" + g.appid, "Steam te preguntará si quieres desinstalarlo") } : null,
     ].filter(Boolean), x, y);
   }
+
+  async function starAccount(g, key) {
+    const was = g.account || "", to = was === key ? "" : key;
+    const put = async (k) => {
+      await api.SetGameAccount(g.appid, k);
+      g.account = k; S.gamesRaw = "";
+      renderGameDetail();
+    };
+    try { await put(to); toast(to ? `${g.name} se abrirá siempre con ${display(accByKey(to))}` : `${g.name} se abrirá con la cuenta que toque`); }
+    catch (e) { toast(errText(e), "error"); }
+  }
+
+  // ---------- espacio ----------
+  // qué ocupa cada disco y qué juegos grandes llevan meses sin abrirse. Aquí no se borra
+  // nada: «Desinstalar» abre la pregunta de Steam de cada juego, uno detrás de otro.
+  const SP = { sel: new Set(), run: null };
+  const HALF_YEAR = 182 * 86400, BIG = 5 * 1024 ** 3;
+  function spaceGames() {
+    const old = Date.now() / 1000 - HALF_YEAR;
+    return S.games.games.filter((g) => g.installed && g.size >= BIG && !g.running && g.lastPlayed < old && (g.lastPlayed || !g.updated || g.updated < old)).sort((x, y) => y.size - x.size);
+  }
+  function openSpace() {
+    SP.sel.clear(); SP.run = null;
+    drawSpace();
+    $("#m-space").hidden = false;
+  }
+  function drawSpace() {
+    const box = $("#sp-body"), go = $("#sp-go"), sum = $("#sp-sum");
+    if (SP.run) {
+      const g = gameById(SP.run.ids[SP.run.i]), n = SP.run.ids.length;
+      box.innerHTML = `<div class="sp-run"><p class="mtext">Steam te está preguntando si quieres desinstalar <b>${esc(g ? g.name : "")}</b>. Contesta en su ventana y vuelve aquí.</p><div class="hint">${SP.run.i + 1} de ${n}</div></div>`;
+      sum.textContent = "";
+      go.disabled = go.hidden = false;
+      go.textContent = SP.run.i + 1 < n ? "Ya está: el siguiente" : "Terminar";
+      return;
+    }
+    const libs = S.games.libraries.filter((l) => l.total > 0), list = spaceGames();
+    go.hidden = !list.length; // sin nada que elegir, el botón sobra
+    // dos carpetas del mismo disco son un solo disco
+    const disks = new Map();
+    for (const l of libs) {
+      const k = (l.path.match(/^[a-z]:/i) || [l.path])[0].toUpperCase(), d = disks.get(k) || { k, free: l.free, total: l.total, size: 0, games: 0 };
+      d.size += l.size; d.games += l.games;
+      disks.set(k, d);
+    }
+    const top = box.scrollTop;
+    box.innerHTML = [...disks.values()].map((d) => {
+      const used = Math.max(0, d.total - d.free), st = Math.min(d.size, used), pc = (v) => (100 * v / d.total).toFixed(1) + "%";
+      return `<div class="sp-disk"><div class="sp-h"><b>Disco ${esc(d.k)}</b><span><b>${fmtBytes(d.free)}</b> libres de ${fmtBytes(d.total)}</span></div><div class="sp-bar"><i class="st" style="width:${pc(st)}"></i><i class="ot" style="width:${pc(used - st)}"></i></div><div class="hint"><i class="k st"></i>${plural(d.games, "juego", "juegos")} de Steam: ${fmtBytes(d.size)}<i class="k ot"></i>Lo demás: ${fmtBytes(used - st)}</div></div>`;
+    }).join("") + `<div class="sec-h" style="margin-top:18px"><span class="label">Grandes y sin jugar desde hace 6 meses</span></div>` +
+      (list.length ? `<div class="sp-list">${list.map((g) => `<label class="sp-item"><input type="checkbox" data-sp="${g.appid}"${SP.sel.has(g.appid) ? " checked" : ""}>${thumbHTML(g)}<div style="min-width:0"><div class="gn">${esc(g.name)}</div><div class="gs">${g.lastPlayed ? "Última vez " + ago(g.lastPlayed) : "Sin jugar en este PC"}</div></div><b>${fmtBytes(g.size)}</b></label>`).join("")}</div>`
+        : `<div class="note">Ninguno: todo lo que ocupa más de ${fmtBytes(BIG)} lo has abierto hace poco.</div>`);
+    box.scrollTop = top;
+    const win = [...SP.sel].reduce((s, id) => s + ((gameById(id) || {}).size || 0), 0);
+    sum.textContent = SP.sel.size ? `Ganarías ${fmtBytes(win)}` : "";
+    go.disabled = !SP.sel.size;
+    go.textContent = SP.sel.size ? `Desinstalar ${SP.sel.size}…` : "Desinstalar";
+  }
+  async function spaceNext() {
+    if (SP.run) SP.run.i++; else SP.run = { ids: [...SP.sel], i: 0 };
+    if (SP.run.i >= SP.run.ids.length) {
+      SP.run = null; SP.sel.clear();
+      await ensureGames(true);
+      drawSpace();
+      return;
+    }
+    drawSpace();
+    api.SteamURL("steam://uninstall/" + SP.run.ids[SP.run.i]).catch((e) => { SP.run = null; drawSpace(); toast(errText(e), "error"); });
+  }
+  $("#game-space").addEventListener("click", openSpace);
+  $("#sp-go").addEventListener("click", spaceNext);
+  $("#sp-body").addEventListener("change", (e) => {
+    const id = +e.target.dataset.sp;
+    if (!id) return;
+    if (e.target.checked) SP.sel.add(id); else SP.sel.delete(id);
+    drawSpace();
+    const i = $(`[data-sp="${id}"]`);
+    if (i) i.focus();
+  });
 
   function playAsMenu(g, x, y) {
     const accs = S.accounts.filter((a) => a.steamId && !a.hidden);
@@ -892,32 +1356,52 @@
     home: true, // portada con los juegos
     app: store.get("modApp", 0), tab: store.get("modTab", "subs"), q: "",
     list: null, loading: false, loadTok: 0,
-    sel: null, selMod: null, // sel: { kind: "mod" | "preset", id }
+    sel: null, selMod: null, trail: [], // sel: { kind: "mod" | "preset", id }; trail: de qué fichas se viene, para volver
     checked: new Set(), pchecked: new Set(),
     presets: null, info: new Map(), pmods: new Map(),
-    search: { q: "", sort: store.get("modSort", "trend"), days: store.get("modDays", 7), userSort: false, tags: [], exclude: [], hideMine: false, mods: [], cursor: "", total: 0, loading: false, done: false, err: "", app: 0 },
-    f: { state: "all", wtags: [], mytags: [], size: "", upd: "", rating: "", sort: store.get("modListSort", "name") }, // filtros de la lista
-    h: { filter: store.get("modHomeFilter", "mods"), tags: [], sort: store.get("modHomeSort", "recent") }, // filtros de la portada
+    search: { q: "", sort: store.get("modSort", "trend"), days: store.get("modDays", 7), userSort: false, tags: [], exclude: [], hideMine: false, mods: [], was: [], cursor: "", total: 0, loading: false, done: false, err: "", app: 0 },
+    f: { state: "all", wtags: [], mytags: [], size: "", upd: "", rating: "", sort: store.get("modListSort", "name"), hsort: "removed" }, // filtros de la lista (los que tuve antes van con su propio orden)
+    h: { filter: "mods", tags: [], sort: store.get("modHomeSort", "recent") }, // filtros de la portada
     p: { kind: "", from: "", tags: [], sort: store.get("modPresetSort", "recent") }, // filtros de los presets
-    fopen: store.get("modFiltersOpen", false), allTags: new Set(), // panel de filtros abierto, grupos con todas sus etiquetas
+    fopen: false, allTags: new Set(), // panel de filtros abierto, grupos con todas sus etiquetas
     connect: new Set(), busy: false,
+    queue: [], pend: new Set(), // cambios de mods que esperan su turno, y los mods que se están cambiando
+    searchTok: 0, // la última búsqueda pedida: lo que llegue de otra anterior no cuenta
     link: { appid: 0, on: false }, // conexión con Steam abierta ahora mismo (solo dura lo que tarda cada cosa)
     view: store.get("modView", "list"), // list, details o grid
     picked: new Map(), pickOpen: false, pickQ: "", // lo elegido con las casillas (se guarda aunque cambie la búsqueda)
+    shown: [], homeSel: 0, // los mods que salen en la lista, en orden, y el juego marcado en la portada
+    gone: new Set(), // mods que otros necesitan y ya no existen
+    okNeeds: store.get("modNeedsOk", {}), seen: store.get("modChgSeen", {}), chgOpen: false, // avisos que ya se han quitado
   };
 
   // juegos de la pestaña: los que tienen Workshop o mods en este PC, y los de
   // presets que te han pasado aunque no tengas el juego
+  let mgLast = {};
   function modGames() {
-    const list = S.games ? (S.games.games || []).filter((g) => g.workshop || g.mods) : [];
-    for (const p of MS.presets || []) {
-      if (!list.some((g) => g.appid === p.appid)) list.push({ appid: p.appid, name: p.game || ("Juego " + p.appid), mods: 0, workshop: true, players: [], tags: [], collections: [], notOwned: true });
+    const gs = S.games && S.games.games, ps = MS.presets || [];
+    if (mgLast.list && mgLast.gs === gs && mgLast.ps === ps && mgLast.n === ps.length) return mgLast.list;
+    const list = (gs || []).filter((g) => g.workshop || g.mods), have = new Set(list.map((g) => g.appid));
+    for (const p of ps) {
+      if (have.has(p.appid)) continue;
+      have.add(p.appid);
+      list.push({ appid: p.appid, name: p.game || ("Juego " + p.appid), mods: 0, workshop: true, players: [], tags: [], collections: [], notOwned: true });
     }
-    return list.sort((x, y) => ((y.mods || 0) - (x.mods || 0)) || ((y.lastPlayed || 0) - (x.lastPlayed || 0)) || x.name.localeCompare(y.name, "es"));
+    list.sort((x, y) => ((y.mods || 0) - (x.mods || 0)) || ((y.lastPlayed || 0) - (x.lastPlayed || 0)) || x.name.localeCompare(y.name, "es"));
+    mgLast = { gs, ps: MS.presets || ps, n: ps.length, list };
+    return list;
   }
   const modGame = () => modGames().find((g) => g.appid === MS.app);
   const wantLive = (app) => !S.settings.workshopManual || MS.connect.has(app);
-  const modById = (id) => (MS.list && (MS.list.mods.find((m) => m.id === id) || (MS.list.history || []).find((m) => m.id === id))) || MS.search.mods.find((m) => m.id === id) || (MS.selMod && MS.selMod.id === id ? MS.selMod : null) || MS.pmods.get(id) || MS.picked.get(id) || null;
+  let idx = {}; // número -> mod, para no recorrer las listas cada vez
+  function modById(id) {
+    const l = MS.list, f = MS.search.mods;
+    if (idx.l !== l || idx.f !== f) {
+      idx = { l, f, map: new Map() };
+      for (const m of [...f, ...((l && l.history) || []), ...((l && l.mods) || [])]) idx.map.set(m.id, m);
+    }
+    return idx.map.get(id) || (MS.selMod && MS.selMod.id === id ? MS.selMod : null) || MS.pmods.get(id) || MS.picked.get(id) || null;
+  }
   // elegir o soltar un mod con su casilla (se guarda una copia por si deja de verse)
   function pick(id, on) {
     if (on) { MS.checked.add(id); const m = modById(id); if (m) MS.picked.set(id, m); }
@@ -928,7 +1412,6 @@
   const presetsOf = (app) => (MS.presets || []).filter((p) => p.appid === app);
   const gamePresets = () => presetsOf(MS.app);
   const presetById = (id) => (MS.presets || []).find((p) => p.id === id);
-  const plural = (n, one, many) => n + " " + (n === 1 ? one : many);
   const spinnerBox = (t) => `<div class="empty"><div class="spinner"></div><b>${esc(t)}</b></div>`;
   const fail = (e) => toast(errText(e), "error");
   const notOwnedErr = (msg) => /no tiene este juego/i.test(String(msg || ""));
@@ -936,7 +1419,7 @@
 
   // cuentas tuyas (que no son la abierta) que tienen el juego
   function ownersOf(appid) {
-    const g = S.games && S.games.games.find((x) => x.appid === appid);
+    const g = gameById(appid);
     if (!g) return [];
     const act = activeAcc();
     return S.accounts.filter((a) => a.steamId && !a.hidden && (!act || a.key !== act.key) && hasGame(g, a.steamId))
@@ -953,10 +1436,15 @@
     else renderMods();
   }
   async function loadPresets(quiet) {
-    try { MS.presets = (await api.Presets()) || []; } catch { MS.presets = MS.presets || []; }
+    try { MS.presets = (await api.Presets()) || []; MS.presetsErr = ""; } catch (e) { MS.presetsErr = MS.presets && MS.presets.length ? "" : errText(e); MS.presets = MS.presets || []; }
     if (!quiet) renderMods();
   }
-  async function loadMods(opts = {}) {
+  let modsRead = null; // la lectura en marcha, para quien tenga que esperarla
+  function loadMods(opts) {
+    const p = readMods(opts).finally(() => { if (modsRead === p) modsRead = null; });
+    return modsRead = p;
+  }
+  async function readMods(opts = {}) {
     const app = MS.app;
     if (!app) return;
     const tok = ++MS.loadTok;
@@ -992,24 +1480,28 @@
   // entra en los mods de un juego (desde la portada o desde Juegos)
   function openModGame(appid, tab) {
     const changed = MS.app !== appid;
+    if (changed || MS.home) MS.fopen = false;
     MS.home = false;
     MS.app = appid;
     store.set("modApp", appid);
     if (changed) {
-      MS.sel = null; MS.selMod = null; clearPicks(); MS.pchecked.clear(); MS.list = null;
+      MS.sel = null; MS.selMod = null; MS.trail = []; clearPicks(); MS.pchecked.clear(); MS.list = null; MS.chgOpen = false; MS.f.hsort = "removed";
       MS.f = { ...MS.f, state: "all", wtags: [], mytags: [], size: "", upd: "", rating: "" };
       MS.p = { ...MS.p, kind: "", from: "", tags: [] };
-      MS.search = { ...MS.search, tags: [], exclude: [], hideMine: false, mods: [], cursor: "", total: 0, done: false, err: "", app: 0 };
+      MS.searchTok++;
+      Object.assign(MS.search, { q: "", tags: [], exclude: [], hideMine: false, mods: [], was: [], cursor: "", total: 0, loading: false, done: false, err: "", app: 0 });
     }
     clearModQ();
     if (tab) { MS.tab = tab; store.set("modTab", tab); }
-    if (S.view !== "mods") { setView("mods"); return; }
-    ensureMods();
+    showSearchQ();
+    if (S.view !== "mods") setView("mods"); else ensureMods();
     if (MS.tab === "search" && MS.search.app !== MS.app) runSearch();
   }
   function goModHome() {
     MS.home = true;
-    MS.sel = null;
+    MS.fopen = false;
+    MS.sel = null; MS.trail = [];
+    MS.homeSel = MS.app;
     clearModQ();
     renderMods();
   }
@@ -1019,14 +1511,25 @@
     inp.value = ""; inp.parentElement.classList.remove("has");
   }
 
+  // al volver a la búsqueda, la caja dice lo que se buscó: así va a juego con los resultados
+  function showSearchQ() {
+    if (MS.tab !== "search" || MS.search.app !== MS.app || !MS.search.q) return;
+    const inp = $("#mod-q");
+    MS.q = inp.value = MS.search.q;
+    inp.parentElement.classList.add("has");
+  }
+
   function setModTab(t) {
     MS.tab = t;
+    MS.fopen = false;
     store.set("modTab", t);
     clearModQ();
+    showSearchQ();
     if (t === "presets" && MS.sel && MS.sel.kind !== "preset") MS.sel = null;
     if (t !== "presets" && MS.sel && MS.sel.kind === "preset") MS.sel = null;
+    MS.trail = [];
     renderMods();
-    if (t === "search" && MS.search.app !== MS.app && !MS.search.loading) runSearch();
+    if (t === "search" && MS.search.app !== MS.app) runSearch();
   }
 
   function renderMods() {
@@ -1046,12 +1549,14 @@
     $("#mod-home-title").hidden = !home;
     const games = modGames();
     if (!home) {
-      $("#mod-game").innerHTML = games.map((g) => `<option value="${g.appid}"${g.appid === MS.app ? " selected" : ""}>${esc(g.name)}${g.mods ? " · " + g.mods : ""}${g.notOwned ? " (no lo tienes)" : ""}</option>`).join("");
+      setHTML($("#mod-game"), games.map((g) => `<option value="${g.appid}"${g.appid === MS.app ? " selected" : ""}>${esc(g.name)}${g.mods ? " · " + g.mods : ""}${g.notOwned ? " (no lo tienes)" : ""}</option>`).join(""));
       $$("#mod-tab button").forEach((b) => b.classList.toggle("on", b.dataset.v === MS.tab));
-      $("#mod-n-subs").textContent = MS.list && !MS.list.noGame ? MS.list.mods.filter((m) => m.subscribed).length : "";
+      $("#mod-n-subs").textContent = MS.list && !MS.list.noGame ? nf0.format(subscribedIds().length) : "";
       $("#mod-n-presets").textContent = gamePresets().filter((p) => !p.auto).length || "";
     }
-    $("#mod-q").placeholder = home ? "Buscar entre tus juegos" : MS.tab === "search" ? "Buscar en el Workshop y pulsar Intro" : MS.tab === "presets" ? "Buscar presets: nombre, quién lo pasó, notas…" : "Buscar por nombre, autor o etiqueta (#etiqueta)";
+    $("#mod-q").placeholder = home ? "Buscar entre tus juegos" : MS.tab === "search" ? "Buscar en el Workshop y pulsar Intro" : MS.tab === "presets" ? "Buscar un preset" : "Buscar un mod";
+    $("#mod-q").title = home || MS.tab === "search" ? "" : MS.tab === "presets" ? "Por nombre, quién te lo pasó, etiqueta o notas" : "Por nombre, autor o etiqueta (#etiqueta)";
+    $("#mod-search").parentElement.hidden = home && games.length <= MANY && !MS.q && document.activeElement !== $("#mod-q");
     // estado de Steam, corto: la cuenta ya sale arriba, en la barra de título
     const lv = $("#mod-live"), l = MS.list;
     let h = "";
@@ -1072,7 +1577,8 @@
           : `<span class="livep warn" data-mact="connect" title="${esc(l.liveError)}. Pulsa para volver a intentarlo.">${ic("alert")}Sin conexión</span>`;
       } else h = `<span class="livep off" data-mact="connect" title="Conectar con Steam para ver todas tus suscripciones (aunque el juego no esté instalado) y poder cambiarlas">${ic("plug")}Conectar</span>`;
     }
-    lv.innerHTML = h;
+    setHTML(lv, h);
+    lv.hidden = !h;
   }
 
   // ---------- portada: los juegos con mods ----------
@@ -1101,37 +1607,36 @@
   }
 
   function renderHomeList(box) {
-    if (!S.games) { box.innerHTML = spinnerBox("Leyendo tu biblioteca…"); return; }
+    if (!S.games) { box.innerHTML = S.gamesErr ? gamesErrHTML() : spinnerBox("Leyendo tu biblioteca…"); return; }
     const list = homeGames();
     if (!modGames().length) {
-      box.innerHTML = `<div class="empty">${ic("puzzle")}<b>Ningún juego con Workshop</b><p>Aquí salen los juegos de tu biblioteca que tienen mods en el Workshop de Steam. También puedes pegar un preset que te hayan pasado.</p><div class="row-btns"><button class="btn primary sm" data-mact="paste">${ic("paste")}Pegar preset</button></div></div>`;
+      box.innerHTML = `<div class="empty">${ic("puzzle")}<b>Ningún juego con Workshop</b><p>Aquí salen los juegos de tu biblioteca que tienen mods en el Workshop de Steam. También puedes pegar una lista de mods que te hayan pasado.</p><div class="row-btns"><button class="btn primary sm" data-mact="paste">${ic("paste")}Pegar una lista</button></div></div>`;
       return;
     }
-    if (!list.length) { box.innerHTML = `<div class="empty">${ic("search")}<b>Ningún juego coincide</b><p>Prueba con otro nombre o quita los filtros (arriba, «Con Workshop» los enseña todos).</p></div>`; return; }
-    box.innerHTML = `<div class="game-grid">${list.map((g) => {
+    // los que tienen Workshop y aún están sin mods se enseñan aparte, cuando se piden
+    const rest = MS.h.filter === "mods" && !MS.h.tags.length ? modGames().filter((g) => !g.mods && !presetsOf(g.appid).length && (!MS.q.trim() || norm(g.name).includes(norm(MS.q.trim())))) : [];
+    if (!list.length && !rest.length) { box.innerHTML = `<div class="empty">${ic("search")}<b>Ningún juego coincide</b><p>Prueba con otro nombre o quita los filtros.</p><div class="row-btns"><button class="btn ghost sm" data-mact="clear-filters">Ver todos</button></div></div>`; return; }
+    const card = (g) => {
       const np = presetsOf(g.appid).filter((p) => !p.auto).length;
       const badges = (g.mods ? `<span>${plural(g.mods, "mod", "mods")}</span>` : "") + (np ? `<span>${plural(np, "preset", "presets")}</span>` : "") + (g.notOwned ? `<span class="st-update">No lo tienes</span>` : "");
       const meta = [g.modsSize ? fmtBytes(g.modsSize) + " en mods" : "", !g.mods && !np ? "Sin mods" : "", g.lastPlayed ? ago(g.lastPlayed) : ""].filter(Boolean).join(" · ");
-      return `<div class="game seen${g.installed || g.notOwned ? "" : " notinst"}" data-mgame="${g.appid}" title="Ver sus mods">
+      return `<div class="game seen${g.installed || g.notOwned ? "" : " notinst"}${g.appid === MS.homeSel ? " sel" : ""}" data-mgame="${g.appid}" title="Ver sus mods">
         <div class="cover"><div class="ph"><span>${esc(g.name)}</span></div><img loading="lazy" decoding="async" alt="" draggable="false" src="/img/app/${g.appid}/cover" onload="this.parentElement.classList.add('loaded')" onerror="this.parentElement.classList.add('noimg');this.remove()"><div class="shade"></div><div class="badges">${badges}</div></div>
-        <div class="gname" title="${esc(g.name)}">${esc(g.name)}</div><div class="gmeta">${g.installed ? "<i></i>" : ""}<span>${esc(meta || "—")}</span></div></div>`;
-    }).join("")}</div>`;
+        <div class="gname" title="${esc(g.name)}">${esc(g.name)}</div><div class="gmeta">${g.installed ? "<i></i>" : ""}<span>${esc(meta || (g.installed ? "Instalado" : "Sin instalar"))}</span></div></div>`;
+    };
+    const open = MS.homeAll || !list.length || !!MS.q.trim();
+    setHTML(box, (list.length ? `<div class="game-grid">${list.map(card).join("")}</div>` : "") +
+      (!rest.length ? "" : open ? (list.length ? `<div class="mgroup"><span class="label">Sin mods todavía</span><span class="mini fstat">${rest.length}</span><span class="line"></span></div>` : "") + `<div class="game-grid">${rest.slice(0, 120).map(card).join("")}</div>${rest.length > 120 ? `<div class="note">Hay ${rest.length - 120} más: búscalos por su nombre.</div>` : ""}`
+        : `<div class="more-row"><button class="btn ghost sm" data-mact="home-all">Ver ${rest.length === 1 ? "otro juego" : `otros ${rest.length} juegos`} con Workshop</button></div>`));
   }
   function renderHomeDetail(box) {
     const all = modGames();
     const mods = all.reduce((s, g) => s + (g.mods || 0), 0), size = all.reduce((s, g) => s + (g.modsSize || 0), 0);
     const ps = (MS.presets || []).filter((p) => !p.auto);
-    const froms = [...new Set(ps.map((p) => p.from).filter(Boolean))];
     const recent = [...ps].sort((a, b) => b.updated - a.updated).slice(0, 6);
-    box.innerHTML = `<div class="d-title" style="padding-top:20px"><h2>Tus mods</h2><div class="by">Elige un juego para ver sus mods, sus presets y buscar en su Workshop.</div></div>
-      <div class="d-sec"><div class="facts">
-        <div class="fact"><b>${nf0.format(mods)}</b><span>mods en este PC</span></div>
-        <div class="fact"><b>${size ? fmtBytes(size) : "—"}</b><span>ocupan</span></div>
-        <div class="fact"><b>${ps.length}</b><span>presets</span></div>
-        <div class="fact"><b>${froms.length}</b><span>${froms.length === 1 ? "persona te ha pasado presets" : "personas te han pasado presets"}</span></div>
-      </div></div>
-      ${recent.length ? `<div class="d-sec"><div class="sec-h"><span class="label">Presets recientes</span></div>${recent.map((p) => `<div class="ritem" data-home-preset="${esc(p.id)}"><div class="mthumb" style="background-image:url('/img/app/${p.appid}/header');background-size:cover;background-position:center"></div><div style="min-width:0"><div class="rn">${esc(p.name)}</div><div class="rs">${esc(p.game || "")} · ${plural(p.mods.length, "mod", "mods")}${p.from ? " · de " + esc(p.from) : ""}</div></div><span></span></div>`).join("")}</div>` : ""}
-      <div class="dfoot"><button class="btn ghost xs" data-mact="paste">${ic("paste")}Pegar un preset</button><button class="btn ghost xs" data-mact="import">${ic("file")}Abrir un archivo…</button></div>`;
+    setHTML(box, `<div class="d-title" style="padding-top:20px"><h2>Tus mods</h2><div class="by">${mods ? `${plural(mods, "mod", "mods")}${size ? " · " + fmtBytes(size) : ""}. ` : ""}Elige un juego para ver los suyos.</div></div>
+      ${recent.length ? `<div class="d-sec"><div class="sec-h"><span class="label">Tus últimos presets</span></div>${recent.map((p) => `<div class="ritem" data-home-preset="${esc(p.id)}"><div class="mthumb" style="background-image:url('/img/app/${p.appid}/header');background-size:cover;background-position:center"></div><div style="min-width:0"><div class="rn">${esc(p.name)}</div><div class="rs">${esc(p.game || "")} · ${plural(p.mods.length, "mod", "mods")}${p.from ? " · de " + esc(p.from) : ""}</div></div><span></span></div>`).join("")}</div>` : ""}
+      <div class="d-sec"><div class="sec-h"><span class="label">¿Te han pasado una lista de mods?</span></div><div class="g-tags"><button class="btn ghost sm" data-mact="paste">${ic("paste")}Pegarla</button><button class="btn ghost sm" data-mact="import">${ic("file")}Abrir un archivo…</button></div><div class="note" style="margin-top:6px">Se guarda como un preset: una lista que pones de golpe, con un clic. También puedes soltar el archivo encima de la ventana.</div></div>`);
   }
 
   // ---------- filtros ----------
@@ -1142,6 +1647,7 @@
   const SSORTS = [["relevance", "Más parecidos"], ["trend", "Populares"], ["votes", "Mejor valorados"], ["subs", "Más suscriptores"], ["recent", "Más nuevos"], ["updated", "Actualizados"]];
   const SPERIODS = [[1, "de hoy"], [7, "de esta semana"], [30, "de este mes"], [90, "de 3 meses"], [180, "de 6 meses"], [365, "del año"]];
   const LSORTS = [["name", "Nombre"], ["size", "Más grandes"], ["updated", "Actualizados hace poco"], ["votes", "Mejor valorados"], ["subs", "Más suscriptores"], ["since", "Suscritos hace poco"]];
+  const XSORTS = [["removed", "Quitados hace poco"], ["name", "Nombre"], ["size", "Más grandes"]]; // los que tuve antes
   const HSORTS = [["recent", "Jugados hace poco"], ["mods", "Más mods"], ["size", "Más espacio en mods"], ["hours", "Más horas"], ["name", "Nombre"]];
   const PSORTS = [["recent", "Más recientes"], ["name", "Nombre"], ["mods", "Más mods"], ["have", "Los que más tengo"]];
   const lbl = (list, v) => (list.find((x) => String(x[0]) === String(v)) || [v, v])[1];
@@ -1158,7 +1664,13 @@
     }
     return true;
   }
-  const modMatch = (m, q) => !q || q.split(/\s+/).every((w) => w.startsWith("#") ? norm([...(m.tags || []), ...(m.myTags || [])].join(" ")).includes(w.slice(1)) : norm([m.title, m.author, (m.tags || []).join(" "), (m.myTags || []).join(" "), m.id].join(" ")).includes(w));
+  const mhay = new WeakMap(); // mod -> [todo, etiquetas] ya preparado para buscar (se olvida cuando llegan datos nuevos)
+  function modHay(m) {
+    let h = mhay.get(m);
+    if (!h) { const t = [...(m.tags || []), ...(m.myTags || [])].join(" "); mhay.set(m, h = [norm([m.title, m.author, t, m.id].join(" ")), norm(t)]); }
+    return h;
+  }
+  const modMatch = (m, q) => !q || q.split(/\s+/).every((w) => w.startsWith("#") ? modHay(m)[1].includes(w.slice(1)) : modHay(m)[0].includes(w));
   const modSize = (m) => m.diskSize || m.size || 0;
   const score = (m) => { const t = (m.votesUp || 0) + (m.votesDown || 0); return t ? m.votesUp / t : -1; };
   function sizeOk(m, v) { const s = modSize(m); return !v || (v === "s" ? s < 100e6 : v === "m" ? s >= 100e6 && s < 1e9 : s >= 1e9); }
@@ -1174,22 +1686,26 @@
     return MS.f.state === "history" ? (MS.list.history || []) : MS.list.mods;
   }
   // los mods que se ven ahora en la lista (con todos los filtros)
+  let visKeep = null; // al escribir, la lista y su recuento salen de la misma cuenta
   function visibleMods() {
+    if (visKeep) return visKeep;
     if (MS.tab === "search") return MS.search.hideMine ? MS.search.mods.filter((m) => !m.subscribed) : MS.search.mods;
     const q = norm(MS.q.trim()), f = MS.f;
     const list = sourceMods().filter((m) => (f.state === "history" || stateMatch(m, f.state))
       && f.wtags.every((t) => (m.tags || []).includes(t)) && f.mytags.every((t) => (m.myTags || []).includes(t))
       && sizeOk(m, f.size) && updOk(m, f.upd) && rateOk(m, f.rating) && modMatch(m, q));
     const by = {
-      name: (x, y) => x.title.localeCompare(y.title, "es", { sensitivity: "base" }),
       size: (x, y) => modSize(y) - modSize(x),
       updated: (x, y) => ((y.updated || 0) - (x.updated || 0)),
       votes: (x, y) => (score(y) - score(x)) || ((y.votesUp || 0) - (x.votesUp || 0)),
       subs: (x, y) => ((y.subscriptions || 0) - (x.subscriptions || 0)),
-      since: (x, y) => (f.state === "history" ? (y.removed || 0) - (x.removed || 0) : (y.since || 0) - (x.since || 0)),
-    }[f.sort] || (() => 0);
-    return list.sort((x, y) => by(x, y) || x.title.localeCompare(y.title, "es", { sensitivity: "base" }));
+      // de los que ya estaban la primera vez que se miró solo se sabe cuándo se bajaron
+      since: (x, y) => ((y.since || 0) - (x.since || 0)) || ((y.added || 0) - (x.added || 0)),
+      removed: (x, y) => ((y.removed || 0) - (x.removed || 0)),
+    }[f.state === "history" ? f.hsort : f.sort] || (() => 0);
+    return list.sort((x, y) => by(x, y) || byTitle.compare(x.title, y.title));
   }
+  const byTitle = new Intl.Collator("es", { sensitivity: "base" });
   function tagCounts(mods, key) {
     const c = new Map();
     for (const m of mods) for (const t of m[key] || []) c.set(t, (c.get(t) || 0) + 1);
@@ -1226,7 +1742,7 @@
     return out;
   }
   function removeFilter(key) {
-    const [k, v] = key.split("|");
+    const i = key.indexOf("|"), k = i < 0 ? key : key.slice(0, i), v = i < 0 ? "" : key.slice(i + 1); // el valor puede llevar «|»
     const [obj, field] = k.split(".");
     const o = { h: MS.h, f: MS.f, p: MS.p, s: MS.search }[obj];
     if (!o) return;
@@ -1235,10 +1751,11 @@
     if (obj === "s" && field !== "hideMine") runSearch(); else { renderModBar(); renderModList(); }
   }
   function clearFilters() {
+    if (MS.tab !== "search") clearModQ();
     if (MS.home) MS.h = { ...MS.h, filter: "mods", tags: [] };
     else if (MS.tab === "subs") MS.f = { ...MS.f, state: "all", wtags: [], mytags: [], size: "", upd: "", rating: "" };
     else if (MS.tab === "presets") MS.p = { ...MS.p, kind: "", from: "", tags: [] };
-    else { const had = MS.search.tags.length || MS.search.exclude.length; MS.search = { ...MS.search, tags: [], exclude: [], hideMine: false }; if (had) { runSearch(); return; } }
+    else { const had = MS.search.tags.length || MS.search.exclude.length; Object.assign(MS.search, { tags: [], exclude: [], hideMine: false }); if (had) { runSearch(); return; } }
     renderModBar(); renderModList();
   }
 
@@ -1251,11 +1768,11 @@
   function tagGroup(title, key, counts, cur, note, prefix) {
     if (!counts.length) return "";
     const all = MS.allTags.has(key);
-    const shown = all ? counts : counts.slice(0, 24);
+    const shown = all ? counts : counts.slice(0, 12);
     const opts = shown.map(([t, n]) => [t, (prefix || "") + t, n]);
     // las elegidas siempre se ven aunque estén más abajo
     for (const t of cur) if (!shown.some(([x]) => x === t)) opts.unshift([t, (prefix || "") + t, null]);
-    return chipGroup(title, key, opts, cur, true, note) .replace(/<\/div><\/div>$/, (counts.length > 24 ? `<button class="fchip more" data-mact="all-tags" data-k="${key}">${all ? "Ver menos" : `Ver todas (${counts.length})`}</button>` : "") + "</div></div>");
+    return chipGroup(title, key, opts, cur, true, note) .replace(/<\/div><\/div>$/, (counts.length > 12 ? `<button class="fchip more" data-mact="all-tags" data-k="${key}">${all ? "Ver menos" : `Ver todas (${counts.length})`}</button>` : "") + "</div></div>");
   }
 
   function renderFilterPanel(box) {
@@ -1271,11 +1788,12 @@
     } else if (MS.tab === "subs") {
       const l = MS.list, f = MS.f, mods = l ? l.mods : [];
       const cnt = (st) => mods.filter((m) => stateMatch(m, st)).length;
-      h += chipGroup("Estado", "f.state", MSTATES.map(([v, t]) => [v, t, v === "history" ? ((l && l.history) || []).length : cnt(v)]), f.state, false);
+      // los estados en los que no hay ninguno no se enseñan
+      h += chipGroup("Estado", "f.state", MSTATES.map(([v, t]) => [v, t, v === "history" ? ((l && l.history) || []).length : cnt(v)]).filter(([v, , n]) => n || v === "all" || v === f.state), f.state, false);
       const src = sourceMods();
-      h += tagGroup("Etiquetas del Workshop", "f.wtags", tagCounts(src, "tags"), f.wtags, "las que les puso su autor · si eliges varias, tienen que tenerlas todas");
-      h += tagGroup("Tus etiquetas", "f.mytags", tagCounts([...mods, ...((l && l.history) || [])], "myTags"), f.mytags, "se ponen en la ficha del mod o a varios a la vez con las casillas", "#");
-      h += `<div class="frow3">${chipGroup("Tamaño", "f.size", MSIZES, f.size, false)}${chipGroup("Actualizado", "f.upd", MUPDS, f.upd, false)}${chipGroup("Votos a favor", "f.rating", MRATES, f.rating, false)}</div>`;
+      h += tagGroup("Tus etiquetas", "f.mytags", tagCounts([...mods, ...((l && l.history) || [])], "myTags"), f.mytags, "", "#");
+      h += tagGroup("Etiquetas del Workshop", "f.wtags", tagCounts(src, "tags"), f.wtags, "las que les puso su autor");
+      h += fold("mf-more", "Tamaño, fecha y votos", `<div class="frow3">${chipGroup("Tamaño", "f.size", MSIZES, f.size, false)}${chipGroup("Actualizado", "f.upd", MUPDS, f.upd, false)}${chipGroup("Votos a favor", "f.rating", MRATES, f.rating, false)}</div>`, { extra: [f.size && lbl(MSIZES, f.size), f.upd && lbl(MUPDS, f.upd), f.rating && lbl(MRATES, f.rating)].filter(Boolean).map(esc).join(" · ") });
     } else if (MS.tab === "presets") {
       const ps = gamePresets(), p = MS.p;
       h += chipGroup("Cuáles", "p.kind", [["", "Todos", ps.length], ["mine", "Los míos", ps.filter((x) => !x.from && !x.auto).length], ["received", "Los que me han pasado", ps.filter((x) => x.from).length], ["auto", "Copias automáticas", ps.filter((x) => x.auto).length]], p.kind, false);
@@ -1285,13 +1803,13 @@
       if (tags.length) h += tagGroup("Etiquetas", "p.tags", tags, p.tags, "", "#");
     } else {
       const s = MS.search;
-      const known = tagCounts([...s.mods, ...(MS.list ? MS.list.mods : [])], "tags");
+      const known = tagCounts([...(s.loading && !s.mods.length ? s.was : s.mods), ...(MS.list ? MS.list.mods : [])], "tags");
       for (const t of [...s.tags, ...s.exclude]) if (!known.some(([x]) => x === t)) known.unshift([t, 0]);
       h += `<div class="fgroup"><div class="fg-h">Etiquetas del Workshop<span>pulsa una vez para pedirla, otra para quitar los que la tengan y otra para olvidarla</span></div><div class="fg-c">${known.slice(0, MS.allTags.has("s") ? 400 : 40).map(([t, n]) => { const inc = s.tags.includes(t), exc = s.exclude.includes(t); return `<button class="fchip${inc ? " on" : exc ? " ex" : ""}" data-fk="stag" data-fv="${esc(t)}" title="${inc ? "Solo los que la tienen" : exc ? "Sin los que la tienen" : "Pulsa para filtrar"}">${inc ? "+ " : exc ? "− " : ""}${esc(t)}${n ? `<small>${n}</small>` : ""}</button>`; }).join("")}${known.length > 40 ? `<button class="fchip more" data-mact="all-tags" data-k="s">${MS.allTags.has("s") ? "Ver menos" : `Ver todas (${known.length})`}</button>` : ""}<input class="tag-add" id="ms-tagin" maxlength="40" placeholder="+ otra etiqueta" spellcheck="false" title="Escribe una etiqueta del Workshop y pulsa Intro"></div></div>`;
       h += chipGroup("Mostrar", "s.hideMine", [["", "Todos"], ["1", "Sin los que ya tengo"]], s.hideMine ? "1" : "", false);
     }
-    h += `<div class="fpanel-foot"><button class="btn ghost xs" data-mact="clear-filters">Quitar los filtros</button><button class="btn primary xs" data-mact="close-filters">Listo</button></div>`;
-    box.innerHTML = h;
+    h += `<div class="fpanel-foot"><button class="btn ghost xs" data-mact="clear-filters"${activeFilters().length ? "" : " disabled"}>Quitar los filtros</button><button class="btn primary xs" data-mact="close-filters">Listo</button></div>`;
+    setHTML(box, h);
   }
 
   function onFilterChip(key, v) {
@@ -1308,8 +1826,6 @@
     if (Array.isArray(o[field])) o[field] = o[field].includes(v) ? o[field].filter((x) => x !== v) : [...o[field], v];
     else if (field === "hideMine") o.hideMine = v === "1";
     else o[field] = o[field] === v && field !== "state" && field !== "filter" && field !== "kind" ? "" : v;
-    if (key === "f.state" && v === "history" && MS.f.sort === "name") MS.f.sort = "since";
-    if (key === "h.filter") store.set("modHomeFilter", v);
     renderModBar(); renderModList();
   }
 
@@ -1319,44 +1835,50 @@
     const sel = (id, list, cur, title) => `<select class="fsel" id="${id}" title="${esc(title)}">${list.map(([v, l]) => `<option value="${esc(v)}"${String(v) === String(cur) ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
     const sb = $("#mod-sortbox"), st = $("#mod-stat"), acts = $("#mod-actions");
     const l = MS.list;
+    const st0 = (h) => setHTML(st, h);
     if (MS.home) {
-      sb.innerHTML = `<span class="slabel">Ordenar</span>` + sel("mh-sort", HSORTS, MS.h.sort, "Orden");
-      st.innerHTML = `<b>${homeGames().length}</b> juegos`;
-      acts.innerHTML = `<button class="btn ghost sm" data-mact="paste">${ic("paste")}Pegar preset</button>`;
+      setHTML(sb, sel("mh-sort", HSORTS, MS.h.sort, "Orden"));
+      const n = S.games ? homeGames().length : 0;
+      st0(S.games ? plural(n, "juego", "juegos") : "");
+      setHTML(acts, "");
     } else if (MS.tab === "subs") {
-      sb.innerHTML = `<span class="slabel">Ordenar</span>` + sel("mf-sort", LSORTS.map(([v, t]) => [v, v === "since" && MS.f.state === "history" ? "Quitados hace poco" : t]), MS.f.sort, "Orden");
+      const old = MS.f.state === "history";
+      setHTML(sb, sel("mf-sort", old ? XSORTS : LSORTS, old ? MS.f.hsort : MS.f.sort, "Orden"));
       const vis = visibleMods(), src = sourceMods();
-      st.innerHTML = `<b>${vis.length}</b>${vis.length !== src.length ? " de " + src.length : ""} mods${MS.f.state !== "history" && l && l.diskSize ? " · " + fmtBytes(l.diskSize) : ""}${l && l.pending ? ` · <span class="spinner xs"></span>trayendo datos de ${l.pending}` : ""}`;
-      acts.innerHTML = `<button class="btn ghost sm" data-mact="subs-menu">${ic("more")}Acciones</button>`;
+      st0(!l || l.noGame ? "" : (vis.length !== src.length ? `<b>${nf0.format(vis.length)}</b> de ${nf0.format(src.length)}` : plural(src.length, "mod", "mods") + (!old && l.diskSize ? " · " + fmtBytes(l.diskSize) : "")) + (l.pending ? ` · <span title="Steam va mandando los nombres y las imágenes poco a poco"><span class="spinner xs"></span>faltan datos de ${nf0.format(l.pending)}</span>` : ""));
+      setHTML(acts, `<button class="ibtn" data-mact="subs-menu" title="Más opciones">${ic("more")}</button>`);
     } else if (MS.tab === "presets") {
-      sb.innerHTML = `<span class="slabel">Ordenar</span>` + sel("mp-sort", PSORTS, MS.p.sort, "Orden");
-      st.innerHTML = `<b>${filteredPresets().length}</b> presets`;
-      acts.innerHTML = (MS.pchecked.size > 1 ? `<button class="btn go sm" data-mact="activate-checked">${ic("layers")}Activar los ${MS.pchecked.size} juntos</button>` : "") + `<button class="btn primary sm" data-mact="new-menu">${ic("plus")}Nuevo preset</button>`;
+      setHTML(sb, sel("mp-sort", PSORTS, MS.p.sort, "Orden"));
+      const ps = filteredPresets(), autos = ps.filter((p) => p.auto).length;
+      st0(MS.presets ? plural(ps.length - autos, "preset", "presets") + (autos ? " · " + plural(autos, "copia", "copias") : "") : "");
+      const n = [...MS.pchecked].filter(presetById).length;
+      setHTML(acts, (n ? `<button class="btn ghost sm" data-mact="puncheck">Ninguno</button><button class="btn go sm" data-mact="activate-checked"${n > 1 ? "" : " disabled"} title="${n > 1 ? "Suscribirte a los mods de todos y quitar los demás" : "Elige otro más para activarlos a la vez"}">${ic("layers")}${n > 1 ? `Activar los ${n} juntos` : "1 elegido"}</button>` : "") + `<button class="btn ${n ? "ghost" : "primary"} sm" data-mact="new-menu">${ic("plus")}Nuevo preset</button>`);
     } else {
       const s = MS.search;
       const sorts = SSORTS.filter(([v]) => v !== "relevance" || s.q);
-      sb.innerHTML = `<span class="slabel">Ordenar</span>` + sel("ms-sort", sorts, s.sort, "Orden") + (s.sort === "trend" ? sel("ms-days", SPERIODS, s.days, "De qué periodo") : "");
-      st.innerHTML = s.loading ? `<span class="spinner xs"></span>buscando…` : s.total ? `<b>${nf0.format(s.total)}</b> mods` : "";
-      acts.innerHTML = `<button class="ibtn" data-mact="search-menu" title="Más opciones">${ic("more")}</button>`;
+      setHTML(sb, sel("ms-sort", sorts, s.sort, "Orden") + (s.sort === "trend" ? sel("ms-days", SPERIODS, s.days, "De qué periodo") : ""));
+      st0(s.loading ? `<span class="spinner xs"></span>buscando…` : s.total ? plural(s.total, "mod", "mods") : "");
+      setHTML(acts, `<button class="ibtn" data-mact="search-menu" title="Más opciones">${ic("more")}</button>`);
     }
-    const vbox = $("#mod-views");
-    vbox.hidden = MS.home || MS.tab === "presets";
+    $("#mod-views-o").hidden = MS.home || MS.tab === "presets";
     $$("#mod-views button").forEach((b) => b.classList.toggle("on", b.dataset.v === MS.view));
     // filtros
     const af = activeFilters();
     const fb = $("#mod-fbtn");
     fb.classList.toggle("on", MS.fopen);
+    fb.setAttribute("aria-expanded", MS.fopen);
     $("#mod-fcount").textContent = af.length || "";
+    $("#mod-opts").hidden = !MS.fopen;
     const panel = $("#mod-filters");
-    panel.hidden = !MS.fopen;
-    if (MS.fopen) renderFilterPanel(panel);
-    $("#mod-active").innerHTML = af.length && !MS.fopen ? af.map(([t, k]) => `<span class="chip afil">${esc(t)}<button data-rmf="${esc(k)}" title="Quitar este filtro">${ic("x")}</button></span>`).join("") + `<button class="btn ghost xs" data-mact="clear-filters">Quitar todos</button>` : "";
+    if (MS.fopen) keepField(panel, () => renderFilterPanel(panel));
+    setHTML($("#mod-active"), af.length && !MS.fopen ? af.map(([t, k]) => `<span class="chip afil">${esc(t)}<button data-rmf="${esc(k)}" title="Quitar este filtro">${ic("x")}</button></span>`).join("") + `<button class="btn ghost xs" data-mact="clear-filters">Quitar todos</button>` : "");
     $("#mod-active").hidden = !af.length || MS.fopen;
     renderBulk();
   }
 
   // barra de abajo con lo que se puede hacer con los mods elegidos
-  function renderBulk() {
+  function renderBulk() { keepField($("#mod-bulk"), paintBulk); }
+  function paintBulk() {
     const box = $("#mod-bulk");
     const ok = !MS.home && (MS.tab === "subs" || MS.tab === "search") && MS.checked.size > 0;
     box.hidden = !ok;
@@ -1369,10 +1891,9 @@
       `<button class="btn ghost sm pickbtn${MS.pickOpen ? " on" : ""}" data-mact="pick-list" title="Ver y repasar los elegidos"><b>${ids.length}</b> ${ids.length === 1 ? "elegido" : "elegidos"}${size ? " · " + fmtBytes(size) : ""}<svg viewBox="0 0 24 24"><path d="${MS.pickOpen ? "m6 9 6 6 6-6" : "m18 15-6-6-6 6"}"/></svg></button>
       ${toSub ? `<button class="btn go sm" data-mact="sub-checked">${ic("plus")}Suscribirse${toSub !== ids.length ? " a " + toSub : ""}</button>` : ""}
       ${toUnsub ? `<button class="btn ghost sm danger-txt" data-mact="unsub-checked">${ic("minus")}Quitar${toUnsub !== ids.length ? " " + toUnsub : ""}</button>` : ""}
-      <button class="btn ghost sm" data-mact="save-checked">${ic("save")}Hacer un preset</button>
-      <span class="sep"></span>
+      <button class="btn ghost sm" data-mact="to-preset">${ic("layers")}Añadir a un preset…</button>
       <input class="tag-add" id="mod-bulk-tag" maxlength="24" placeholder="+ etiqueta tuya" spellcheck="false" title="Escribe y pulsa Intro para ponérsela a todos los elegidos">
-      <button class="btn ghost sm" data-mact="bulk-untag">Quitar etiqueta…</button>
+      ${ms.some((m) => (m.myTags || []).length) ? `<button class="btn ghost sm" data-mact="bulk-untag">Quitar etiqueta…</button>` : ""}
       <span class="grow"></span>
       <button class="btn ghost sm" data-mact="uncheck">Ninguno</button>`;
   }
@@ -1385,18 +1906,11 @@
     return list.map((m) => `<div class="pl-it">${thumbMod(m)}<div style="min-width:0"><div class="rn">${esc(m.title)}</div><div class="rs">${[m.subscribed ? "Suscrito" : "Sin suscripción", modSize(m) ? fmtBytes(modSize(m)) : ""].filter(Boolean).join(" · ")}</div></div><button class="ibtn" data-unpick="${m.id}" title="Quitarlo de los elegidos">${ic("x")}</button></div>`).join("");
   }
 
-  // encabezado de la lista: elegir todos los que se ven
-  function listHead(vis) {
-    if (!vis.length) return "";
-    const all = vis.every((m) => MS.checked.has(m.id));
-    return `<label class="lhead"><input type="checkbox" data-mact="check-all"${all ? " checked" : ""}><span>${all ? "Quitar la marca a todos" : `Elegir los ${vis.length} que se ven`}</span></label>`;
-  }
-
   function renderModList() {
     const box = $("#mod-list");
     if (S.view !== "mods") return;
     if (MS.home) { renderHomeList(box); return; }
-    if (!S.games) { box.innerHTML = spinnerBox("Leyendo tu biblioteca…"); return; }
+    if (!S.games) { box.innerHTML = S.gamesErr ? gamesErrHTML() : spinnerBox("Leyendo tu biblioteca…"); return; }
     if (MS.tab === "subs") renderModSubs(box);
     else if (MS.tab === "presets") renderPresetList(box);
     else renderSearch(box);
@@ -1427,25 +1941,25 @@
   function thumbMod(m) {
     return `<div class="mthumb">${m.preview ? `<img src="/img/mod/${m.id}" alt="" loading="lazy" draggable="false" onload="this.classList.add('on')" onerror="this.remove()">` : ""}${m.downloading ? `<i class="bar" style="width:${Math.round((m.progress || 0) * 100)}%"></i>` : ""}</div>`;
   }
+  const dm = (u) => { const d = new Date(u * 1000), now = new Date(); return d.getDate() + "/" + (d.getMonth() + 1) + (d.getFullYear() === now.getFullYear() ? "" : "/" + d.getFullYear()); };
+  // desde cuándo: de los que ya estaban la primera vez que se miró solo se sabe que son de antes
+  const sinceText = (m) => m.before ? "antes del " + dm(m.since) : ago(m.since);
+  const checkHTML = (m) => `<label class="ckz"><input type="checkbox" class="ck" data-check="${m.id}" title="Elegir (Mayús para elegir varios seguidos)"></label>`;
+  const rowClass = (m, mode) => !m.subscribed && mode !== "search" ? " dim" : "";
   function modRow(m, mode) {
-    const sub = [];
+    const sub = [], by = MS.f.sort;
     if (m.author) sub.push(esc(m.author));
-    const size = m.diskSize || m.size;
+    const size = modSize(m);
     if (size) sub.push(fmtBytes(size));
-    if (m.updated) sub.push("act. " + esc(ago(m.updated)));
-    if (mode === "search" && m.subscriptions) sub.push(nf0.format(m.subscriptions) + " suscr.");
-    const v = votesHTML(m);
+    if (mode !== "search" && by === "since" && m.subscribed && m.since) sub.push("suscrito " + esc(sinceText(m)));
+    else if (m.updated && (mode !== "search" || MS.search.sort === "updated")) sub.push("actualizado " + esc(ago(m.updated)));
+    if ((mode === "search" || by === "subs") && m.subscriptions) sub.push(nf0.format(m.subscriptions) + " suscriptores");
+    const v = mode === "search" || by === "votes" ? votesHTML(m) : "";
     if (v) sub.push(v);
-    const act = !m.subscribed
-      ? `<button class="ibtn sub" data-sub="${m.id}" title="${m.removed ? "Volver a suscribirse" : "Suscribirse"}">${ic("plus")}</button>`
-      : `<button class="ibtn danger" data-unsub="${m.id}" title="Quitar la suscripción">${ic("minus")}</button>`;
-    const sel = MS.sel && MS.sel.kind === "mod" && MS.sel.id === m.id;
-    return `<div class="mrow${sel ? " sel" : ""}${!m.subscribed && mode !== "search" ? " dim" : ""}${MS.checked.has(m.id) ? " checked" : ""}" data-mod="${m.id}">
-      <label class="ckz"><input type="checkbox" class="ck" data-check="${m.id}"${MS.checked.has(m.id) ? " checked" : ""} title="Elegir (Mayús para elegir varios seguidos)"></label>
-      ${thumbMod(m)}
+    return `<div class="mrow${rowClass(m, mode)}" data-mod="${m.id}" draggable="true">${checkHTML(m)}${thumbMod(m)}
       <div class="mtxt"><div class="mn" title="${esc(m.title)}">${esc(m.title)}</div><div class="ms">${sub.join(" · ") || "&nbsp;"}</div></div>
       <div class="mchips">${modChips(m, mode)}</div>
-      <div class="macts">${act}<button class="ibtn" data-mmenu="${m.id}" title="Más opciones">${ic("more")}</button></div>
+      <div class="macts">${modAct(m)}<button class="ibtn" data-mmenu="${m.id}" title="Más opciones">${ic("more")}</button></div>
     </div>`;
   }
   // valoración: % de votos a favor y cuántos votos
@@ -1456,17 +1970,16 @@
     return `<span class="votes" title="${nf0.format(m.votesUp)} a favor · ${nf0.format(m.votesDown)} en contra"><span class="vbar"><i style="width:${pct}%"></i></span><b>${pct} %</b><small>${nf0.format(t)} ${t === 1 ? "voto" : "votos"}</small></span>`;
   }
   const subsHTML = (m) => m.subscriptions ? `<span title="Suscriptores">${ic("users")}${nf0.format(m.subscriptions)}</span>` : "";
-  const modAct = (m) => !m.subscribed
+  const waitMark = `<span class="ibtn wait" title="Cambiándolo…"><span class="spinner xs"></span></span>`;
+  const modAct = (m) => MS.pend.has(m.id) ? waitMark : !m.subscribed
     ? `<button class="ibtn sub" data-sub="${m.id}" title="${m.removed ? "Volver a suscribirse" : "Suscribirse"}">${ic("plus")}</button>`
     : `<button class="ibtn danger" data-unsub="${m.id}" title="Quitar la suscripción">${ic("minus")}</button>`;
   const modImg = (m, cls) => `<div class="mthumb ${cls || ""}">${m.preview ? `<img src="/img/mod/${m.id}" alt="" loading="lazy" draggable="false" onload="this.classList.add('on')" onerror="this.remove()">` : ""}${m.downloading ? `<i class="bar" style="width:${Math.round((m.progress || 0) * 100)}%"></i>` : ""}</div>`;
 
   // vista de detalles: imagen grande y todo lo que se sabe
   function modDetailRow(m, mode) {
-    const sel = MS.sel && MS.sel.kind === "mod" && MS.sel.id === m.id;
     const tags = [...(m.myTags || []).map((t) => `<span class="chip from">#${esc(t)}</span>`), ...(m.tags || []).slice(0, 6).map((t) => `<span class="chip tag clickable" data-wtag="${esc(t)}">${esc(t)}</span>`)].join("");
-    return `<div class="mrow drow${sel ? " sel" : ""}${!m.subscribed && mode !== "search" ? " dim" : ""}${MS.checked.has(m.id) ? " checked" : ""}" data-mod="${m.id}">
-      <label class="ckz"><input type="checkbox" class="ck" data-check="${m.id}"${MS.checked.has(m.id) ? " checked" : ""} title="Elegir (Mayús para elegir varios seguidos)"></label>
+    return `<div class="mrow drow${rowClass(m, mode)}" data-mod="${m.id}" draggable="true">${checkHTML(m)}
       ${modImg(m, "big")}
       <div class="mtxt">
         <div class="mn" title="${esc(m.title)}">${esc(m.title)}</div>
@@ -1477,7 +1990,7 @@
       <div class="mstats">
         ${ratingHTML(m)}
         <div class="mst">${subsHTML(m)}${modSize(m) ? `<span>${fmtBytes(modSize(m))}</span>` : ""}</div>
-        <div class="mst">${m.updated ? `<span>act. ${esc(ago(m.updated))}</span>` : ""}</div>
+        <div class="mst">${m.updated ? `<span>actualizado ${esc(ago(m.updated))}</span>` : ""}</div>
         <div class="mchips">${modChips({ ...m, myTags: [] }, mode)}</div>
       </div>
       <div class="macts">${modAct(m)}<button class="ibtn" data-mmenu="${m.id}" title="Más opciones">${ic("more")}</button></div>
@@ -1485,43 +1998,123 @@
   }
   // vista de cuadrícula: imágenes grandes
   function modCard(m, mode) {
-    const sel = MS.sel && MS.sel.kind === "mod" && MS.sel.id === m.id;
-    return `<div class="mcard${sel ? " sel" : ""}${!m.subscribed && mode !== "search" ? " dim" : ""}${MS.checked.has(m.id) ? " checked" : ""}" data-mod="${m.id}">
-      <div class="mc-img">${modImg(m, "card")}
-        <label class="ckz"><input type="checkbox" class="ck" data-check="${m.id}"${MS.checked.has(m.id) ? " checked" : ""} title="Elegir"></label>
+    return `<div class="mcard${rowClass(m, mode)}" data-mod="${m.id}" draggable="true">
+      <div class="mc-img">${modImg(m, "card")}${checkHTML(m)}
         <div class="mc-chips">${modChips({ ...m, myTags: [] }, mode)}</div>
-        <div class="mc-act">${modAct(m)}</div>
+        <div class="mc-act">${modAct(m)}<button class="ibtn" data-mmenu="${m.id}" title="Más opciones">${ic("more")}</button></div>
       </div>
       <div class="mc-t" title="${esc(m.title)}">${esc(m.title)}</div>
       <div class="mc-r">${ratingHTML(m)}</div>
       <div class="mc-m">${[subsHTML(m), modSize(m) ? `<span>${fmtBytes(modSize(m))}</span>` : "", m.author ? `<span>${esc(m.author)}</span>` : ""].filter(Boolean).join("")}</div>
     </div>`;
   }
-  // los mods con la vista elegida
-  function rowsHTML(list, mode) {
-    if (MS.view === "grid") return `<div class="mgrid">${list.map((m) => modCard(m, mode)).join("")}</div>`;
-    if (MS.view === "details") return `<div class="mlist details">${list.map((m) => modDetailRow(m, mode)).join("")}</div>`;
-    return `<div class="mlist">${list.map((m) => modRow(m, mode)).join("")}</div>`;
+
+  // lo que cambia sin redibujar la fila: si es la que se está viendo y si está elegida
+  function markRow(el, id) {
+    const on = MS.checked.has(id);
+    el.classList.toggle("sel", !!MS.sel && MS.sel.kind === "mod" && MS.sel.id === id);
+    el.classList.toggle("checked", on);
+    const c = el.querySelector("[data-check]");
+    if (c && c.checked !== on) c.checked = on;
+  }
+  function markRows() {
+    $("#mod-list").classList.toggle("picking", MS.checked.size > 0);
+    $$("#ml-rows [data-mod]").forEach((el) => markRow(el, +el.dataset.mod));
+    $$("#ml-rows [data-group]").forEach((el) => { const b = $("button", el), g = drawn[+el.dataset.group]; if (b && g) b.textContent = groupAll(g); });
+  }
+  let drawn = []; // los grupos que se ven: [{ label, mods }]
+  const groupAll = (g) => g.mods.every((m) => MS.checked.has(m.id)) ? "Ninguno" : "Elegir todos";
+  // la lista: arriba los avisos, luego los grupos con sus mods y abajo lo que falte (cargar más…)
+  function drawRows(groups, mode, head, foot) {
+    const box = $("#mod-list");
+    if (!$("#ml-rows")) { box.innerHTML = `<div id="ml-head"></div><div id="ml-rows"></div><div id="ml-foot"></div>`; }
+    setHTML($("#ml-head"), head || "");
+    setHTML($("#ml-foot"), foot || "");
+    drawn = groups;
+    MS.shown = groups.flatMap((g) => g.mods.map((m) => m.id));
+    const rows = $("#ml-rows"), make = MS.view === "grid" ? modCard : MS.view === "details" ? modDetailRow : modRow;
+    rows.className = MS.view === "grid" ? "mgrid" : MS.view === "details" ? "mlist details" : "mlist";
+    box.classList.toggle("picking", MS.checked.size > 0);
+    const byKey = new Map(), keys = [];
+    groups.forEach((g, i) => {
+      byKey.set("g" + i, g); keys.push("g" + i);
+      for (const m of g.mods) { byKey.set(m.id, m); keys.push(m.id); }
+    });
+    syncRows(rows, [MS.app, mode || "", MS.view].join("|"), keys,
+      (k) => typeof k === "string" ? `<div class="mgroup" data-group="${k.slice(1)}"><span class="label">${esc(byKey.get(k).label)}</span><span class="mini fstat">${nf0.format(byKey.get(k).mods.length)}</span><span class="line"></span><button class="btn ghost xs" data-mact="check-all" data-g="${k.slice(1)}" title="Para suscribirte, quitarlos, ponerles una etiqueta o llevarlos a un preset de una vez">Elegir todos</button></div>` : make(byKey.get(k), mode),
+      (el, k) => { if (typeof k === "number") markRow(el, k); else { const b = $("button", el); b.textContent = groupAll(byKey.get(k)); } });
+  }
+  const groupHead = (label, n) => `<div class="mgroup"><span class="label">${esc(label)}</span><span class="mini fstat">${n}</span><span class="line"></span></div>`;
+
+  // ---------- avisos de arriba de la lista: una línea cada uno, y solo si hay algo que hacer ----------
+  const hint = (icon, html, btns, x) => `<div class="hintl">${ic(icon)}<span>${html}</span>${btns || ""}${x ? `<button class="ibtn" data-mact="${x}" title="Quitar este aviso">${ic("x")}</button>` : ""}</div>`;
+  const hbtn = (act, label) => `<button class="btn ghost xs" data-mact="${act}">${label}</button>`;
+  function liveHint(l) {
+    if (l.live || l.connecting) return "";
+    const g = modGame(), name = esc(g ? g.name : "este juego");
+    if (l.gameOpen) {
+      const open = `<b>${esc(l.gameOpenName || "un juego")}</b>`;
+      if (S.steam.runningApp !== l.gameOpen) return hint("game", `Ya has cerrado ${open}.`, hbtn("connect", "Leer tus mods de Steam"));
+      return hint("game", `Tienes ${open} abierto. Para cambiar mods${l.gameOpen === MS.app ? "" : ` de ${name}`}, ciérralo: Steam no deja las dos cosas a la vez.`, hbtn("connect", "Volver a mirar"));
+    }
+    if (notOwnedErr(l.liveError)) {
+      const own = ownersOf(MS.app);
+      return hint("login", `<b>La cuenta abierta en Steam no tiene ${name}.</b> ${own.length ? "Aquí sale lo que hay en este PC." : "Ninguna de tus cuentas guardadas lo tiene."}`, own.length ? hbtn("switch-owner", "Cambiar a " + esc(display(own[0]))) + (own.length > 1 ? hbtn("switch-owner-menu", "Otra cuenta…") : "") : "");
+    }
+    if (l.liveError) return hint("alert", `${esc(l.liveError)}. Aquí sale lo que hay en este PC.`, hbtn("connect", "Reintentar"));
+    return hint("plug", "Aquí sale lo que hay en este PC. Para ver todas tus suscripciones y cambiarlas, conecta con Steam.", hbtn("connect", "Conectar"));
   }
 
-  const groupHead = (label, n) => `<div class="mgroup"><span class="label">${esc(label)}</span><span class="mini fstat">${n}</span><span class="line"></span></div>`;
+  // mods suscritos que necesitan otro al que no lo estás
+  function modLacks(l) {
+    if (!l || !l.live) return [];
+    const subs = new Set(subscribedIds()), ok = new Set(MS.okNeeds[MS.app] || []);
+    return l.mods.filter((m) => m.subscribed && !ok.has(m.id) && (m.children || []).some((c) => !subs.has(c) && !MS.gone.has(c) && !(modById(c) || {}).missing));
+  }
+  function forgetNeeds(ids) {
+    MS.okNeeds[MS.app] = [...new Set([...(MS.okNeeds[MS.app] || []), ...ids])].slice(-300);
+    store.set("modNeedsOk", MS.okNeeds);
+  }
+
+  // qué ha cambiado desde la última partida (o desde la anterior, si se acaba de jugar)
+  function dayName(u) {
+    const d = new Date(u * 1000), t = new Date(), days = Math.round((new Date(t.getFullYear(), t.getMonth(), t.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+    if (days <= 0) return "hoy a las " + d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0");
+    return days === 1 ? "ayer" : days < 7 ? "el " + ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"][d.getDay()] : "el " + d.getDate() + " de " + new Intl.DateTimeFormat("es-ES", { month: "long" }).format(d);
+  }
+  function modChanges(l) {
+    const g = gameById(MS.app);
+    if (!g || !l || l.noGame) return null;
+    const last = g.lastPlayed || 0, ref = last && !g.running && Date.now() / 1000 - last > 6 * 3600 ? last : g.prevPlayed || 0;
+    if (!ref) return null;
+    const out = [];
+    for (const m of l.mods) {
+      if (m.subscribed && m.since > ref && !m.before) out.push({ m, t: m.since, what: "Puesto" });
+      else if ((m.updated || 0) > ref && !m.missing) out.push({ m, t: m.updated, what: "Actualizado", news: true });
+    }
+    for (const m of l.history || []) if ((m.removed || 0) > ref) out.push({ m, t: m.removed, what: "Quitado", back: true });
+    if (!out.length || out.every((x) => x.t <= (MS.seen[MS.app] || 0))) return null;
+    out.sort((a, b) => b.t - a.t);
+    for (const m of l.mods) if (m.missing) out.push({ m, t: 0, what: "Ya no existe en el Workshop" });
+    return { ref, list: out, n: out.filter((x) => x.t).length };
+  }
+  function subsHints(l) {
+    let h = liveHint(l);
+    if (MS.f.state === "history" || l.connecting) return h;
+    const lack = modLacks(l);
+    if (lack.length) h += hint("alert", lack.length === 1 ? `<b>${esc(lack[0].title)}</b> necesita otro mod que no tienes.` : `<b>${lack.length} mods</b> necesitan otros que no tienes.`, hbtn("fix-needs", "Arreglar"), "hide-needs");
+    const c = modChanges(l);
+    if (c) {
+      h += hint("clock", `<b>${plural(c.n, "mod ha", "mods han")} cambiado</b> desde que jugaste ${dayName(c.ref)}.`, `<button class="btn ghost xs" data-mact="chg" aria-expanded="${MS.chgOpen}">${MS.chgOpen ? "Ocultar" : "Ver cuáles"}</button>`, "hide-chg");
+      if (MS.chgOpen) h += `<div class="chg">${c.list.slice(0, 60).map((x) => `<div class="chg-i"><button class="lnk" data-rmod="${x.m.id}">${esc(x.m.title)}</button><small>${x.what}${x.t ? " " + esc(ago(x.t)) : ""}</small>${x.news ? `<button class="btn ghost xs" data-news="${x.m.id}">Qué trae</button>` : x.back && !x.m.missing ? `<button class="btn ghost xs" data-sub="${x.m.id}">Volver a poner</button>` : ""}</div>`).join("")}${c.list.length > 60 ? `<div class="note">Y ${c.list.length - 60} más.</div>` : ""}</div>`;
+    }
+    return h;
+  }
 
   function switchOwnerHTML() {
     const own = ownersOf(MS.app);
     if (!own.length) return `<p>Ninguna de tus cuentas guardadas tiene este juego.</p>`;
-    return `<div class="row-btns" style="justify-content:flex-start"><button class="btn primary sm" data-mact="switch-owner">${ic("login")}Cambiar a ${esc(display(own[0]))}</button>${own.length > 1 ? `<button class="btn ghost sm" data-mact="switch-owner-menu">Otra cuenta…</button>` : ""}</div>`;
-  }
-
-  // aviso de que hay un juego abierto (y por eso no se conecta con Steam)
-  function gameOpenHTML(l) {
-    const g = modGame(), name = esc(l.gameOpenName || "un juego");
-    if (S.steam.runningApp !== l.gameOpen) {
-      return `<div class="warn-box">Ya has cerrado <b>${name}</b>: lee tus suscripciones de Steam para verlas todas y poder cambiarlas.<div class="row-btns" style="justify-content:flex-start"><button class="btn primary sm" data-mact="connect">${ic("refresh")}Leer de Steam</button></div></div>`;
-    }
-    const why = l.gameOpen === MS.app
-      ? "Mientras está abierto, TurboGAMES no se conecta con Steam para cambiar sus mods: Steam lo tomaría como abrir el juego otra vez."
-      : `Para cambiar los mods de ${esc(g ? g.name : "este juego")}, TurboGAMES se presenta a Steam como ese juego, y Steam no deja tener dos abiertos a la vez.`;
-    return `<div class="warn-box"><b>Tienes ${name} abierto.</b> ${why} Ciérralo y vuelve a mirar. Abajo sale lo que hay en este PC.<div class="row-btns" style="justify-content:flex-start"><button class="btn ghost sm" data-mact="connect">${ic("refresh")}Volver a mirar</button></div></div>`;
+    return `<div class="row-btns"><button class="btn primary sm" data-mact="switch-owner">${ic("login")}Cambiar a ${esc(display(own[0]))}</button>${own.length > 1 ? `<button class="btn ghost sm" data-mact="switch-owner-menu">Otra cuenta…</button>` : ""}</div>`;
   }
 
   function renderModSubs(box) {
@@ -1532,25 +2125,18 @@
       box.innerHTML = `<div class="empty">${ic("puzzle")}<b>${esc(g ? g.name : "Este juego")} no está en tu biblioteca</b><p>Tienes presets de este juego que te han pasado. Para suscribirte a sus mods, entra en Steam con una cuenta que lo tenga.</p><div class="row-btns"><button class="btn ghost sm" data-mact="tab-presets">Ver sus presets</button></div></div>`;
       return;
     }
-    const vis = visibleMods();
-    let h = "";
-    if (!l.live && l.gameOpen) h += gameOpenHTML(l);
-    else if (!l.live && notOwnedErr(l.liveError)) h += `<div class="warn-box"><b>La cuenta abierta en Steam no tiene ${esc(g ? g.name : "este juego")}.</b> Para ver y cambiar sus suscripciones, entra con una cuenta que lo tenga. Abajo sale lo que hay en este PC.${switchOwnerHTML()}</div>`;
-    else if (!l.live) h += `<div class="warn-box">${l.liveError ? esc(l.liveError) + ". " : ""}Esta lista sale de lo que Steam tiene en este PC: las suscripciones que aún no se han bajado no salen hasta que conectes con Steam.</div>`;
+    const vis = visibleMods(), old = MS.f.state === "history", h = subsHints(l);
     if (!sourceMods().length) {
-      if (MS.f.state === "history") { box.innerHTML = h + `<div class="empty">${ic("clock")}<b>Todavía no hay historial</b><p>Aquí saldrán los mods que quites de este juego (desde aquí o desde Steam), para poder volver a ponerlos. TurboGAMES lo apunta cada vez que conecta con Steam.</p></div>`; return; }
+      MS.shown = [];
+      if (old) { box.innerHTML = h + `<div class="empty">${ic("clock")}<b>Todavía no hay ninguno</b><p>Aquí saldrán los mods que quites de este juego (desde aquí o desde Steam), para poder volver a ponerlos.</p><div class="row-btns"><button class="btn ghost sm" data-mact="clear-filters">Ver los que tengo</button></div></div>`; return; }
       const why = l.live ? "La cuenta abierta en Steam no está suscrita a ningún mod de este juego." : "En este PC no hay mods de este juego.";
       box.innerHTML = h + `<div class="empty">${ic("puzzle")}<b>Sin mods de ${esc(g ? g.name : "este juego")}</b><p>${why}</p><div class="row-btns"><button class="btn primary sm" data-mact="tab-search">${ic("search")}Buscar en el Workshop</button><button class="btn ghost sm" data-mact="paste">${ic("paste")}Pegar preset</button></div></div>`;
       return;
     }
-    if (!vis.length) { box.innerHTML = h + `<div class="empty">${ic("search")}<b>Ningún mod coincide</b><p>Prueba con otro nombre o quita los filtros.</p><div class="row-btns"><button class="btn ghost sm" data-mact="clear-filters">Quitar los filtros</button></div></div>`; return; }
-    h += listHead(vis);
-    if (MS.f.state === "all" && MS.f.sort === "name") {
-      const subs = vis.filter((m) => m.subscribed), rest = vis.filter((m) => !m.subscribed);
-      if (subs.length) h += (rest.length ? groupHead("Suscritos", subs.length) : "") + rowsHTML(subs);
-      if (rest.length) h += groupHead("En este PC, sin suscripción de esta cuenta", rest.length) + rowsHTML(rest);
-    } else h += rowsHTML(vis);
-    box.innerHTML = h;
+    if (!vis.length) { MS.shown = []; box.innerHTML = h + `<div class="empty">${ic("search")}<b>Ningún mod coincide</b><p>Prueba con otro nombre o quita los filtros.</p><div class="row-btns"><button class="btn ghost sm" data-mact="clear-filters">Ver todos</button></div></div>`; return; }
+    if (MS.f.state !== "all") { drawRows([{ label: lbl(MSTATES, MS.f.state), mods: vis }], "", h); return; }
+    const subs = vis.filter((m) => m.subscribed), rest = vis.filter((m) => !m.subscribed);
+    drawRows([{ label: "Suscritos", mods: subs }, { label: l.live ? "En este PC, sin suscripción de esta cuenta" : "En este PC", mods: rest }].filter((x) => x.mods.length), "", h);
   }
 
   function presetMatch(p, q) {
@@ -1569,41 +2155,37 @@
     const by = { recent: (a, b) => b.updated - a.updated, name: (a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base" }), mods: (a, b) => b.mods.length - a.mods.length, have: (a, b) => have(b) - have(a) }[MS.p.sort] || (() => 0);
     return gamePresets().filter((p) => presetMatch(p, q)).sort(by);
   }
+  const canPlay = (p) => { const g = gameById(p.appid); return !!g && g.installed; }; // para «Activar y jugar» tiene que estar instalado
+  const playBtn = (p, cls) => { const no = MS.list && MS.list.noGame; return canPlay(p) ? `<button class="btn go ${cls}" data-pplay="${esc(p.id)}"${no ? " disabled" : ""} title="Deja puestos solo estos mods y abre el juego">${ic("play")}Activar y jugar</button>` : `<button class="btn go ${cls}" data-pact="${esc(p.id)}"${no ? " disabled" : ""} title="Suscribirte a estos mods y quitar los demás">${ic("layers")}Activar</button>`; };
   function presetCard(p, subs) {
-    const have = p.mods.filter((m) => subs.has(m.id)).length;
-    const pct = p.mods.length ? Math.round(have / p.mods.length * 100) : 0;
-    const chips = [];
-    if (p.auto) chips.push(`<span class="chip off">${ic("clock")}Copia automática</span>`);
-    else if (p.from) chips.push(`<span class="chip from" title="Te lo pasó ${esc(p.from)}">${ic("user")}De ${esc(p.from)}</span>`);
-    else chips.push(`<span class="chip">${ic("star")}Tuyo</span>`);
-    for (const t of p.tags || []) chips.push(`<span class="chip tag">#${esc(t)}</span>`);
+    const have = p.mods.filter((m) => subs.has(m.id)).length, all = have === p.mods.length;
     const sel = MS.sel && MS.sel.kind === "preset" && MS.sel.id === p.id;
-    return `<div class="pcard${sel ? " sel" : ""}${p.auto ? " auto" : ""}" data-preset="${esc(p.id)}">
-      <div class="ph"><label class="ckz"><input type="checkbox" class="ck" data-pcheck="${esc(p.id)}"${MS.pchecked.has(p.id) ? " checked" : ""} title="Elegir para activar varios juntos"></label>
-        <div class="pt"><div class="pn" title="${esc(p.name)}">${esc(p.name)}</div><div class="pg">${plural(p.mods.length, "mod", "mods")}${p.author && p.author !== p.from ? " · hecho por " + esc(p.author) : ""} · ${esc(ago(p.updated) || fmtDate(p.updated))}</div></div>
+    const by = [plural(p.mods.length, "mod", "mods"), p.from ? "de " + esc(p.from) : p.author && !p.auto && p.author !== display(activeAcc() || { name: "" }) ? "hecho por " + esc(p.author) : "", esc(ago(p.updated) || fmtDate(p.updated))].filter(Boolean).join(" · ");
+    return `<div class="pcard${sel ? " sel" : ""}${p.auto ? " auto" : ""}${MS.pchecked.has(p.id) ? " checked" : ""}" data-preset="${esc(p.id)}">
+      <div class="ph"><div class="pt"><div class="pn" title="${esc(p.name)}">${esc(p.name)}</div><div class="pg">${by}</div></div>
+        <label class="ckz"><input type="checkbox" class="ck" data-pcheck="${esc(p.id)}"${MS.pchecked.has(p.id) ? " checked" : ""} title="Elegir para activar varios juntos"></label>
         <button class="ibtn" data-pmenu="${esc(p.id)}" title="Más opciones">${ic("more")}</button></div>
-      <div class="pchips">${chips.join("")}</div>
-      <div class="pcov" title="${have} de ${p.mods.length} ya suscritos"><i style="width:${pct}%"></i></div>
-      <div class="pf"><span>${have === p.mods.length ? "Los tienes todos" : `${have} de ${p.mods.length} suscritos`}</span>
-        <button class="ibtn" data-pcopy="${esc(p.id)}" title="Copiar para mandarlo por un chat">${ic("copy")}</button>
-        <button class="btn go xs" data-pact="${esc(p.id)}" title="Suscribirte a estos mods y quitar los demás">${ic("play")}Activar</button></div>
+      ${(p.tags || []).length ? `<div class="pchips">${p.tags.map((t) => `<span class="chip tag">#${esc(t)}</span>`).join("")}</div>` : ""}
+      <div class="pf"><span title="${have} de ${p.mods.length} ya suscritos">${all ? "Los tienes todos" : `Tienes ${have} de ${p.mods.length}`}</span>${playBtn(p, "sm")}</div>
     </div>`;
   }
   function renderPresetList(box) {
     if (!MS.presets) { box.innerHTML = spinnerBox("Leyendo los presets…"); return; }
+    if (MS.presetsErr) { box.innerHTML = `<div class="empty">${ic("alert")}<b>No se han podido leer los presets</b><p>${esc(MS.presetsErr)}</p><div class="row-btns"><button class="btn primary sm" data-mact="presets-retry">${ic("refresh")}Reintentar</button></div></div>`; return; }
     const all = gamePresets();
     const ps = filteredPresets();
     if (!all.length) {
-      box.innerHTML = `<div class="empty">${ic("layers")}<b>Todavía no hay presets de este juego</b><p>Un preset es una lista de mods que activas de golpe: te suscribe a los suyos y quita los demás. Guarda lo que tienes ahora, o pega uno que te hayan pasado por un chat.</p><div class="row-btns"><button class="btn primary sm" data-mact="new-preset"${subscribedIds().length ? "" : " disabled"}>${ic("save")}Guardar lo suscrito</button><button class="btn ghost sm" data-mact="paste">${ic("paste")}Pegar preset</button><button class="btn ghost sm" data-mact="import">${ic("file")}Abrir archivo…</button></div></div>`;
+      box.innerHTML = `<div class="empty">${ic("layers")}<b>Todavía no hay presets de este juego</b><p>Un preset es una lista de mods que activas de golpe: te suscribe a los suyos y quita los demás. Guarda lo que tienes ahora, o pega uno que te hayan pasado por un chat.</p><div class="row-btns"><button class="btn primary sm" data-mact="new-preset"${subscribedIds().length ? "" : " disabled"}>${ic("save")}Guardar lo que tengo ahora</button><button class="btn ghost sm" data-mact="paste">${ic("paste")}Pegar preset</button><button class="btn ghost sm" data-mact="import">${ic("file")}Abrir archivo…</button></div></div>`;
       return;
     }
-    if (!ps.length) { box.innerHTML = `<div class="empty">${ic("search")}<b>Ningún preset coincide</b><p>Prueba con otro nombre o quita los filtros.</p></div>`; return; }
+    if (!ps.length) { box.innerHTML = `<div class="empty">${ic("search")}<b>Ningún preset coincide</b><p>Prueba con otro nombre o quita los filtros.</p><div class="row-btns"><button class="btn ghost sm" data-mact="clear-filters">Ver todos</button></div></div>`; return; }
     const subs = new Set(subscribedIds());
-    const mine = ps.filter((p) => !p.auto), autos = ps.filter((p) => p.auto);
-    let h = "";
-    if (mine.length) h += `<div class="pgrid">${mine.map((p) => presetCard(p, subs)).join("")}</div>`;
-    if (autos.length) h += groupHead("Copias automáticas (antes de quitar mods)", autos.length) + `<div class="pgrid">${autos.map((p) => presetCard(p, subs)).join("")}</div>`;
-    box.innerHTML = h;
+    const mine = ps.filter((p) => !p.auto), autos = ps.filter((p) => p.auto), grid = (l) => `<div class="pgrid">${l.map((p) => presetCard(p, subs)).join("")}</div>`;
+    box.classList.toggle("picking", MS.pchecked.size > 0);
+    setHTML(box, (mine.length ? grid(mine) : `<div class="note">${MS.p.kind === "auto" ? "" : "Aún no has guardado ninguno: solo hay copias automáticas."}</div>`) +
+      (autos.length ? fold("p-autos", "Copias automáticas", `<p class="note">Lo que tenías puesto antes de quitar mods. Se guardan las cinco últimas de cada juego.</p>` + grid(autos), { extra: String(autos.length), open: MS.p.kind === "auto" || !mine.length }) : ""));
+    // una casilla pulsada no cambia el HTML, y si el nuevo es el de antes no se vuelve a poner
+    for (const c of $$("[data-pcheck]", box)) { c.checked = MS.pchecked.has(c.dataset.pcheck); c.closest(".pcard").classList.toggle("checked", c.checked); }
   }
 
   function renderSearch(box) {
@@ -1615,32 +2197,39 @@
       return;
     }
     const vis = visibleMods();
-    if (!vis.length) { box.innerHTML = s.loading ? spinnerBox("Buscando en el Workshop…") : (s.app === MS.app ? `<div class="empty">${ic("search")}<b>Nada por aquí</b><p>${s.mods.length ? "Ya tienes todos los de esta página: carga más o quita «Sin los que ya tengo»." : "Prueba con otras palabras o quita algún filtro."}</p>${s.mods.length && !s.done ? `<div class="row-btns"><button class="btn ghost sm" data-mact="search-more">Cargar más</button></div>` : ""}</div>` : ""); return; }
-    box.innerHTML = listHead(vis) + rowsHTML(vis, "search") +
-      (s.loading ? spinnerBox("Buscando…") : !s.done ? `<div class="more-row"><button class="btn ghost sm" data-mact="search-more">Cargar más</button></div>` : "");
+    if (!vis.length) { MS.shown = []; box.innerHTML = s.loading ? spinnerBox("Buscando en el Workshop…") : (s.app === MS.app ? `<div class="empty">${ic("search")}<b>Nada por aquí</b><p>${s.mods.length ? "Ya tienes todos los de esta página: carga más o quita «Sin los que ya tengo»." : "Prueba con otras palabras o quita algún filtro."}${s.err ? ` No se ha podido cargar más: ${esc(s.err)}.` : ""}</p>${s.mods.length && !s.done ? `<div class="row-btns"><button class="btn ghost sm" data-mact="search-more">${s.err ? "Reintentar" : "Cargar más"}</button></div>` : ""}</div>` : ""); return; }
+    const label = s.q ? `Resultados de «${s.q}»` : lbl(SSORTS, s.sort) + (s.sort === "trend" ? " " + lbl(SPERIODS, s.days) : "");
+    drawRows([{ label, mods: vis }], "search", "",
+      s.loading ? spinnerBox("Buscando…") : s.err ? `<div class="more-row"><span class="more-err">No se ha podido cargar más: ${esc(s.err)}.</span><button class="btn ghost sm" data-mact="search-more">${ic("refresh")}Reintentar</button></div>` : !s.done ? `<div class="more-row"><button class="btn ghost sm" data-mact="search-more">Cargar más</button></div>` : "");
   }
 
   async function runSearch(more) {
     const s = MS.search, app = MS.app;
-    if (!app || s.loading) return;
+    if (!app || (more && s.loading)) return;
+    const tok = ++MS.searchTok; // si se pide otra antes de que llegue esta, vale la última
+    s.err = "";
     if (!more) {
       const q = MS.tab === "search" ? MS.q.trim() : "";
       // con texto, lo normal es ordenar por parecido (si no se ha elegido otro orden)
       if (q && !s.q && !s.userSort) s.sort = "relevance";
       if (!q && s.sort === "relevance") s.sort = "trend";
-      s.mods = []; s.cursor = ""; s.done = false; s.err = ""; s.total = 0; s.q = q;
+      if (s.mods.length) s.was = s.mods; // mientras llega lo nuevo, los filtros siguen a mano
+      s.mods = []; s.cursor = ""; s.done = false; s.total = 0; s.q = q;
     }
     s.app = app;
     s.loading = true;
     renderModBar(); renderModList();
     try {
       const r = await api.ModsSearch(app, { text: s.q, sort: s.sort, days: +s.days || 7, cursor: more ? s.cursor : "", tags: s.tags, exclude: s.exclude });
-      if (MS.app !== app) return;
+      if (tok !== MS.searchTok) return;
       const seen = new Set(s.mods.map((m) => m.id));
       s.mods = s.mods.concat((r.mods || []).filter((m) => !seen.has(m.id)));
       s.total = r.total; s.cursor = r.cursor; s.done = !r.cursor || !(r.mods || []).length;
-    } catch (e) { s.err = errText(e); }
-    finally { s.loading = false; }
+    } catch (e) {
+      if (tok !== MS.searchTok) return;
+      s.err = errText(e);
+    }
+    s.loading = false;
     renderMods();
   }
 
@@ -1673,11 +2262,15 @@
     if (d && d.mod && d.mod.known) {
       // trae datos más nuevos (votos, etiquetas…): se pasan al mod de la lista
       const cur = modById(m.id);
+      if (cur) mhay.delete(cur);
       if (cur) for (const k of ["votesUp", "votesDown", "hasVotes", "subscriptions", "tags", "children", "author"]) if (d.mod[k] !== undefined && d.mod[k] !== "") cur[k] = d.mod[k];
     }
     if (MS.sel && MS.sel.kind === "mod" && MS.sel.id === m.id) renderModDetail();
     return d;
   }
+  // si no se pudieron traer los datos de un mod, al volver a abrirlo se prueba otra vez
+  const infoErr = (d) => d && !(d instanceof Promise) ? d.error || d.pageError || "" : "";
+  function forgetFailed(id) { if (infoErr(MS.info.get(id))) MS.info.delete(id); }
   function presetsWith(id) { return gamePresets().filter((p) => !p.auto && p.mods.some((x) => x.id === id)); }
   const ytThumb = (v) => `https://i.ytimg.com/vi/${encodeURIComponent(v)}/mqdefault.jpg`;
   function galleryHTML(d) {
@@ -1689,62 +2282,92 @@
         : `<button class="gal-it" data-gal="${i}" title="Ver en grande"><img src="${esc(x.url)}?imw=400&imh=225&ima=fit&impolicy=Letterbox" alt="" loading="lazy" draggable="false" onerror="this.remove()"></button>`).join("")}</div></div>`;
   }
 
+  // abrir una ficha. from: se abre desde otra (un mod de un preset, uno que otro necesita…), así que se puede volver
+  function openCard(sel, o = {}) {
+    if (o.from && MS.sel) MS.trail.push({ sel: MS.sel, selMod: MS.selMod }); else if (!o.from) MS.trail = [];
+    if (sel.kind === "mod") forgetFailed(sel.id);
+    MS.sel = sel;
+    MS.selMod = o.mod || null;
+    markRows();
+    $$("#mod-list .pcard").forEach((el) => el.classList.toggle("sel", sel.kind === "preset" && el.dataset.preset === sel.id));
+    renderModDetail();
+    $("#mod-detail").scrollTop = 0;
+  }
+  function cardBack() {
+    const t = MS.trail.pop();
+    if (!t) return false;
+    MS.sel = t.sel; MS.selMod = t.selMod;
+    markRows();
+    renderModDetail();
+    $("#mod-detail").scrollTop = 0;
+    return true;
+  }
+  function backBar() {
+    const t = MS.trail[MS.trail.length - 1];
+    if (!t) return "";
+    const x = t.sel.kind === "preset" ? (presetById(t.sel.id) || {}).name : (t.selMod || modById(t.sel.id) || {}).title;
+    return `<button class="backbar" data-mact="card-back" title="Volver (Esc)">${ic("back")}<span>${esc(x || "Volver")}</span></button>`;
+  }
+
   function renderModDetail() {
     const box = $("#mod-detail");
+    if (MS.home || !MS.sel) { waiting.delete(box); box.dataset.of = ""; }
     if (MS.home) { renderHomeDetail(box); return; }
     if (!MS.sel) {
-      const tips = { subs: ["Elige un mod", "Verás sus imágenes y vídeos, su descripción, valoración, los mods que necesita y los últimos comentarios. Con las casillas eliges varios para suscribirte, quitarlos o etiquetarlos de golpe."], presets: ["Elige un preset", "Verás sus mods, cuáles te faltan, de quién viene, y podrás activarlo o mandarlo por un chat."], search: ["Busca mods nuevos", "Escribe arriba y pulsa Intro, ordena o filtra por etiquetas. Con + te suscribes, o elige varios con las casillas."] }[MS.tab];
-      box.innerHTML = `<div class="empty-d">${ic(MS.tab === "presets" ? "layers" : "puzzle")}<b>${tips[0]}</b><span>${tips[1]}</span></div>`;
+      const tips = { subs: ["Elige un mod", "Verás qué hace, sus imágenes, qué necesita y en qué presets está."], presets: ["Elige un preset", "Verás sus mods y cuáles te faltan, y podrás activarlo o mandárselo a alguien."], search: ["Busca mods nuevos", "Escribe arriba y pulsa Intro. Con + te suscribes, y si el mod necesita otros te lo dice antes."] }[MS.tab];
+      setHTML(box, `<div class="empty-d">${ic(MS.tab === "presets" ? "layers" : "puzzle")}<b>${tips[0]}</b><span>${tips[1]}</span></div>`);
       return;
     }
     if (MS.sel.kind === "preset") { renderPresetDetail(box); return; }
     const m = modById(MS.sel.id);
-    if (!m) { MS.sel = null; renderModDetail(); return; }
+    if (!m) { MS.sel = null; MS.trail = []; renderModDetail(); return; }
+    if (!MS.info.has(m.id)) loadInfo(m);
+    drawCard(box, "mod:" + m.id, () => paintModDetail(box, m), renderModDetail);
+  }
+  const reqItem = (r, subs) => `<div class="ritem" data-rmod="${r.id}">${thumbMod(r)}<div style="min-width:0"><div class="rn">${esc(r.title || "Mod " + r.id)}</div><div class="rs${subs.has(r.id) ? " ok" : ""}">${subs.has(r.id) ? "Lo tienes" : r.missing ? "Ya no existe" : "Te falta"}${r.size ? " · " + fmtBytes(r.size) : ""}</div></div>${subs.has(r.id) || r.missing ? "<span></span>" : modAct({ id: r.id })}</div>`;
+  function paintModDetail(box, m) {
     const info = MS.info.get(m.id);
-    if (!info) loadInfo(m);
     const d = info && !(info instanceof Promise) ? info : null;
+    const bad = infoErr(d), wait = MS.pend.has(m.id);
     const chips = modChips({ ...m, myTags: [] }, m.subscribed ? "search" : "") + (m.collection ? `<span class="chip">Colección</span>` : "") + (m.banned ? `<span class="chip bad">Bloqueado por Steam</span>` : "");
-    const size = m.diskSize || m.size;
-    const rating = d && d.stars >= 0 ? `${starsHTML(d.stars)}` : (votesHTML(m) || "—");
-    const ratingSub = d && d.ratings ? `${nf0.format(d.ratings)} valoraciones` : (m.hasVotes ? `${nf0.format((m.votesUp || 0) + (m.votesDown || 0))} votos` : "valoración");
+    const size = modSize(m), subs = new Set(subscribedIds());
+    const n = (d && d.ratings) || (m.votesUp || 0) + (m.votesDown || 0);
+    const rating = d && d.stars >= 0 ? starsHTML(d.stars) : votesHTML(m);
     const inP = presetsWith(m.id);
     let req = "";
     if (d && d.required && d.required.length) {
-      const subs = new Set(subscribedIds());
-      const missing = d.required.filter((r) => !subs.has(r.id));
-      req = `<div class="d-sec"><div class="sec-h"><span class="label">Necesita</span><span class="mini">${d.required.length}</span>${missing.length && m.subscribed ? `<button class="btn ghost xs" data-mact="sub-req">${ic("plus")}Suscribirse a ${missing.length === 1 ? "el que falta" : "los " + missing.length + " que faltan"}</button>` : ""}</div>
-        ${d.required.map((r) => `<div class="ritem" data-rmod="${r.id}">${thumbMod(r)}<div style="min-width:0"><div class="rn">${esc(r.title || "Mod " + r.id)}</div><div class="rs${subs.has(r.id) ? " ok" : ""}">${subs.has(r.id) ? "Suscrito" : r.missing ? "Ya no existe" : "No suscrito"}${r.size ? " · " + fmtBytes(r.size) : ""}</div></div>${subs.has(r.id) ? "<span></span>" : `<button class="ibtn sub" data-sub="${r.id}" title="Suscribirse">${ic("plus")}</button>`}</div>`).join("")}</div>`;
+      const missing = d.required.filter((r) => !subs.has(r.id) && !r.missing);
+      const rows = d.required.map((r) => reqItem(r, subs)).join("");
+      req = missing.length || d.required.some((r) => r.missing && !subs.has(r.id))
+        ? `<div class="d-sec"><div class="sec-h"><span class="label">Necesita</span><span class="mini">${d.required.length}</span>${missing.length && m.subscribed ? `<button class="btn ghost xs" data-mact="sub-req">${ic("plus")}Suscribirse a ${missing.length === 1 ? "el que falta" : "los " + missing.length + " que faltan"}</button>` : ""}</div>${rows}</div>`
+        : fold("m-req", "Necesita", rows, { extra: "Lo tienes todo" });
     }
+    const users = m.subscribed ? usersOf([m.id]) : [];
     const desc = d ? (d.description || "") : "";
     const comments = d && d.commentList && d.commentList.length
       ? d.commentList.map((c) => `<div class="comment"><div class="ca">${esc(c.author)}<span>${esc(ago(c.time))}</span></div><div class="ct">${esc(c.text)}</div></div>`).join("")
-      : d ? `<div class="note">${d.commentsN ? "Steam solo enseña sus comentarios dentro de su página (el perfil del autor es privado)." : "Todavía no tiene comentarios."}</div>` : `<div class="note">Cargando…</div>`;
-    box.innerHTML = `
+      : bad ? `<div class="note">No se han podido leer.</div>` : d ? `<div class="note">${d.commentsN ? "Steam solo enseña sus comentarios dentro de su página (el perfil del autor es privado)." : "Todavía no tiene comentarios."}</div>` : `<div class="note">Cargando…</div>`;
+    const line = [size ? fmtBytes(size) : "", m.updated ? "actualizado " + esc(ago(m.updated)) : "", rating ? rating + (n ? ` <span>(${nf0.format(n)})</span>` : "") : ""].filter(Boolean).join(" · ");
+    const kv = [["Suscriptores", m.subscriptions ? nf0.format(m.subscriptions) : ""], ["Suscrito", m.since && m.subscribed ? (m.before ? "antes del " + dm(m.since) : "desde el " + fmtDate(m.since)) : ""], ["Número", `<span class="mono">${m.id}</span>`]].filter((x) => x[1]).map(([a, b]) => `<span>${a}</span><b>${b}</b>`).join("");
+    box.innerHTML = `${backBar()}
       <div class="m-hero">${m.preview ? `<img src="/img/mod/${m.id}" alt="" draggable="false" onerror="this.remove()">` : ""}${d && d.gallery && d.gallery.length ? `<button class="hero-gal" data-gal="0" title="Ver las imágenes y vídeos">${ic("play")}${d.gallery.length}</button>` : ""}</div>
       <div class="d-title">
         <h2>${esc(m.title)}</h2>
-        <div class="by">${m.author ? "de <b>" + esc(m.author) + "</b> · " : ""}<span class="mono">${m.id}</span>${m.since && m.subscribed ? " · suscrito desde " + esc(fmtDate(m.since)) : ""}</div>
-        <div class="d-chips">${chips}</div>
-        <div class="d-actions">${m.subscribed ? `<button class="btn ghost sm danger-txt" data-unsub="${m.id}">${ic("minus")}Quitar suscripción</button>` : `<button class="btn go sm" data-sub="${m.id}">${ic("plus")}${m.removed ? "Volver a suscribirse" : "Suscribirse"}</button>`}
-          <button class="ibtn" data-mact="mod-steam" title="Abrir en Steam">${ic("open")}</button><button class="ibtn" data-mact="mod-web" title="Abrir en el navegador">${ic("globe")}</button><button class="ibtn" data-mmenu="${m.id}" title="Más opciones">${ic("more")}</button></div>
+        ${m.author ? `<div class="by">de <b>${esc(m.author)}</b></div>` : ""}
+        ${line ? `<div class="by">${line}</div>` : ""}
+        ${chips ? `<div class="d-chips">${chips}</div>` : ""}
+        <div class="d-actions">${wait ? `<button class="btn ghost" disabled><span class="spinner xs"></span>Un momento…</button>` : m.subscribed ? `<button class="btn ghost danger-txt" data-unsub="${m.id}">${ic("minus")}Quitar</button>` : `<button class="btn go" data-sub="${m.id}">${ic("plus")}${m.removed ? "Volver a suscribirse" : "Suscribirse"}</button>`}<button class="ibtn" data-mmenu="${m.id}" title="Más opciones">${ic("more")}</button></div>
       </div>
-      <div class="d-sec">
-        <div class="facts">
-          <div class="fact"><b>${size ? fmtBytes(size) : "—"}</b><span>${m.installed ? "en el disco" : "tamaño"}</span></div>
-          <div class="fact"><b>${m.updated ? esc(ago(m.updated)) : "—"}</b><span>actualizado</span></div>
-          <div class="fact"><b>${m.subscriptions ? nf0.format(m.subscriptions) : "—"}</b><span>suscriptores</span></div>
-          <div class="fact"><b>${rating}</b><span>${ratingSub}</span></div>
-        </div>
-        ${m.installed && m.dir ? `<div class="path"><span title="${esc(m.dir)}">&lrm;${esc(m.dir)}&lrm;</span><button class="ibtn" data-mact="mod-folder" title="Abrir la carpeta">${ic("folder")}</button></div>` : ""}
-      </div>
-      ${d ? galleryHTML(d) : `<div class="d-sec"><div class="sec-h"><span class="label">Imágenes y vídeos</span></div><div class="note">Cargando…</div></div>`}
-      <div class="d-sec"><div class="sec-h"><span class="label">Tus etiquetas</span></div>
-        <div class="tags" style="margin:0">${(m.myTags || []).map((t) => `<span class="chip from">#${esc(t)}<button data-muntag="${esc(t)}" title="Quitar">${ic("x")}</button></span>`).join("")}<input class="tag-add" id="md-tag" maxlength="24" placeholder="+ etiqueta" spellcheck="false" title="Para ordenarlos a tu manera: imprescindible, gráficos, probar… (Intro)"></div></div>
+      ${bad ? `<div class="d-sec"><div class="warn-box"><b>No se han podido leer sus datos.</b> ${esc(bad)}.<div class="row-btns" style="justify-content:flex-start"><button class="btn ghost sm" data-mact="info-retry">${ic("refresh")}Reintentar</button></div></div></div>` : ""}
       ${req}
-      ${inP.length ? `<div class="d-sec"><div class="sec-h"><span class="label">En tus presets</span></div><div class="g-tags">${inP.map((p) => `<span class="chip coll" data-goto-preset="${esc(p.id)}">${ic("layers")}${esc(p.name)}</span>`).join("")}</div></div>` : ""}
-      <div class="d-sec"><div class="sec-h"><span class="label">Descripción</span></div>${d ? (desc ? `<div class="desc${desc.length > 900 ? " long" : ""}" id="md-desc">${bbcode(desc)}</div>${desc.length > 900 ? `<div class="sec-foot"><button class="btn ghost xs" data-mact="desc-more">Leer todo</button></div>` : ""}` : `<div class="note">Sin descripción.</div>`) : `<div class="note">Cargando…</div>`}</div>
-      <div class="d-sec"><div class="sec-h"><span class="label">Comentarios</span><span class="mini">${d && d.commentsN ? nf0.format(d.commentsN) : ""}</span></div>${comments}${d && d.commentsN ? `<div class="sec-foot"><button class="btn ghost xs" data-mact="mod-web">${ic("globe")}Ver todos en su página</button></div>` : ""}</div>
-      ${m.tags && m.tags.length ? `<div class="d-sec"><div class="sec-h"><span class="label">Etiquetas del Workshop</span></div><div class="g-tags">${m.tags.map((t) => `<span class="chip tag clickable" data-wtag="${esc(t)}" title="Ver solo los mods con esta etiqueta">${esc(t)}</span>`).join("")}</div></div>` : ""}`;
+      <div class="d-sec"><div class="sec-h"><span class="label">Descripción</span></div>${d ? (desc ? `<div class="desc${desc.length > 900 ? " long" : ""}" id="md-desc">${bbcode(desc)}</div>${desc.length > 900 ? `<div class="sec-foot"><button class="btn ghost xs" data-mact="desc-more">Leer todo</button></div>` : ""}` : `<div class="note">${bad ? "No se ha podido leer." : "Sin descripción."}</div>`) : `<div class="note">Cargando…</div>`}</div>
+      ${d ? galleryHTML(d) : ""}
+      ${fold("m-tags", "Tus etiquetas y presets", `<div class="tags" style="margin:0">${(m.myTags || []).map((t) => `<span class="chip from">#${esc(t)}<button data-muntag="${esc(t)}" title="Quitar">${ic("x")}</button></span>`).join("")}<input class="tag-add" id="md-tag" maxlength="24" placeholder="+ etiqueta" spellcheck="false" title="Para ordenarlos a tu manera: imprescindible, gráficos, probar… (Intro)"></div>
+        <div class="g-tags" style="margin-top:10px">${inP.map((p) => `<button class="chip coll" data-goto-preset="${esc(p.id)}" title="Ver el preset">${ic("layers")}${esc(p.name)}</button>`).join("")}<button class="btn ghost xs" data-mact="mod-to-preset">${ic("plus")}Añadir a un preset…</button></div>`, { extra: [...(m.myTags || []).map((t) => "#" + esc(t)), inP.length ? plural(inP.length, "preset", "presets") : ""].filter(Boolean).join(" · ") })}
+      ${fold("m-com", "Comentarios", comments + (d && d.commentsN ? `<div class="sec-foot"><button class="btn ghost xs" data-mact="mod-web">${ic("globe")}Ver todos en su página</button></div>` : ""), { extra: d && d.commentsN ? nf0.format(d.commentsN) : "" })}
+      ${fold("m-more", "Más datos", `<div class="kv">${kv}</div>${users.length ? `<div class="note" style="margin-top:8px">Lo necesitan ${names(users, 4)}.</div>` : ""}
+        ${m.tags && m.tags.length ? `<div class="g-tags" style="margin-top:10px">${m.tags.map((t) => `<span class="chip tag clickable" data-wtag="${esc(t)}" title="Ver solo los mods con esta etiqueta">${esc(t)}</span>`).join("")}</div>` : ""}
+        ${m.installed && m.dir ? `<div class="path"><span title="${esc(m.dir)}">&lrm;${esc(m.dir)}&lrm;</span><button class="ibtn" data-mact="mod-folder" title="Abrir la carpeta">${ic("folder")}</button></div>` : ""}`)}`;
   }
 
   // ---------- visor de imágenes y vídeos ----------
@@ -1792,49 +2415,91 @@
   }
   function renderPresetDetail(box) {
     const p = presetById(MS.sel.id);
-    if (!p) { MS.sel = null; renderModDetail(); return; }
+    if (!p) { MS.sel = null; MS.trail = []; renderModDetail(); return; }
     if (p.mods.some((m) => !MS.pmods.has(m.id))) loadPresetMods(p);
+    drawCard(box, "preset:" + p.id, () => paintPresetDetail(box, p), renderModDetail);
+  }
+  function paintPresetDetail(box, p) {
     const subs = new Set(subscribedIds());
     const have = p.mods.filter((m) => subs.has(m.id)).length;
     const size = p.mods.reduce((s, m) => s + ((MS.pmods.get(m.id) || {}).size || 0), 0);
-    const owned = !(MS.list && MS.list.noGame);
-    const missingMods = p.mods.filter((m) => (MS.pmods.get(m.id) || {}).missing).length;
-    box.innerHTML = `
+    const known = !!MS.list && !MS.list.noGame, dead = p.mods.filter((m) => (MS.pmods.get(m.id) || {}).missing);
+    const inP = new Set(p.mods.map((m) => m.id)), more = known ? MS.list.mods.filter((m) => m.subscribed && !inP.has(m.id)) : [], less = p.mods.filter((m) => !subs.has(m.id));
+    const mod = (x) => MS.pmods.get(x.id) || modById(x.id) || { id: x.id, title: x.title };
+    const row = (x, btn, st) => { const m = mod(x), ok = subs.has(x.id); return `<div class="ritem" data-rmod="${x.id}">${thumbMod(m)}<div style="min-width:0"><div class="rn">${esc(m.title || x.title || "Mod " + x.id)}</div><div class="rs${ok && !st ? " ok" : ""}">${st || (ok ? "Lo tienes" : m.missing ? "Ya no existe" : "Te falta")}${m.size ? " · " + fmtBytes(m.size) : ""}</div></div>${btn}</div>`; };
+    const cmp = !known ? "" : fold("p-cmp", "Comparar con lo que tengo", !less.length && !more.length ? `<div class="note">Tienes justo estos mods.</div>` : `
+        ${less.length ? `<div class="cmp-h">Solo en el preset<small>${less.length}</small></div>${less.slice(0, 200).map((x) => row(x, mod(x).missing ? "<span></span>" : modAct({ id: x.id }), mod(x).missing ? "Ya no existe" : "Te falta")).join("")}` : ""}
+        ${more.length ? `<div class="cmp-h">Solo puestos<small>${more.length}</small></div>${more.slice(0, 200).map((x) => row(x, `<button class="ibtn" data-padd1="${x.id}" title="Añadirlo al preset">${ic("plus")}</button>`, "No está en el preset")).join("")}${more.length > 200 ? `<div class="note">Y ${more.length - 200} más.</div>` : ""}` : ""}
+        <div class="sec-foot"><button class="btn ghost sm" data-mact="p-sync" title="El preset pasa a tener justo los mods que tienes puestos. Antes se guarda una copia.">${ic("save")}Guardar en el preset lo que tengo ahora</button></div>`,
+        { extra: less.length || more.length ? [less.length ? `te ${less.length === 1 ? "falta" : "faltan"} ${less.length}` : "", more.length ? `te ${more.length === 1 ? "sobra" : "sobran"} ${more.length}` : ""].filter(Boolean).join(" · ") : "igual" });
+    box.innerHTML = `${backBar()}
       <div class="d-title" style="padding-top:20px">
         <h2>${esc(p.name)}</h2>
-        <div class="by">${esc(p.game || "")} · ${plural(p.mods.length, "mod", "mods")}${p.author ? " · hecho por <b>" + esc(p.author) + "</b>" : ""}</div>
-        <div class="d-chips">${p.auto ? `<span class="chip off">${ic("clock")}Copia automática</span>` : p.from ? `<span class="chip from">${ic("user")}Te lo pasó ${esc(p.from)}</span>` : `<span class="chip">${ic("star")}Tuyo</span>`}${(p.tags || []).map((t) => `<span class="chip tag">#${esc(t)}</span>`).join("")}</div>
-        <div class="d-actions"><button class="btn go sm" data-pact="${esc(p.id)}"${owned ? "" : " disabled"}>${ic("play")}Activar</button><button class="btn ghost sm" data-padd="${esc(p.id)}"${owned ? "" : " disabled"} title="Suscribirte a los que faltan sin quitar nada">${ic("plus")}Añadir</button><button class="ibtn" data-pcopy="${esc(p.id)}" title="Copiar para mandarlo por un chat">${ic("copy")}</button><button class="ibtn" data-pmenu="${esc(p.id)}" title="Más opciones">${ic("more")}</button></div>
+        <div class="by">${esc(p.game || "")} · ${plural(p.mods.length, "mod", "mods")}${size ? " · " + fmtBytes(size) : ""}</div>
+        <div class="by">${p.auto ? "Copia automática del " + esc(fmtDate(p.created)) : [p.from ? "Te lo pasó <b>" + esc(p.from) + "</b>" : "", p.author && p.author !== p.from ? "hecho por <b>" + esc(p.author) + "</b>" : "", known ? (have === p.mods.length ? "los tienes todos" : `tienes ${have} de ${p.mods.length}`) : ""].filter(Boolean).join(" · ")}</div>
+        ${p.notes && !p.auto ? `<p class="pnote">${esc(p.notes)}</p>` : ""}
+        <div class="d-actions">${playBtn(p, "")}<button class="btn ghost" data-pshare="${esc(p.id)}">${ic("share")}Compartir</button><button class="ibtn" data-pmenu="${esc(p.id)}" title="Más opciones">${ic("more")}</button></div>
       </div>
-      <div class="d-sec"><div class="facts">
-        <div class="fact"><b>${have} / ${p.mods.length}</b><span>ya suscritos</span></div>
-        <div class="fact"><b>${size ? fmtBytes(size) : "—"}</b><span>tamaño de todos</span></div>
-        <div class="fact"><b>${esc(fmtDate(p.created))}</b><span>${p.from ? "lo recibiste" : "creado"}</span></div>
-        <div class="fact"><b>${missingMods || "0"}</b><span>ya no existen</span></div>
-      </div></div>
-      <div class="d-sec" id="pd-card">
-        <div class="sec-h"><span class="label">Ficha</span><span class="saved" id="pd-saved">${ic("check")} Guardado</span></div>
-        <div class="alias-row"><input class="inp" id="pd-name" maxlength="80" value="${esc(p.name)}" placeholder="Nombre" spellcheck="false"></div>
+      ${dead.length ? `<div class="d-sec"><div class="hintl">${ic("alert")}<span>${dead.length === 1 ? "Uno de sus mods ya no existe" : `${dead.length} de sus mods ya no existen`} en el Workshop.</span><button class="btn ghost xs" data-mact="p-clean">${dead.length === 1 ? "Quitarlo" : "Quitarlos"} del preset</button></div></div>` : ""}
+      ${cmp}
+      ${fold("p-card", "Nombre, etiquetas y notas", `<div id="pd-card"><span class="saved" id="pd-saved">${ic("check")} Guardado</span>
+        <label class="field"><span>Nombre</span><input id="pd-name" maxlength="80" value="${esc(p.name)}" spellcheck="false"></label>
         <div class="field-row"><label class="field"><span>Lo hizo</span><input id="pd-author" maxlength="64" value="${esc(p.author)}" placeholder="quien lo montó" spellcheck="false"></label><label class="field"><span>Te lo pasó</span><input id="pd-from" maxlength="64" value="${esc(p.from)}" placeholder="vacío si es tuyo" spellcheck="false"></label></div>
         <div class="tags">${(p.tags || []).map((t) => `<span class="chip tag">#${esc(t)}<button data-puntag="${esc(t)}" title="Quitar">${ic("x")}</button></span>`).join("")}<input class="tag-add" id="pd-tag" maxlength="24" placeholder="+ etiqueta" spellcheck="false" title="Escribe y pulsa Intro"></div>
-        <textarea class="inp note-area" id="pd-notes" maxlength="4000" placeholder="Notas: para qué es, en qué servidor se usa…" spellcheck="false">${esc(p.notes)}</textarea>
-      </div>
-      <div class="d-sec"><div class="sec-h"><span class="label">Mods</span><span class="mini">${p.mods.length}</span></div>
-        ${p.mods.map((x) => { const m = MS.pmods.get(x.id) || { id: x.id, title: x.title }; const ok = subs.has(x.id); return `<div class="ritem" data-rmod="${x.id}">${thumbMod(m)}<div style="min-width:0"><div class="rn">${esc(m.title || x.title || "Mod " + x.id)}</div><div class="rs${ok ? " ok" : ""}">${ok ? "Suscrito" : m.missing ? "Ya no existe" : "Te falta"}${m.size ? " · " + fmtBytes(m.size) : ""}</div></div><button class="ibtn danger" data-prm="${x.id}" title="Quitar del preset">${ic("x")}</button></div>`; }).join("")}
-      </div>
-      <div class="dfoot"><button class="btn ghost xs" data-pcopy="${esc(p.id)}">${ic("copy")}Copiar texto</button><button class="btn ghost xs" data-pcode="${esc(p.id)}">${ic("share")}Copiar solo el código</button><button class="btn ghost xs" data-pexport="${esc(p.id)}">${ic("file")}Guardar como archivo</button><button class="btn ghost xs danger-txt" data-pdel="${esc(p.id)}">${ic("trash")}Borrar</button></div>`;
+        <textarea class="inp note-area" id="pd-notes" maxlength="4000" placeholder="Notas: para qué es, en qué servidor se usa…" spellcheck="false">${esc(p.notes)}</textarea></div>`, { extra: [...(p.tags || []).map((t) => "#" + esc(t)), p.notes ? "con notas" : ""].filter(Boolean).join(" · ") })}
+      <div class="d-sec"><div class="sec-h"><span class="label">Mods</span><span class="mini">${p.mods.length}</span></div><div id="pd-mods"></div></div>`;
+    // los presets grandes, por tandas
+    const pm = $("#pd-mods", box), byId = new Map(p.mods.map((x) => [x.id, x]));
+    syncRows(pm, p.id, p.mods.map((x) => x.id), (id) => row(byId.get(id), `<button class="ibtn danger" data-prm="${id}" title="Quitar del preset">${ic("x")}</button>`));
   }
 
   const pSavedFlash = debounce(() => { const s = $("#pd-saved"); if (s) s.classList.remove("on"); }, 1400);
-  async function patchPreset(p, patch, rerender) {
+  function patchPreset(p, patch, rerender) { return lastSave = savePreset(lastSave, p.id, patch, rerender); }
+  async function savePreset(prev, id, patch, rerender) {
+    await prev.catch(() => { }); // de uno en uno: cada cambio parte de cómo quedó el anterior
+    const p = presetById(id);
+    if (!p) return null;
+    // una copia automática con nombre, notas o etiquetas pasa a ser tuya: ya no se borra sola
+    const mine = p.auto && ["name", "notes", "tags"].some((k) => k in patch);
+    if (mine) patch = { ...patch, auto: false };
     try {
       const saved = await api.SavePreset({ ...p, ...patch });
       const i = MS.presets.findIndex((x) => x.id === p.id);
       if (i >= 0) MS.presets[i] = saved;
       const s = $("#pd-saved"); if (s) { s.classList.add("on"); pSavedFlash(); }
-      if (rerender) renderMods(); else { renderModList(); renderModTop(); }
+      if (rerender || mine) renderMods(); else { renderModList(); renderModTop(); }
+      if (mine) toast("Ahora es un preset tuyo: ya no se borrará solo");
       return saved;
     } catch (e) { fail(e); return null; }
+  }
+  // cambios que se pueden deshacer: se guarda cómo estaba y se vuelve a poner tal cual
+  const copyOf = (x) => JSON.parse(JSON.stringify(x));
+  async function restorePreset(was) {
+    await api.RestorePreset(was);
+    await loadPresets();
+    if (MS.app === was.appid && MS.tab === "presets" && !MS.sel) openCard({ kind: "preset", id: was.id });
+  }
+  async function setPresetMods(p, mods, text) {
+    const was = copyOf(p), s = await patchPreset(p, { mods }, true);
+    if (s) undoToast(text, () => restorePreset(was));
+    return s;
+  }
+  // para lo que cambia el preset entero: además se guarda una copia de cómo estaba
+  async function remakePreset(p, mods, text) {
+    try { await api.SavePreset({ ...copyOf(p), id: "", auto: true, source: "copia", name: p.name + " (como estaba)" }); }
+    catch (e) { toast("No se ha cambiado: antes hay que guardar una copia y no se ha podido. " + errText(e), "error"); return; }
+    if (await setPresetMods(p, mods, text)) loadPresets(true).then(() => renderModList());
+  }
+  function addToPreset(p, ids) {
+    const have = new Set(p.mods.map((x) => x.id)), add = ids.filter((id) => !have.has(id));
+    if (!add.length) { toast(ids.length === 1 ? `Ya está en «${p.name}»` : `Ya están todos en «${p.name}»`); return; }
+    return setPresetMods(p, [...p.mods, ...add.map((id) => ({ id, title: (modById(id) || {}).title || "" }))], add.length === 1 ? `Añadido a «${p.name}»` : `${add.length} mods añadidos a «${p.name}»`);
+  }
+  function toPresetMenu(ids, x, y) {
+    const ps = gamePresets().filter((p) => !p.auto), has = (p) => { const s = new Set(p.mods.map((m) => m.id)); return ids.every((id) => s.has(id)); };
+    showMenu([{ head: ids.length === 1 ? "Añadir a…" : `Añadir los ${ids.length} a…` },
+      { icon: "plus", label: "Un preset nuevo", fn: () => newPresetFrom(ids, "") }, ...(ps.length ? ["-"] : []),
+      ...ps.slice(0, 60).map((p) => ({ icon: has(p) ? "check" : "layers", label: p.name, disabled: has(p), fn: () => addToPreset(p, ids) }))], x, y);
   }
 
   // ---------- etiquetas tuyas en los mods ----------
@@ -1844,12 +2509,17 @@
       const r = await api.SetModTags(ids, add || [], remove || []);
       for (const [k, tags] of Object.entries(r || {})) {
         const id = +k;
-        for (const m of [...(MS.list ? MS.list.mods : []), ...((MS.list && MS.list.history) || []), ...MS.search.mods]) if (m.id === id) m.myTags = tags || [];
+        for (const m of [...(MS.list ? MS.list.mods : []), ...((MS.list && MS.list.history) || []), ...MS.search.mods]) if (m.id === id) { m.myTags = tags || []; mhay.delete(m); }
         if (MS.selMod && MS.selMod.id === id) MS.selMod.myTags = tags || [];
       }
       renderMods();
       return true;
     } catch (e) { fail(e); return false; }
+  }
+  // quitar una etiqueta se puede deshacer
+  async function untagMods(ids, t) {
+    ids = ids.filter((id) => ((modById(id) || {}).myTags || []).includes(t));
+    if (ids.length && await tagMods(ids, [], [t])) undoToast(`Etiqueta #${t} quitada` + (ids.length > 1 ? ` a ${ids.length} mods` : ""), () => tagMods(ids, [t], []));
   }
 
   // ---------- cambiar a una cuenta que tenga el juego ----------
@@ -1874,6 +2544,7 @@
 
   // ---------- suscribirse, quitar y activar ----------
   function showProgress(total, title) {
+    for (const id of ["#mg-more", "#mg-dl", "#mg-play"]) $(id).hidden = true;
     $("#mg-title").textContent = title || "Cambiando mods…";
     $("#mg-text").textContent = "Preparando…";
     $("#mg-bar").style.width = "0%";
@@ -1888,112 +2559,303 @@
     $("#mg-count").textContent = `${p.done} de ${p.total}`;
     if (p.title) $("#mg-text").innerHTML = `${p.op === "subscribe" ? "Suscribiendo a" : "Quitando"} <b>${esc(p.title)}</b>`;
   });
-  $("#mg-stop").addEventListener("click", () => { api.ModsCancel(); $("#mg-stop").disabled = true; $("#mg-stop").textContent = "Parando…"; });
+  $("#mg-stop").addEventListener("click", () => {
+    if (waitRun) { waitRun.end("stop"); return; }
+    api.ModsCancel(); $("#mg-stop").disabled = true; $("#mg-stop").textContent = "Parando…";
+  });
 
-  async function changeMods(sub, unsub, title) {
-    const app = MS.app;
-    if (MS.busy) { toast("Ya se están cambiando mods", "error"); return; }
+  // Los cambios van en cola: lo que se pide mientras se hace otro se apunta y se hace después.
+  // Se resuelve al terminar, con { ok, failed, canceled }, o con null si no se ha llegado a hacer.
+  function changeMods(sub, unsub, title, o = {}) {
+    return new Promise((end) => {
+      MS.queue.push({ app: o.app || MS.app, sub, unsub, title, undo: !!o.undo, quiet: !!o.quiet, end });
+      for (const id of [...sub, ...unsub]) MS.pend.add(id);
+      renderModList(); renderModDetail();
+      if (!MS.busy) runChanges();
+    });
+  }
+  async function runChanges() {
     MS.busy = true;
-    const total = sub.length + unsub.length;
-    if (total > 2) showProgress(total, title);
-    let notOwned = false, retry = false;
     try {
-      const r = await api.ModsChange(app, sub, unsub);
-      const parts = [];
-      if (r.subscribed) parts.push(plural(r.subscribed, "mod suscrito", "mods suscritos"));
-      if (r.unsubscribed) parts.push(plural(r.unsubscribed, "suscripción quitada", "suscripciones quitadas"));
-      if (r.canceled) parts.push("parado a medias");
-      if (parts.length) toast(parts.join(" · ") + (r.backup ? " · copia guardada en Presets" : ""));
-      if (r.failed && r.failed.length) toast(`${plural(r.failed.length, "mod no se ha", "mods no se han")} podido cambiar. ${r.failed[0].title}: ${r.failed[0].error}`, "error");
-      if (r.backup) loadPresets(true);
-      for (const m of MS.search.mods) { if (sub.includes(m.id)) m.subscribed = true; if (unsub.includes(m.id)) m.subscribed = false; }
-    } catch (e) {
-      const msg = errText(e);
+      do {
+        const done = [];
+        let app = 0;
+        while (MS.queue.length) {
+          const job = MS.queue.shift();
+          const r = await runChange(job);
+          if (r) { app = job.app; done.push({ ...r, job }); }
+          else if (!MS.queue.includes(job)) job.end(null);
+        }
+        if (app && app === MS.app) {
+          MS.connect.add(app);
+          MS.info.clear();
+          await loadMods({ live: true });
+        }
+        // se sueltan solo las casillas de los que han cambiado de verdad
+        const have = new Set(subscribedIds());
+        for (const { job, ok, failed, canceled } of done) {
+          if (!ok) continue;
+          for (const id of job.sub) if (canceled ? have.has(id) : !failed.has(id)) pick(id, false);
+          for (const id of job.unsub) if (canceled ? !have.has(id) : !failed.has(id)) pick(id, false);
+        }
+        for (const d of done) d.job.end(d);
+      } while (MS.queue.length);
+    } finally {
       MS.busy = false;
+      MS.pend.clear();
+      renderMods();
+    }
+  }
+  // runChange hace un cambio de la cola. Devuelve null si al final no se ha llegado a hacer
+  // (o se ha vuelto a apuntar), y si no { ok, failed, canceled }.
+  async function runChange(job) {
+    const { app, sub, unsub, title } = job, total = sub.length + unsub.length;
+    const again = () => { MS.queue.unshift(job); };
+    const drop = () => { // no se va a hacer: lo que quede de ese juego tampoco se podría
+      const out = MS.queue.filter((x) => x.app === app);
+      MS.queue = MS.queue.filter((x) => x.app !== app);
+      for (const x of out) x.end(null);
+    };
+    if (total > 2) showProgress(total, title);
+    try {
+      const r = await api[job.noBackup ? "ModsChangeNoBackup" : "ModsChange"](app, sub, unsub);
       $("#m-progress").hidden = true;
+      const failed = new Set((r.failed || []).map((f) => f.id));
+      const done = [...sub, ...unsub].filter((id) => !failed.has(id)), one = done.length === 1 && !r.canceled && (modById(done[0]) || {}).title;
+      const parts = [];
+      if (one) parts.push(r.unsubscribed ? `«${one}» quitado` : `Suscrito a «${one}»`);
+      else {
+        if (r.subscribed) parts.push(plural(r.subscribed, "mod suscrito", "mods suscritos"));
+        if (r.unsubscribed) parts.push(plural(r.unsubscribed, "suscripción quitada", "suscripciones quitadas"));
+      }
+      if (r.canceled) parts.push("parado a medias");
+      if (job.undo && done.length) toast("Deshecho: como estaba");
+      else if (r.unsubscribed && !r.canceled) {
+        // quitar se deshace: se vuelve a poner lo quitado y se quita lo que se puso a cambio
+        const out = unsub.filter((id) => !failed.has(id)), put = sub.filter((id) => !failed.has(id));
+        undoToast(parts.join(" · "), () => changeMods(out, put, "Volviendo a como estaba…", { app, undo: true }));
+      } else if (parts.length && !job.quiet) toast(parts.join(" · ") + (r.canceled && r.backup ? " · lo que tenías está en Presets, en las copias automáticas" : ""));
+      if (failed.size) toast(`${plural(failed.size, "mod no se ha", "mods no se han")} podido cambiar. ${r.failed[0].title}: ${r.failed[0].error}`, "error", 0, { label: "Reintentar", fn: () => changeMods(sub.filter((id) => failed.has(id)), unsub.filter((id) => failed.has(id)), title, { app }) });
+      if (r.backup) loadPresets(true);
+      if (!r.canceled) for (const m of MS.search.mods) if (!failed.has(m.id)) { if (sub.includes(m.id)) m.subscribed = true; if (unsub.includes(m.id)) m.subscribed = false; }
+      return { ok: true, failed, canceled: !!r.canceled };
+    } catch (e) {
+      $("#m-progress").hidden = true;
+      const msg = errText(e), g = modGames().find((x) => x.appid === app);
       if (notOwnedErr(msg)) {
         // la cuenta abierta no tiene el juego: se ofrece cambiar a una que sí y seguir
-        notOwned = true;
-        const g = modGame(), own = ownersOf(app);
-        if (!own.length) toast(`Ninguna de tus cuentas guardadas tiene ${g ? g.name : "este juego"}`, "error");
-        else {
-          const r = await ask({ title: "Hay que cambiar de cuenta", html: `<p>La cuenta abierta en Steam no tiene <b>${esc(g ? g.name : "este juego")}</b>. <b>${esc(display(own[0]))}</b> sí lo tiene.</p><p>Steam se cerrará un momento, entrará con ella y después se hará lo que has pedido.</p>`, ok: `Cambiar a ${display(own[0])} y seguir` });
-          if (r.ok) await switchToOwner(own[0], () => changeMods(sub, unsub, title));
-        }
-      } else if (gameOpenErr(msg)) {
+        const own = ownersOf(app);
+        if (!own.length) { toast(`Ninguna de tus cuentas guardadas tiene ${g ? g.name : "este juego"}`, "error"); drop(); return null; }
+        const r = await ask({ title: "Hay que cambiar de cuenta", html: `<p>La cuenta abierta en Steam no tiene <b>${esc(g ? g.name : "este juego")}</b>. <b>${esc(display(own[0]))}</b> sí lo tiene.</p><p>Steam se cerrará un momento, entrará con ella y después se hará lo que has pedido.</p>`, ok: `Cambiar a ${display(own[0])} y seguir` });
+        if (!r.ok || !(await switchToOwner(own[0], again))) drop();
+        return null;
+      }
+      if (/no se ha podido guardar la copia/i.test(msg)) {
+        const r = await ask({ title: "No se ha podido guardar la copia", html: `<p>${esc(msg)}.</p><p>Sin ella, para volver a como estabas tendrías que buscarlos en «Los que tuve antes».</p>`, ok: "Seguir sin copia", danger: true });
+        if (r.ok) { job.noBackup = true; again(); return null; }
+        return { ok: false };
+      }
+      if (gameOpenErr(msg)) {
         const r = await ask({ title: "Cierra el juego primero", html: `<p>${esc(msg)}.</p><p>En cuanto lo cierres se hace al momento: TurboGAMES se conecta solo para esto y se desconecta al terminar.</p>`, ok: "Ya lo he cerrado" });
-        retry = r.ok;
+        if (r.ok) { again(); return null; }
+        drop();
       } else if (total === 1) {
         const r = await ask({ title: "No se ha podido hacer desde aquí", html: `<p>${esc(msg)}.</p><p>Puedes hacerlo en la página del mod dentro de Steam.</p>`, ok: "Abrir en Steam" });
         if (r.ok) api.OpenModInSteam(sub[0] || unsub[0]).catch(fail);
       } else toast(msg, "error");
-    } finally {
-      MS.busy = false;
-      $("#m-progress").hidden = true;
+      return { ok: false };
     }
-    if (notOwned) return;
-    if (retry) { changeMods(sub, unsub, title); return; }
-    MS.connect.add(app);
-    MS.info.clear();
-    await loadMods({ live: true });
+  }
+
+  // «Harmony», «Harmony y HugsLib», «Harmony, HugsLib y 3 más»
+  function names(list, max = 3) {
+    const t = list.map((m) => `<b>${esc(m.title || "Mod " + m.id)}</b>`), n = t.length;
+    if (n > max) return t.slice(0, max - 1).join(", ") + ` y ${n - max + 1} más`;
+    return n > 1 ? t.slice(0, -1).join(", ") + " y " + t[n - 1] : t[0] || "";
+  }
+  const needList = (list) => `<div class="prev-list">${list.map((m) => `<div><span>${esc(m.title || "Mod " + m.id)}</span><small>${m.size ? fmtBytes(m.size) : ""}</small></div>`).join("")}</div>`;
+  // qué más hace falta para que esos mods funcionen. Se pregunta a Steam, pero como mucho 12 segundos.
+  async function needsOf(app, ids) {
+    let t;
+    const late = new Promise((r) => { t = setTimeout(() => r(null), 12000); });
+    const l = await Promise.race([api.ModNeeds(app, ids).catch(() => null), late]);
+    clearTimeout(t);
+    return l;
+  }
+  // los tuyos que necesitan alguno de esos (y los que necesitan a esos otros)
+  function usersOf(ids) {
+    const out = new Set(ids), res = [], mine = MS.list ? MS.list.mods.filter((m) => m.subscribed && (m.children || []).length) : [];
+    for (let more = true; more;) {
+      more = false;
+      for (const m of mine) if (!out.has(m.id) && m.children.some((c) => out.has(c))) { out.add(m.id); res.push(m); more = true; }
+    }
+    return res;
   }
 
   async function subscribeIds(ids) {
-    ids = ids.filter((id) => !(modById(id) || {}).subscribed);
-    if (!ids.length) { toast("Ya estás suscrito"); return; }
-    if (ids.length > 3) {
-      const size = ids.reduce((s, id) => s + ((modById(id) || {}).size || 0), 0);
-      const r = await ask({ title: `¿Suscribirse a ${ids.length} mods?`, html: `<p>Steam los bajará${size ? ` (unos <b>${fmtBytes(size)}</b>)` : ""} ${modGame() && modGame().installed ? "en cuanto pueda" : "cuando instales el juego"}. Van varios a la vez.</p>`, ok: "Suscribirse" });
-      if (!r.ok) return;
-    }
-    clearPicks();
-    changeMods(ids, [], "Suscribiendo a " + plural(ids.length, "mod", "mods"));
+    const doing = ids.some((id) => MS.pend.has(id)), app = MS.app;
+    ids = ids.filter((id) => !(modById(id) || {}).subscribed && !MS.pend.has(id));
+    if (!ids.length) { toast(doing ? "Ya se está haciendo" : "Ya estás suscrito"); return; }
+    // primero se mira si necesitan otros mods: mientras, su botón da vueltas
+    for (const id of ids) MS.pend.add(id);
+    renderModList(); renderModDetail();
+    const need = await needsOf(app, ids);
+    for (const id of ids) MS.pend.delete(id);
+    if (app !== MS.app) return; // se ha ido a otro juego antes de poder preguntarle
+    const have = new Set(subscribedIds()), all = need || [];
+    const lack = all.filter((m) => !m.missing && !have.has(m.id) && !MS.pend.has(m.id)), dead = all.filter((m) => m.missing && !have.has(m.id));
+    for (const m of dead) MS.gone.add(m.id);
+    const one = ids.length === 1 && (modById(ids[0]) || { id: ids[0], title: "este mod" }), size = [...ids.map((id) => modById(id) || {}), ...lack].reduce((s, m) => s + (m.size || 0), 0);
+    const deadNote = dead.length ? `<div class="warn-box">También ${dead.length === 1 ? "necesita uno que ya no existe" : `necesitan ${dead.length} que ya no existen`} en el Workshop (${names(dead)}): puede que no funcione bien.</div>` : "";
+    let plus = lack.map((m) => m.id);
+    if (lack.length || ids.length > 3 || dead.length) {
+      const g = modGame(), n = ids.length + lack.length;
+      const r = await ask({
+        title: one ? (lack.length ? `Necesita ${lack.length === 1 ? "otro mod" : `otros ${lack.length} mods`}` : `¿Suscribirse a ${one.title}?`) : `¿Suscribirse a ${ids.length} mods?`,
+        html: (one && lack.length ? `<p><b>${esc(one.title)}</b> no funciona sin ${lack.length === 1 ? "este" : "estos"}:</p>${needList(lack)}` : !one && lack.length ? `<p>Además necesitan ${lack.length === 1 ? "este, que no tienes" : `estos ${lack.length}, que no tienes`}:</p>${needList(lack)}` : "") + deadNote +
+          (size ? `<p>${n === 1 ? "Ocupa" : "En total ocupan"} unos <b>${fmtBytes(size)}</b>. Steam ${n === 1 ? "lo" : "los"} bajará ${g && g.installed ? "en cuanto pueda" : "cuando instales el juego"}.</p>` : ""),
+        ok: lack.length ? `Añadir los ${n}` : "Suscribirse", alt: lack.length ? (one ? "Solo este" : `Solo los ${ids.length} elegidos`) : "",
+      });
+      if (!r.ok && !r.alt) { renderModList(); renderModDetail(); return; }
+      if (r.alt) { plus = []; forgetNeeds(ids); }
+    } else if (!need) toast("No se ha podido mirar si necesita otros mods: si falta alguno, saldrá un aviso arriba de la lista");
+    changeMods([...ids, ...plus], [], "Suscribiendo a " + plural(ids.length + plus.length, "mod", "mods"));
   }
-  async function unsubscribeIds(ids, all) {
-    ids = ids.filter((id) => (modById(id) || { subscribed: true }).subscribed);
-    if (!ids.length) return;
-    const one = ids.length === 1 && modById(ids[0]);
-    const r = await ask({
-      title: all ? "¿Quitar todas las suscripciones?" : one ? `¿Quitar ${one.title}?` : `¿Quitar ${ids.length} suscripciones?`,
-      html: `<p>${all ? `Te quitarás de los <b>${ids.length}</b> mods de este juego.` : one ? "Te quitarás de este mod." : `Te quitarás de <b>${ids.length}</b> mods.`} Steam borrará sus archivos del disco.</p><p>Antes se guarda una <b>copia automática</b> en Presets con lo que tienes ahora, y quedan en «Los que tuve antes» para volver a ponerlos.</p>`,
-      ok: all ? "Quitar todo" : "Quitar", danger: true,
-    });
-    if (!r.ok) return;
-    clearPicks();
-    changeMods([], ids, all ? "Quitando todo…" : "Quitando suscripciones…");
+  // «2 mods necesitan otros que no tienes · Arreglar»
+  async function fixNeeds(el) {
+    const app = MS.app, bad = modLacks(MS.list);
+    if (el) { el.disabled = true; el.textContent = "Mirando…"; }
+    const l = await needsOf(app, bad.map((m) => m.id));
+    if (app !== MS.app) return;
+    if (!l) { MS.list && ($("#ml-head") || {}).lastHTML && ($("#ml-head").lastHTML = ""); renderModList(); toast("Steam no ha contestado a tiempo", "error", 0, { label: "Reintentar", fn: () => fixNeeds() }); return; }
+    const have = new Set(subscribedIds());
+    for (const m of l) if (m.missing) MS.gone.add(m.id);
+    const lack = l.filter((m) => !m.missing && !have.has(m.id));
+    if ($("#ml-head")) $("#ml-head").lastHTML = "";
+    if (!lack.length) { renderModList(); toast("Lo que les falta ya no existe en el Workshop: no se puede arreglar"); return; }
+    const r = await ask({ title: lack.length === 1 ? "Falta un mod" : `Faltan ${lack.length} mods`, html: `<p>${names(bad)} ${bad.length === 1 ? "no funciona" : "no funcionan"} sin ${lack.length === 1 ? "este" : "estos"}:</p>${needList(lack)}`, ok: lack.length === 1 ? "Añadirlo" : `Añadir los ${lack.length}` });
+    if (r.ok) changeMods(lack.map((m) => m.id), [], "Suscribiendo a " + plural(lack.length, "mod", "mods")); else renderModList();
   }
 
-  async function activatePresets(list, exclusive) {
+  async function unsubscribeIds(ids, all) {
+    ids = ids.filter((id) => (modById(id) || { subscribed: true }).subscribed && !MS.pend.has(id));
+    if (!ids.length) return;
+    const one = ids.length === 1 && modById(ids[0]), users = all ? [] : usersOf(ids);
+    // uno suelto que no necesita nadie se quita sin preguntar: el aviso deja deshacerlo
+    if (users.length || ids.length > 1) {
+      const r = await ask({
+        title: users.length ? (users.length === 1 ? "Lo necesita otro de tus mods" : `${one ? "Lo" : "Los"} necesitan ${users.length} de tus mods`) : all ? "¿Quitar todas las suscripciones?" : `¿Quitar ${ids.length} mods?`,
+        html: (users.length ? `<p>Sin ${one ? `<b>${esc(one.title)}</b>` : "ellos"} ${users.length === 1 ? "puede dejar de funcionar" : "pueden dejar de funcionar"}:</p>${needList(users)}` : `<p>${all ? `Te quitarás de los <b>${ids.length}</b> mods de este juego.` : ""} Steam borrará sus archivos del disco.</p>`) + `<p>Se puede deshacer, y además se guarda antes una <b>copia automática</b> en Presets.</p>`,
+        ok: users.length ? (one ? "Quitar solo este" : `Quitar solo los ${ids.length}`) : all ? "Quitar todo" : "Quitar", danger: true,
+        alt: users.length ? (users.length === 1 ? "Quitar también ese" : `Quitar también esos ${users.length}`) : "",
+      });
+      if (!r.ok && !r.alt) return;
+      if (r.alt) ids = [...ids, ...users.map((m) => m.id)]; else if (users.length) forgetNeeds(users.map((m) => m.id));
+    }
+    changeMods([], ids, all ? "Quitando todo…" : "Quitando mods…");
+  }
+
+  // juegos en los que, además de suscribirse, hay que marcar los mods dentro
+  const INGAME = { 294100: "su menú «Mods»", 108600: "«Mods» del menú principal (o en cada partida)", 107410: "la pestaña «Mods» de su lanzador", 255710: "su «Administrador de contenido»", 281990: "su lanzador", 1158310: "su lanzador", 394360: "su lanzador", 236850: "su lanzador" };
+
+  // exclusive: además quita los que no son suyos; play: al terminar espera a que se bajen y abre el juego
+  let activating = false;
+  async function activatePresets(list, exclusive, play) {
+    if (activating) return; // un doble clic no pregunta dos veces
+    activating = true;
+    try { await askActivate(list, exclusive, play); } finally { activating = false; }
+  }
+  async function askActivate(list, exclusive, play) {
+    // recién abierto el juego aún se están leyendo sus mods: se espera, que sin eso no se sabe qué sobra
+    if (!MS.list || MS.list.connecting) {
+      const app0 = MS.app;
+      toast("Mirando qué mods tienes puestos…", "wait");
+      for (let i = 0; i < 4 && MS.app === app0 && (!MS.list || MS.list.connecting); i++) await (modsRead || loadMods());
+      if (MS.app !== app0) return;
+    }
     if (!MS.list || MS.list.noGame) { toast("Necesitas tener el juego para activar sus mods", "error"); return; }
     if (!MS.list.live) {
       MS.connect.add(MS.app);
       await loadMods({ live: true });
-      if (!MS.list.live) {
-        if (notOwnedErr(MS.list.liveError) && ownersOf(MS.app).length) {
+      if (!MS.list || !MS.list.live) {
+        const why = (MS.list || {}).liveError || "No se puede conectar con Steam";
+        if (notOwnedErr(why) && ownersOf(MS.app).length) {
           const own = ownersOf(MS.app)[0];
           const r = await ask({ title: "Hay que cambiar de cuenta", html: `<p>La cuenta abierta en Steam no tiene este juego. <b>${esc(display(own))}</b> sí.</p><p>Steam se cerrará un momento, entrará con ella y después se activará el preset.</p>`, ok: `Cambiar a ${display(own)} y seguir` });
-          if (r.ok) await switchToOwner(own, () => activatePresets(list, exclusive));
+          if (r.ok) await switchToOwner(own, () => askActivate(list, exclusive, play));
           return;
         }
-        if (gameOpenErr(MS.list.liveError)) toast(MS.list.liveError, "error");
-        else toast((MS.list.liveError || "No se puede conectar con Steam") + ". Sin eso no se sabe a qué estás suscrito.", "error");
+        toast(why + (gameOpenErr(why) ? "" : ". Sin eso no se sabe a qué estás suscrito."), "error", 0, { label: "Reintentar", fn: () => activatePresets(list, exclusive, play) });
         return;
       }
     }
+    const app = MS.app, g = modGame();
     const want = new Set(list.flatMap((p) => p.mods.map((m) => m.id)));
-    const subs = subscribedIds();
-    const toSub = [...want].filter((id) => !subs.includes(id));
-    const toUnsub = exclusive ? subs.filter((id) => !want.has(id)) : [];
-    if (!toSub.length && !toUnsub.length) { toast(exclusive ? "Ya tienes justo esos mods" : "Ya tienes todos sus mods"); return; }
-    const g = modGame();
+    const subs = new Set(subscribedIds());
+    const toSub = [...want].filter((id) => !subs.has(id));
+    const toUnsub = exclusive ? [...subs].filter((id) => !want.has(id)) : [];
+    const go = async (put, out) => {
+      const r = put.length || out.length ? await changeMods(put, out, "Activando " + name, { quiet: play }) : { ok: true, failed: new Set() };
+      if (!r || !r.ok || r.canceled) return;
+      if (list.length > 1) { MS.pchecked.clear(); renderModBar(); renderModList(); }
+      if (!play) return;
+      const how = await waitMods(g, [...want].filter((id) => !r.failed.has(id) && !(modById(id) || {}).missing));
+      if (how === "stop") { toast("Mods activados. El juego no se ha abierto"); return; }
+      const now = gameById(app);
+      if (now) playGame(now, activeAcc());
+    };
     const name = list.length === 1 ? `«${list[0].name}»` : `${list.length} presets juntos`;
-    const html = `<div class="plan"><div class="fact"><b class="up">+${toSub.length}</b><span>suscribirse</span></div><div class="fact"><b class="down">−${toUnsub.length}</b><span>quitar</span></div><div class="fact"><b>${want.size - toSub.length}</b><span>ya los tienes</span></div></div>
-      ${toUnsub.length ? "<p>Antes de quitar nada se guarda una <b>copia automática</b> en Presets con lo que tienes ahora.</p>" : ""}
-      <p>Steam bajará los nuevos ${g && g.installed ? "en cuanto pueda" : "cuando instales el juego"}${toUnsub.length ? " y borrará del disco los que quites" : ""}. Van varios a la vez: con cientos de mods tarda poco.</p>`;
-    const r = await ask({ title: `¿Activar ${name}?`, html, ok: exclusive ? "Activar" : "Añadir", alt: exclusive && toUnsub.length && toSub.length ? "Solo añadir, sin quitar nada" : "" });
-    if (r.alt) { changeMods(toSub, [], "Activando " + name); return; }
-    if (r.ok) changeMods(toSub, toUnsub, "Activando " + name);
+    if (!toSub.length && !toUnsub.length) {
+      if (play) go([], []); else toast(exclusive ? "Ya tienes justo esos mods" : "Ya tienes todos sus mods");
+      return;
+    }
+    const size = toSub.reduce((s, id) => s + ((MS.pmods.get(id) || modById(id) || {}).size || 0), 0);
+    const fact = (n, cls, sign, one, many, extra) => n ? `<div class="fact"><b${cls ? ` class="${cls}"` : ""}>${sign}${n}</b><span>${n === 1 ? one : many}${extra || ""}</span></div>` : "";
+    const html = `<div class="plan">${fact(toSub.length, "up", "+", "se pone", "se ponen", size ? " · " + fmtBytes(size) : "")}${fact(toUnsub.length, "down", "−", "se quita", "se quitan")}${fact(want.size - toSub.length, "", "", "ya lo tienes", "ya los tienes")}</div>
+      ${toUnsub.length ? "<p>Se puede deshacer, y antes se guarda una <b>copia automática</b> de lo que tienes ahora.</p>" : ""}
+      <p>${play ? (toSub.length ? "Cuando Steam termine de bajar los nuevos, se abre el juego." : "Después se abre el juego.") : toSub.length ? `Steam bajará los nuevos ${g && g.installed ? "en cuanto pueda" : "cuando instales el juego"}.` : ""}</p>
+      ${INGAME[app] ? `<p class="note">${esc(g ? g.name : "Este juego")} pide además marcarlos en ${INGAME[app]}.</p>` : ""}`;
+    const r = await ask({ title: `¿Activar ${name}?`, html, ok: play ? "Activar y jugar" : exclusive ? "Activar" : "Añadir", alt: exclusive && toUnsub.length && toSub.length ? "Solo añadir, sin quitar nada" : "" });
+    if (r.alt) go(toSub, []); else if (r.ok) go(toSub, toUnsub);
   }
+
+  // ---------- esperar a que Steam baje los mods ----------
+  // Devuelve "ready", "play" (jugar sin esperar más) o "stop". Se mira en los archivos de Steam, sin conectarse.
+  let waitRun = null;
+  const WAIT = { every: 2000, slow: 75000 };
+  async function waitMods(g, ids) {
+    const look = () => api.ModsReady(g.appid, ids).catch(() => null);
+    let r = ids.length ? await look() : null;
+    if (!ids.length || (r && r.ready >= r.total)) return "ready";
+    return new Promise((res) => {
+      let best = r ? r.ready : 0, since = Date.now(), timer = null;
+      const run = waitRun = { end(how) { if (waitRun !== run) return; waitRun = null; clearTimeout(timer); $("#m-progress").hidden = true; res(how); } };
+      const draw = () => {
+        const slow = Date.now() - since > WAIT.slow, off = !S.steam.running;
+        $("#mg-title").textContent = "Bajando los mods…";
+        $("#mg-text").innerHTML = off ? "Steam está cerrado: ábrelo para que siga bajándolos." : slow ? `Llevan un rato sin avanzar. Puede que Steam tenga las descargas paradas. Si juegas ya, lo normal es que las termine al abrir <b>${esc(g.name)}</b>.` : `En cuanto estén, se abre <b>${esc(g.name)}</b>.`;
+        $("#mg-bar").style.width = Math.round(best / Math.max(1, ids.length) * 100) + "%";
+        $("#mg-count").textContent = `Bajando ${Math.min(best + 1, ids.length)} de ${ids.length}`;
+        const b = $("#mg-stop");
+        b.disabled = false;
+        b.textContent = "No jugar ahora";
+        for (const id of ["#mg-more", "#mg-dl", "#mg-play"]) $(id).hidden = !slow && !off;
+      };
+      const tick = async () => {
+        r = await look();
+        if (waitRun !== run) return;
+        if (r && r.ready >= r.total) { run.end("ready"); return; }
+        if (r && r.ready > best) { best = r.ready; since = Date.now(); }
+        draw();
+        timer = setTimeout(tick, WAIT.every);
+      };
+      draw();
+      $("#m-progress").hidden = false;
+      timer = setTimeout(tick, WAIT.every);
+    });
+  }
+  $("#mg-play").addEventListener("click", () => waitRun && waitRun.end("play"));
+  $("#mg-dl").addEventListener("click", () => steamURL("open/downloads", "Se han abierto las descargas de Steam"));
 
   // ---------- crear, pegar y guardar presets ----------
   let presetDraft = null;
@@ -2006,16 +2868,24 @@
     $("#mpr-from").value = mode === "import" ? (p.from || p.author || "") : (p.from || "");
     $("#mpr-tags").value = (p.tags || []).join(", ");
     $("#mpr-notes").value = p.notes || "";
+    clearErrs($("#m-preset"));
+    $("#mpr-more").open = !!folds["mpr-more"];
+    $("#mpr-more .mini").textContent = mode === "import" && (p.from || p.author) ? "de " + (p.from || p.author) : "";
+    // lo que te pasan se puede guardar y jugar de una vez; lo tuyo ya lo tienes puesto
+    const play = mode === "import" && canPlay(p);
+    $("#mpr-play").hidden = !play;
+    $("#mpr-go").textContent = play ? "Solo guardarlo" : "Guardar preset";
+    $("#mpr-go").className = `btn ${play ? "ghost" : "primary"} sm`;
     drawPresetDraft();
     $("#m-preset").hidden = false;
-    setTimeout(() => $("#mpr-name").focus(), 50);
+    focusSoon(() => $("#mpr-name"));
   }
   function drawPresetDraft() {
     const d = presetDraft, p = d.preset;
     const known = S.games && S.games.games.some((g) => g.appid === p.appid);
     $("#mpr-sum").innerHTML = `<div class="sum-box"><div class="tile">${ic("layers")}</div><div><b>${esc(p.game || "Juego " + p.appid)}</b>${plural(p.mods.length, "mod", "mods")}${d.size ? " · " + fmtBytes(d.size) : ""}${known ? "" : " · no tienes este juego en este PC"}</div></div>` +
       (d.warnings || []).map((w) => `<div class="warn-box">${esc(w)}</div>`).join("") +
-      (d.mode === "import" ? `<p class="lead" style="margin:0 0 12px">Guárdalo para tenerlo a mano. Puedes poner quién te lo ha pasado y etiquetas para encontrarlo luego. Activarlo es otro paso: no se cambia nada todavía.</p>` : "");
+      (d.mode === "import" ? `<p class="lead" style="margin:0 0 12px">${canPlay(p) ? "Si le das a «Guardar y jugar», verás qué mods se ponen y cuáles se quitan antes de cambiar nada." : "Guárdalo para tenerlo a mano: no se cambia nada hasta que lo actives."}</p>` : "");
     $("#mpr-mods").innerHTML = `<div class="field"><span>Mods</span><div class="prev-list">${p.mods.slice(0, 400).map((m) => `<div><span>${esc(m.title || "Mod " + m.id)}</span><small class="mono">${m.id}</small><button type="button" class="ibtn danger" data-drm="${m.id}" title="Quitar">${ic("x")}</button></div>`).join("")}${p.mods.length > 400 ? `<div><span>… y ${p.mods.length - 400} más</span></div>` : ""}</div></div>`;
   }
   $("#mpr-mods").addEventListener("click", (e) => {
@@ -2030,17 +2900,20 @@
     if (!d) return;
     const p = { ...d.preset, name: $("#mpr-name").value.trim(), author: $("#mpr-author").value.trim(), from: $("#mpr-from").value.trim(), notes: $("#mpr-notes").value.trim(), tags: $("#mpr-tags").value.split(/[,\s]+/).map((t) => t.replace(/^#+/, "").trim()).filter(Boolean) };
     if (!p.name) { fieldErr($("#mpr-name"), "Ponle un nombre"); shake($("#m-preset")); return; }
-    const btn = $("#mpr-go");
+    const long = p.tags.find((t) => [...t].length > 24);
+    if (!fieldErr($("#mpr-tags"), long ? `«${long}» es muy larga: como mucho 24 letras` : new Set(p.tags.map((t) => t.toLowerCase())).size > 8 ? "Como mucho 8 etiquetas" : "")) { $("#mpr-more").open = true; shake($("#m-preset")); return; }
+    const play = !!e.submitter && e.submitter.id === "mpr-play", btn = e.submitter || $("#mpr-go");
     btn.classList.add("busy");
     try {
       const saved = await api.SavePreset(p);
       $("#m-preset").hidden = true;
       presetDraft = null;
       await loadPresets(true);
-      toast(d.mode === "import" ? `Preset «${saved.name}» guardado` : "Preset guardado");
+      if (!play) toast(d.mode === "import" ? `Preset «${saved.name}» guardado` : "Preset guardado");
       openModGame(saved.appid, "presets");
       MS.sel = { kind: "preset", id: saved.id };
       setModTab("presets");
+      if (play) activatePresets([saved], true, true);
     } catch (err) { fieldErr($("#mpr-name"), errText(err)); shake($("#m-preset")); }
     finally { btn.classList.remove("busy"); }
   });
@@ -2058,7 +2931,7 @@
     $("#mp-text").value = "";
     $("#mp-err").textContent = "";
     $("#m-paste").hidden = false;
-    setTimeout(() => $("#mp-text").focus(), 50);
+    focusSoon(() => $("#mp-text"));
   }
   async function readPaste(fromFile) {
     const btn = fromFile ? $("#mp-file") : $("#mp-go");
@@ -2085,6 +2958,27 @@
       await api.CopyText(t);
       if (full && t.length > 1900) toast("Preset copiado. Es largo: si el chat no lo deja, usa «Copiar solo el código» o «Guardar como archivo»");
       else toast(full ? "Preset copiado: pégalo en el chat" : "Código copiado: pégalo en el chat");
+      if ((p.notes || "").length > 500) toast("Sus notas son largas: a quien lo pegue le llegarán las primeras 500 letras. En «Guardar como archivo» van enteras.");
+    } catch (e) { fail(e); }
+  }
+
+  // una sola forma de compartir, con lo que hace cada una
+  function shareMenu(p, x, y) {
+    showMenu([
+      { head: `Compartir «${p.name}»` },
+      { icon: "copy", label: "Copiar para un chat", desc: "La lista con enlaces y un código. Quien tenga TurboGAMES lo pega y listo; los demás ven qué mods son.", fn: () => copyPreset(p, true) },
+      { icon: "link", label: "Copiar solo el código", desc: "Mucho más corto, para chats que cortan los mensajes. Solo sirve con TurboGAMES.", fn: () => copyPreset(p, false) },
+      { icon: "file", label: "Guardar como archivo…", desc: "Para listas muy largas: se manda el archivo y se suelta encima de TurboGAMES.", fn: () => api.ExportPresetFile(p.id).then((ok) => { if (ok) toast("Preset guardado"); }).catch(fail) },
+      { icon: "layers", label: "Copiar la lista para un servidor", desc: p.appid === 108600 ? "Las líneas WorkshopItems= y Mods= para el archivo de ajustes del servidor." : "Los números de los mods separados por punto y coma, como los piden los servidores.", fn: () => copyServer(p) },
+    ], x, y);
+  }
+  async function copyServer(p) {
+    try {
+      const r = await api.PresetServerList(p.id);
+      await api.CopyText(r.text);
+      const n = (r.missing || []).length;
+      if (n) toast(`Lista copiada, pero ${n === 1 ? "falta el nombre interno de 1 mod que no está bajado" : `faltan los nombres internos de ${n} mods que no están bajados`} en este PC: ${r.missing.slice(0, 3).join(", ")}${n > 3 ? "…" : ""}`, "error");
+      else toast("Lista copiada: pégala en los ajustes del servidor");
     } catch (e) { fail(e); }
   }
 
@@ -2092,41 +2986,39 @@
     const noGame = MS.list && MS.list.noGame;
     showMenu([
       { head: p.name },
-      { icon: "play", label: "Activar (suscribirse y quitar los demás)", fn: () => activatePresets([p], true), disabled: noGame },
-      { icon: "plus", label: "Añadir (solo suscribirse a los que faltan)", fn: () => activatePresets([p], false), disabled: noGame },
+      canPlay(p) ? { icon: "play", label: "Activar y jugar", fn: () => activatePresets([p], true, true), disabled: noGame } : null,
+      { icon: "layers", label: "Activar sin jugar", fn: () => activatePresets([p], true), disabled: noGame },
+      { icon: "plus", label: "Añadir los que me faltan, sin quitar nada", fn: () => activatePresets([p], false), disabled: noGame },
       "-",
-      { icon: "copy", label: "Copiar el texto para un chat", fn: () => copyPreset(p, true) },
-      { icon: "share", label: "Copiar solo el código", fn: () => copyPreset(p, false) },
-      { icon: "file", label: "Guardar como archivo…", fn: () => api.ExportPresetFile(p.id).then((ok) => { if (ok) toast("Preset guardado"); }).catch(fail) },
-      "-",
-      { icon: "edit", label: "Ver y editar", fn: () => { MS.sel = { kind: "preset", id: p.id }; renderMods(); } },
-      { icon: "layers", label: "Duplicar", fn: async () => { try { const s = await api.SavePreset({ ...p, id: "", auto: false, name: p.name + " (copia)" }); await loadPresets(true); MS.sel = { kind: "preset", id: s.id }; renderMods(); } catch (e) { fail(e); } } },
-      { icon: "trash", label: "Borrar…", danger: true, fn: () => deletePreset(p) },
-    ], x, y);
+      { icon: "share", label: "Compartir…", fn: () => setTimeout(() => shareMenu(p, x, y), 0) },
+      { icon: "copy", label: "Duplicar", fn: async () => { try { const s = await api.SavePreset({ ...p, id: "", auto: false, name: p.name + " (copia)" }); await loadPresets(true); MS.sel = { kind: "preset", id: s.id }; MS.trail = []; renderMods(); } catch (e) { fail(e); } } },
+      { icon: "trash", label: "Borrar", danger: true, fn: () => deletePreset(p) },
+    ].filter(Boolean), x, y);
   }
   async function deletePreset(p) {
-    if (!(await confirmBox("¿Borrar el preset?", `<p>Se borrará <b>${esc(p.name)}</b>. Tus suscripciones no cambian.</p>`, "Borrar", true))) return;
+    const was = copyOf(p);
     try {
       await api.DeletePreset(p.id);
-      if (MS.sel && MS.sel.id === p.id) MS.sel = null;
+      if (MS.sel && MS.sel.id === p.id) { MS.sel = null; MS.trail = []; }
       MS.pchecked.delete(p.id);
       await loadPresets();
-      toast("Preset borrado");
+      undoToast(`Preset «${p.name}» borrado`, () => restorePreset(was));
     } catch (e) { fail(e); }
   }
 
+  const modPage = (id) => "https://steamcommunity.com/sharedfiles/filedetails/?id=" + id;
+  const modNews = (id) => rt.BrowserOpenURL("https://steamcommunity.com/sharedfiles/filedetails/changelog/" + id);
   function modMenu(m, x, y) {
-    const ps = gamePresets().filter((p) => !p.auto);
     showMenu([
       { head: m.title },
-      m.subscribed ? { icon: "minus", label: "Quitar la suscripción", danger: true, fn: () => unsubscribeIds([m.id]) } : { icon: "plus", label: m.removed ? "Volver a suscribirse" : "Suscribirse", fn: () => subscribeIds([m.id]) },
-      { icon: "open", label: "Abrir en Steam", fn: () => api.OpenModInSteam(m.id).catch(fail) },
-      { icon: "globe", label: "Abrir en el navegador", fn: () => rt.BrowserOpenURL("https://steamcommunity.com/sharedfiles/filedetails/?id=" + m.id) },
-      m.installed && m.dir ? { icon: "folder", label: "Abrir su carpeta", fn: () => api.OpenFolder(m.dir).catch(fail) } : null,
-      { icon: "copy", label: "Copiar el enlace", fn: () => api.CopyText("https://steamcommunity.com/sharedfiles/filedetails/?id=" + m.id).then(() => toast("Enlace copiado")) },
+      m.subscribed ? { icon: "minus", label: "Quitar", danger: true, fn: () => unsubscribeIds([m.id]) } : { icon: "plus", label: m.removed ? "Volver a suscribirse" : "Suscribirse", fn: () => subscribeIds([m.id]) },
+      { icon: "layers", label: "Añadir a un preset…", fn: () => setTimeout(() => toPresetMenu([m.id], x, y), 0) },
       "-",
-      ps.length ? { icon: "layers", label: "Añadir a un preset…", fn: () => setTimeout(() => showMenu([{ head: "Añadir a…" }, ...ps.map((p) => ({ icon: p.mods.some((x) => x.id === m.id) ? "check" : "layers", label: p.name, disabled: p.mods.some((x) => x.id === m.id), fn: () => patchPreset(p, { mods: [...p.mods, { id: m.id, title: m.title }] }).then((s) => { if (s) toast(`Añadido a «${s.name}»`); }) }))], x, y), 0) } : null,
-      { icon: "save", label: "Nuevo preset con este mod", fn: () => newPresetFrom([m.id], "") },
+      { icon: "open", label: "Abrir en Steam", fn: () => api.OpenModInSteam(m.id).catch(fail) },
+      { icon: "globe", label: "Abrir en el navegador", fn: () => rt.BrowserOpenURL(modPage(m.id)) },
+      { icon: "clock", label: "Ver qué trae cada actualización", fn: () => modNews(m.id) },
+      m.installed && m.dir ? { icon: "folder", label: "Abrir su carpeta", fn: () => api.OpenFolder(m.dir).catch(fail) } : null,
+      { icon: "copy", label: "Copiar el enlace", fn: () => api.CopyText(modPage(m.id)).then(() => toast("Enlace copiado")).catch(fail) },
     ].filter(Boolean), x, y);
   }
 
@@ -2136,7 +3028,11 @@
   $("#mod-tab").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setModTab(b.dataset.v); });
   {
     const inp = $("#mod-q");
-    const r = debounce(() => { if (MS.home || MS.tab !== "search") { renderModList(); renderModBar(); } }, 60);
+    const r = debounce(() => {
+      if (!MS.home && MS.tab === "search") return;
+      visKeep = !MS.home && MS.tab === "subs" ? visibleMods() : null;
+      try { renderModList(); renderModBar(); } finally { visKeep = null; }
+    }, 60);
     inp.addEventListener("input", () => { MS.q = inp.value; inp.parentElement.classList.toggle("has", !!inp.value); r(); });
     inp.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !MS.home && MS.tab === "search") { e.preventDefault(); runSearch(); }
@@ -2148,11 +3044,11 @@
     const id = e.target.id, v = e.target.value;
     if (id === "ms-sort") { MS.search.sort = v; MS.search.userSort = true; store.set("modSort", v); runSearch(); }
     else if (id === "ms-days") { MS.search.days = +v; store.set("modDays", +v); runSearch(); }
-    else if (id === "mf-sort") { MS.f.sort = v; store.set("modListSort", v); renderModBar(); renderModList(); }
+    else if (id === "mf-sort") { if (MS.f.state === "history") MS.f.hsort = v; else { MS.f.sort = v; store.set("modListSort", v); } renderModBar(); renderModList(); }
     else if (id === "mh-sort") { MS.h.sort = v; store.set("modHomeSort", v); renderModBar(); renderModList(); }
     else if (id === "mp-sort") { MS.p.sort = v; store.set("modPresetSort", v); renderModBar(); renderModList(); }
   });
-  $("#mod-fbtn").addEventListener("click", () => { MS.fopen = !MS.fopen; store.set("modFiltersOpen", MS.fopen); renderModBar(); });
+  $("#mod-fbtn").addEventListener("click", () => { MS.fopen = !MS.fopen; renderModBar(); });
   // etiqueta a los elegidos, y etiqueta del Workshop escrita a mano en la búsqueda
   document.addEventListener("keydown", (e) => {
     const id = e.target && e.target.id;
@@ -2160,10 +3056,14 @@
     e.preventDefault();
     const t = e.target.value.replace(/^#+/, "").trim();
     if (!t) return;
-    if (id === "ms-tagin") { if (!MS.search.tags.includes(t)) MS.search.tags.push(t); runSearch(); return; }
+    if (id === "ms-tagin") { e.target.value = ""; if (!MS.search.tags.includes(t)) MS.search.tags.push(t); runSearch(); return; }
     if (/[\s,#]/.test(t)) { toast("Sin espacios, comas ni #: usa una palabra o guiones", "error"); return; }
     const n = MS.checked.size;
-    tagMods([...MS.checked], [t], []).then((ok) => { if (ok) toast(`#${t} puesta a ${plural(n, "mod", "mods")}`); });
+    e.target.value = "";
+    tagMods([...MS.checked], [t], []).then((ok) => {
+      if (ok) toast(`#${t} puesta a ${plural(n, "mod", "mods")}`);
+      else { const i = $("#mod-bulk-tag"); if (i && !i.value) i.value = t; }
+    });
   });
 
   async function modAction(act, el) {
@@ -2176,17 +3076,34 @@
       case "paste": openPaste(); break;
       case "import": readPaste(true); break;
       case "save-all": newPresetFrom(subscribedIds(), ""); break;
-      case "save-checked": newPresetFrom([...MS.checked], ""); break;
+      case "to-preset": { const r = el.getBoundingClientRect(); toPresetMenu([...MS.checked], r.left, r.top - 260); break; }
+      case "mod-to-preset": if (m) { const r = el.getBoundingClientRect(); toPresetMenu([m.id], r.left, r.bottom + 4); } break;
+      case "card-back": cardBack(); break;
+      case "home-all": MS.homeAll = true; renderModList(); break;
+      case "presets-retry": loadPresets(); break;
+      case "fix-needs": fixNeeds(el); break;
+      case "hide-needs": forgetNeeds(modLacks(MS.list).map((x) => x.id)); renderModList(); break;
+      case "chg": MS.chgOpen = !MS.chgOpen; renderModList(); break;
+      case "hide-chg": { const c = modChanges(MS.list); if (c) { MS.seen[MS.app] = Math.max(...c.list.map((x) => x.t)); store.set("modChgSeen", MS.seen); } MS.chgOpen = false; renderModList(); break; }
+      case "p-sync": case "p-clean": {
+        const p = MS.sel && presetById(MS.sel.id);
+        if (!p) break;
+        const sync = act === "p-sync", mods = sync ? subscribedIds().map((id) => ({ id, title: (modById(id) || {}).title || "" })) : p.mods.filter((x) => !(MS.pmods.get(x.id) || {}).missing);
+        if (!mods.length) { toast(sync ? "Ahora no tienes ningún mod de este juego" : "Ya no existe ninguno de sus mods: bórralo si no lo quieres", "error"); break; }
+        remakePreset(p, mods, sync ? `«${p.name}» tiene ahora lo que tienes puesto` : `${plural(p.mods.length - mods.length, "mod quitado", "mods quitados")} de «${p.name}»`);
+        break;
+      }
       case "new-preset": newPresetFrom(subscribedIds(), ""); break;
       case "sub-checked": subscribeIds([...MS.checked]); break;
       case "unsub-checked": unsubscribeIds([...MS.checked]); break;
-      case "uncheck": clearPicks(); renderModBar(); renderModList(); break;
-      case "pick-list": MS.pickOpen = !MS.pickOpen; renderBulk(); if (MS.pickOpen) setTimeout(() => { const i = $("#pick-q"); if (i) i.focus(); }, 30); break;
+      case "uncheck": clearPicks(); renderModBar(); markRows(); break;
+      case "pick-list": MS.pickOpen = !MS.pickOpen; renderBulk(); if (MS.pickOpen) focusSoon(() => $("#pick-q")); break;
       case "check-all": {
-        const vis = visibleMods();
-        const all = vis.length && vis.every((x) => MS.checked.has(x.id));
-        for (const x of vis) pick(x.id, !all);
-        renderModBar(); renderModList();
+        const g = drawn[+el.dataset.g];
+        if (!g) break;
+        const all = g.mods.every((x) => MS.checked.has(x.id));
+        for (const x of g.mods) pick(x.id, !all);
+        renderModBar(); markRows();
         break;
       }
       case "bulk-untag": {
@@ -2194,19 +3111,19 @@
         const tags = [...new Set(ids.flatMap((id) => (modById(id) || {}).myTags || []))];
         if (!tags.length) { toast("Los elegidos no tienen etiquetas tuyas"); break; }
         const r = el.getBoundingClientRect();
-        showMenu([{ head: "Quitar a los elegidos…" }, ...tags.map((t) => ({ icon: "x", label: "#" + t, fn: () => tagMods(ids, [], [t]) }))], r.left - 160, r.bottom + 4);
+        showMenu([{ head: "Quitar a los elegidos…" }, ...tags.map((t) => ({ icon: "x", label: "#" + t, fn: () => untagMods(ids, t) }))], r.left - 160, r.top - 60 - tags.length * 34);
         break;
       }
       case "clear-filters": clearFilters(); break;
-      case "close-filters": MS.fopen = false; store.set("modFiltersOpen", false); renderModBar(); break;
+      case "close-filters": MS.fopen = false; renderModBar(); break;
       case "all-tags": { const k = el.dataset.k; if (MS.allTags.has(k)) MS.allTags.delete(k); else MS.allTags.add(k); renderModBar(); break; }
       case "subs-menu": {
         const r = el.getBoundingClientRect(), subs = subscribedIds();
         showMenu([{ head: "Mods de este juego" },
-          { icon: "save", label: "Guardar lo suscrito como preset", fn: () => newPresetFrom(subscribedIds(), ""), disabled: !subs.length },
+          { icon: "save", label: "Guardar lo que tengo como preset", fn: () => newPresetFrom(subscribedIds(), ""), disabled: !subs.length },
           { icon: "paste", label: "Pegar un preset…", fn: openPaste },
           { icon: "file", label: "Abrir un archivo de preset…", fn: () => readPaste(true) },
-          { icon: "refresh", label: "Volver a leer", fn: () => { MS.info.clear(); loadMods(); } },
+          { icon: "refresh", label: "Volver a leer mis mods", fn: () => { MS.info.clear(); loadMods(); } },
           "-",
           { icon: "trash", label: `Quitar todas las suscripciones (${subs.length})…`, danger: true, fn: () => unsubscribeIds(subscribedIds(), true), disabled: !subs.length },
         ], r.right - 260, r.bottom + 4);
@@ -2223,7 +3140,7 @@
       case "new-menu": {
         const r = el.getBoundingClientRect();
         showMenu([{ head: "Nuevo preset" },
-          { icon: "save", label: "Con lo que tengo suscrito", fn: () => newPresetFrom(subscribedIds(), ""), disabled: !subscribedIds().length },
+          { icon: "save", label: "Con lo que tengo ahora", fn: () => newPresetFrom(subscribedIds(), ""), disabled: !subscribedIds().length },
           { icon: "paste", label: "Pegar uno que me han pasado…", fn: openPaste },
           { icon: "file", label: "Abrir un archivo (.txt o del lanzador de Arma 3)…", fn: () => readPaste(true) },
         ], r.right - 300, r.bottom + 4);
@@ -2241,6 +3158,7 @@
       case "mod-steam": if (m) api.OpenModInSteam(m.id).catch(fail); break;
       case "mod-web": if (m) rt.BrowserOpenURL("https://steamcommunity.com/sharedfiles/filedetails/?id=" + m.id); break;
       case "mod-folder": if (m && m.dir) api.OpenFolder(m.dir).catch(fail); break;
+      case "info-retry": if (m) { MS.info.delete(m.id); renderModDetail(); } break;
       case "desc-more": { const d = $("#md-desc"); if (d) { d.classList.add("open"); el.remove(); } break; }
       case "sub-req": {
         const d = m && MS.info.get(m.id);
@@ -2269,33 +3187,35 @@
     const ck = t.closest("[data-check]");
     if (ck) {
       const id = +ck.dataset.check;
-      const vis = visibleMods().map((m) => m.id);
+      const vis = MS.shown; // tal como se ven: van por grupos
       if (e.shiftKey && lastCheck != null && vis.includes(lastCheck)) {
         const [a, b] = [vis.indexOf(lastCheck), vis.indexOf(id)].sort((x, y) => x - y);
         for (const x of vis.slice(a, b + 1)) pick(x, ck.checked);
       } else pick(id, ck.checked);
       lastCheck = id;
       renderModBar();
-      if (e.shiftKey) renderModList(); else { const el = ck.closest("[data-mod]"); if (el) el.classList.toggle("checked", ck.checked); }
+      markRows();
       return;
     }
     const unp = t.closest("[data-unpick]");
-    if (unp) { pick(+unp.dataset.unpick, false); renderBulk(); renderModList(); if (MS.checked.size) { renderModBar(); } else renderModBar(); return; }
+    if (unp) { pick(+unp.dataset.unpick, false); renderModBar(); markRows(); return; }
     const vw = t.closest("#mod-views [data-v]");
     if (vw) { MS.view = vw.dataset.v; store.set("modView", MS.view); renderModBar(); renderModList(); return; }
     const pck = t.closest("[data-pcheck]");
-    if (pck) { if (pck.checked) MS.pchecked.add(pck.dataset.pcheck); else MS.pchecked.delete(pck.dataset.pcheck); renderModBar(); return; }
+    if (pck) { if (pck.checked) MS.pchecked.add(pck.dataset.pcheck); else MS.pchecked.delete(pck.dataset.pcheck); renderModBar(); $("#mod-list").classList.toggle("picking", MS.pchecked.size > 0); pck.closest(".pcard").classList.toggle("checked", pck.checked); return; }
     const stag = t.closest("[data-stag]");
     if (stag) { MS.search.tags = MS.search.tags.filter((x) => x !== stag.dataset.stag); runSearch(); return; }
     const wtag = t.closest("[data-wtag]");
     if (wtag) {
       const tg = wtag.dataset.wtag;
       if (MS.tab === "search") { if (!MS.search.tags.includes(tg)) { MS.search.tags.push(tg); runSearch(); } }
-      else { if (!MS.f.wtags.includes(tg)) MS.f.wtags.push(tg); if (MS.f.state === "history") MS.f.state = "all"; renderModBar(); renderModList(); }
+      else { if (!MS.f.wtags.includes(tg)) MS.f.wtags.push(tg); if (MS.f.state === "history") MS.f.state = "all"; if (MS.tab === "presets") setModTab("subs"); else { renderModBar(); renderModList(); } }
       return;
     }
     const mun = t.closest("[data-muntag]");
-    if (mun) { const m = MS.sel && modById(MS.sel.id); if (m) tagMods([m.id], [], [mun.dataset.muntag]); return; }
+    if (mun) { const m = MS.sel && modById(MS.sel.id); if (m) untagMods([m.id], mun.dataset.muntag); return; }
+    const nw = t.closest("[data-news]");
+    if (nw) { modNews(+nw.dataset.news); return; }
     const sub = t.closest("[data-sub]");
     if (sub) { subscribeIds([+sub.dataset.sub]); return; }
     const uns = t.closest("[data-unsub]");
@@ -2304,47 +3224,41 @@
     if (mm) { const m = modById(+mm.dataset.mmenu); const r = mm.getBoundingClientRect(); if (m) modMenu(m, r.left - 210, r.bottom + 4); return; }
     const pm = t.closest("[data-pmenu]");
     if (pm) { const p = presetById(pm.dataset.pmenu); const r = pm.getBoundingClientRect(); if (p) presetMenu(p, r.left - 230, r.bottom + 4); return; }
+    const pp = t.closest("[data-pplay]");
+    if (pp) { const p = presetById(pp.dataset.pplay); if (p) activatePresets([p], true, true); return; }
     const pa = t.closest("[data-pact]");
     if (pa) { const p = presetById(pa.dataset.pact); if (p) activatePresets([p], true); return; }
-    const pad = t.closest("[data-padd]");
-    if (pad) { const p = presetById(pad.dataset.padd); if (p) activatePresets([p], false); return; }
-    const pc = t.closest("[data-pcopy]");
-    if (pc) { const p = presetById(pc.dataset.pcopy); if (p) copyPreset(p, true); return; }
-    const pcode = t.closest("[data-pcode]");
-    if (pcode) { const p = presetById(pcode.dataset.pcode); if (p) copyPreset(p, false); return; }
-    const pex = t.closest("[data-pexport]");
-    if (pex) { api.ExportPresetFile(pex.dataset.pexport).then((ok) => { if (ok) toast("Preset guardado"); }).catch(fail); return; }
-    const pdel = t.closest("[data-pdel]");
-    if (pdel) { const p = presetById(pdel.dataset.pdel); if (p) deletePreset(p); return; }
+    const psh = t.closest("[data-pshare]");
+    if (psh) { const p = presetById(psh.dataset.pshare), r = psh.getBoundingClientRect(); if (p) shareMenu(p, r.right - 330, r.bottom + 4); return; }
+    const pad = t.closest("[data-padd1]");
+    if (pad) { const p = presetById(MS.sel && MS.sel.id); if (p) addToPreset(p, [+pad.dataset.padd1]); return; }
     const prm = t.closest("[data-prm]");
     if (prm) {
       const p = presetById(MS.sel && MS.sel.id);
       if (!p) return;
       if (p.mods.length <= 1) { toast("Un preset necesita al menos un mod: bórralo si ya no lo quieres", "error"); return; }
-      patchPreset(p, { mods: p.mods.filter((x) => x.id !== +prm.dataset.prm) }, true);
+      const x = p.mods.find((x) => x.id === +prm.dataset.prm);
+      if (x) setPresetMods(p, p.mods.filter((y) => y !== x), `«${(MS.pmods.get(x.id) || {}).title || x.title || "Mod " + x.id}» quitado de «${p.name}»`);
       return;
     }
     const pun = t.closest("[data-puntag]");
-    if (pun) { const p = presetById(MS.sel && MS.sel.id); if (p) patchPreset(p, { tags: (p.tags || []).filter((x) => x !== pun.dataset.puntag) }, true); return; }
+    if (pun) { const p = presetById(MS.sel && MS.sel.id); if (p) { const was = copyOf(p), tg = pun.dataset.puntag; patchPreset(p, { tags: (p.tags || []).filter((x) => x !== tg) }, true).then((s) => { if (s) undoToast(`Etiqueta #${tg} quitada`, () => restorePreset(was)); }); } return; }
     const gp = t.closest("[data-goto-preset]");
-    if (gp) { MS.sel = { kind: "preset", id: gp.dataset.gotoPreset }; setModTab("presets"); return; }
+    if (gp) { openCard({ kind: "preset", id: gp.dataset.gotoPreset }, { from: true }); return; }
     const rm = t.closest("[data-rmod]");
     if (rm) {
       const id = +rm.dataset.rmod;
       const prev = MS.sel && MS.info.get(MS.sel.id);
       const found = modById(id) || (prev && prev.required ? prev.required.find((x) => x.id === id) : null);
-      MS.selMod = found || { id, title: "Mod " + id, tags: [], children: [] };
-      MS.sel = { kind: "mod", id };
-      renderModList(); renderModDetail();
-      $("#mod-detail").scrollTop = 0;
+      openCard({ kind: "mod", id }, { from: !!rm.closest("#mod-detail"), mod: found || { id, title: "Mod " + id, tags: [], children: [] } });
       return;
     }
     const act = t.closest("[data-mact]");
     if (act) { modAction(act.dataset.mact, act); return; }
     const row = t.closest("[data-mod]");
-    if (row) { MS.sel = { kind: "mod", id: +row.dataset.mod }; MS.selMod = null; $$("#mod-list [data-mod]").forEach((el) => el.classList.toggle("sel", el === row)); renderModDetail(); $("#mod-detail").scrollTop = 0; return; }
+    if (row) { openCard({ kind: "mod", id: +row.dataset.mod }); return; }
     const card = t.closest("[data-preset]");
-    if (card) { MS.sel = { kind: "preset", id: card.dataset.preset }; $$("#mod-list .pcard").forEach((el) => el.classList.toggle("sel", el === card)); renderModDetail(); $("#mod-detail").scrollTop = 0; }
+    if (card) openCard({ kind: "preset", id: card.dataset.preset });
   }
   for (const id of ["#mod-list", "#mod-detail", "#mod-live", "#mod-filters", "#mod-active", "#mod-actions", "#mod-bulk", "#mod-sortbox", "#mod-views"]) $(id).addEventListener("click", modClick);
   // buscador de la lista de elegidos
@@ -2361,7 +3275,7 @@
   });
   $("#mod-list").addEventListener("dblclick", (e) => {
     const card = e.target.closest("[data-preset]");
-    if (card && !e.target.closest("button,input,label")) { const p = presetById(card.dataset.preset); if (p) activatePresets([p], true); }
+    if (card && !e.target.closest("button,input,label")) { const p = presetById(card.dataset.preset); if (p) activatePresets([p], true, canPlay(p)); }
   });
   // fichas: se guardan al salir de cada campo
   $("#mod-detail").addEventListener("change", (e) => {
@@ -2372,6 +3286,7 @@
     if (e.target.id === "pd-author") patchPreset(p, { author: v });
     if (e.target.id === "pd-from") patchPreset(p, { from: v });
     if (e.target.id === "pd-notes") patchPreset(p, { notes: v });
+    if (e.target.id.startsWith("pd-") && e.target.id !== "pd-tag") e.target.defaultValue = e.target.value; // ya no está a medias
   });
   $("#mod-detail").addEventListener("keydown", (e) => {
     if (["pd-name", "pd-author", "pd-from"].includes(e.target.id) && e.key === "Enter") e.target.blur();
@@ -2384,14 +3299,16 @@
         const m = MS.sel && modById(MS.sel.id);
         if (!m) return;
         if ((m.myTags || []).length >= 8) { toast("Como mucho 8 etiquetas por mod", "error"); return; }
-        tagMods([m.id], [t], []).then(() => { const i = $("#md-tag"); if (i) i.focus(); });
+        e.target.value = "";
+        tagMods([m.id], [t], []).then((ok) => { const i = $("#md-tag"); if (i && !ok && !i.value) i.value = t; focusBack(i); });
         return;
       }
       const p = MS.sel && presetById(MS.sel.id);
       if (!p) return;
       if ((p.tags || []).some((x) => x.toLowerCase() === t.toLowerCase())) { e.target.value = ""; return; }
       if ((p.tags || []).length >= 8) { toast("Como mucho 8 etiquetas", "error"); return; }
-      patchPreset(p, { tags: [...(p.tags || []), t] }, true).then(() => { const i = $("#pd-tag"); if (i) i.focus(); });
+      e.target.value = "";
+      patchPreset(p, { tags: [...(p.tags || []), t] }, true).then((ok) => { const i = $("#pd-tag"); if (i && !ok && !i.value) i.value = t; focusBack(i); });
     }
   });
   // al salir de la ventana (para ir a Steam a jugar, por ejemplo) se suelta la
@@ -2429,6 +3346,7 @@
     for (const m of all) {
       const x = by.get(m.id);
       if (!x || !x.known) continue;
+      mhay.delete(m);
       for (const k of keys) if (x[k] !== undefined && !(k === "author" && !x[k])) m[k] = x[k];
     }
     for (const x of d || []) if (MS.pmods.has(x.id) && x.known) MS.pmods.set(x.id, x);
@@ -2456,16 +3374,18 @@
     if (/\d/.test(pw)) s++;
     if (/[^\w\s]/.test(pw)) s++;
     const lvl = pw.length < 12 ? 0 : Math.min(4, Math.max(1, Math.round(s * 4 / 6)));
-    return { lvl, label: ["Muy corta", "Débil", "Aceptable", "Buena", "Muy buena"][lvl], color: ["#ff8f85", "#ff8f85", "#f0b849", "#62d49c", "#62d49c"][lvl] };
+    return { lvl, label: ["Muy corta", "Débil", "Aceptable", "Buena", "Muy buena"][lvl], color: ["var(--bad)", "var(--bad)", "var(--warn)", "var(--ok)", "var(--ok)"][lvl] };
   }
 
-  let vaultThen = null;
-  function openVault(mode, then) {
+  // then: qué se hace al abrirla; cancel: qué se hace si se cierra la ventana sin abrirla
+  let vaultThen = null, vaultCancel = null;
+  function openVault(mode, then, cancel) {
     if (mode === "create" && S.vault.damaged) { // hay bóveda, pero no se puede leer: no se crea otra encima
       if (!S.vault.rescue) { toast("No se puede leer la bóveda: " + S.vault.damaged + ". No se ha borrado nada: el archivo sigue en la carpeta de datos.", "error"); return; }
       mode = "rescue";
     }
     vaultThen = then || null;
+    vaultCancel = cancel || null;
     const m = $("#m-vault"), f = $("#mv-form"), go = $("#mv-go");
     m.dataset.mode = mode;
     go.className = "btn primary sm";
@@ -2478,7 +3398,7 @@
       go.textContent = "Crear bóveda";
       if (S.vault.rescue) {
         f.insertAdjacentHTML("afterbegin", `<div class="warn-box" style="margin-bottom:14px">Hay una copia de una bóveda anterior en este PC. <button type="button" class="btn ghost xs" id="mv-rescue">Recuperarla</button></div>`);
-        $("#mv-rescue").onclick = () => openVault("rescue", vaultThen);
+        $("#mv-rescue").onclick = () => openVault("rescue", vaultThen, vaultCancel);
       }
     } else if (mode === "unlock") {
       $("#mv-title").textContent = "Abrir la bóveda";
@@ -2507,7 +3427,7 @@
       $("#mv-strt").textContent = a.value ? s.label + (a.value.length < 12 ? ` · faltan ${12 - a.value.length} caracteres` : "") : "Al menos 12 caracteres. Mejor una frase larga que no uses en otro sitio.";
     });
     m.hidden = false;
-    setTimeout(() => ($("#mv-o") || a).focus(), 50);
+    focusSoon(() => $("#mv-o") || a);
   }
 
   async function submitVault(e) {
@@ -2530,6 +3450,7 @@
       else if (mode === "change") S.vault = await api.VaultChangeMaster(val("#mv-o"), a);
       else if (mode === "destroy") S.vault = await api.VaultDestroy(a);
       m.hidden = true;
+      vaultCancel = null;
       S.secrets.clear(); S.reveal.clear();
       renderVaultBtn();
       toast({ create: "Bóveda creada", rescue: "Bóveda recuperada", unlock: "Bóveda abierta", change: "Contraseña maestra cambiada", destroy: "Bóveda borrada" }[mode]);
@@ -2602,7 +3523,7 @@
     secretOrig = secretValues();
     $("#ms-clear").hidden = !(e.password || e.email || e.emailPassword || e.recovery || e.notes);
     $("#m-secret").hidden = false;
-    setTimeout(() => $("#ms-pass").focus(), 50);
+    focusSoon(() => $("#ms-pass"));
   }
   let secretOrig = "";
   const secretValues = () => JSON.stringify(["#ms-pass", "#ms-email", "#ms-epass", "#ms-rec", "#ms-notes"].map((i) => $(i).value));
@@ -2614,15 +3535,22 @@
     fieldErr($("#ms-pass"), spaceHint($("#ms-pass").value), true);
     return ok;
   }
-  async function saveSecret(ev, clear) {
+  // escribir aquí cuenta como usar la bóveda: que no se cierre a medias
+  let touched = 0;
+  $("#m-secret").addEventListener("input", () => {
+    if (Date.now() - touched < 20000 || !S.vault.unlocked) return;
+    touched = Date.now();
+    api.VaultTouch().then((v) => { S.vault = v; }).catch(() => { });
+  });
+  async function saveSecret(ev, clear, sure) {
     if (ev) ev.preventDefault();
     const a = secretFor;
     if (!a) return;
-    if (clear && !(await confirmBox("¿Borrar sus datos de acceso?", `<p>Se borrarán la contraseña, el correo, el código de recuperación y las notas privadas de <b>${esc(display(a))}</b>.</p>`, "Borrar", true))) return;
+    if (clear && !sure && !(await confirmBox("¿Borrar sus datos de acceso?", `<p>Se borrarán la contraseña, el correo, el código de recuperación y las notas privadas de <b>${esc(display(a))}</b>.</p>`, "Borrar", true))) return;
     if (!clear && !secretCheck()) { shake($("#m-secret")); return; }
     if (!clear && secretValues() === secretOrig) { secretOrig = ""; $("#m-secret").hidden = true; return; }
     const e = clear ? {} : { password: $("#ms-pass").value, email: $("#ms-email").value.trim(), emailPassword: $("#ms-epass").value, recovery: $("#ms-rec").value.trim().toUpperCase(), notes: $("#ms-notes").value };
-    if (!clear && !e.password && !e.email && !e.emailPassword && !e.recovery && !e.notes && secretOrig.replace(/[\[\]",]/g, "") !== "") {
+    if (!clear && !sure && !e.password && !e.email && !e.emailPassword && !e.recovery && !e.notes && secretOrig.replace(/[\[\]",]/g, "") !== "") {
       if (!(await confirmBox("¿Dejarla sin datos?", `<p>Has vaciado todos los campos: se borrará lo que había guardado de <b>${esc(display(a))}</b>.</p>`, "Borrar", true))) return;
     }
     try {
@@ -2632,11 +3560,21 @@
       $("#m-secret").hidden = true;
       toast(clear || (!e.password && !e.email && !e.recovery && !e.notes && !e.emailPassword) ? "Datos de acceso borrados" : "Guardado en la bóveda");
       await loadAccounts();
-    } catch (err) { toast(errText(err), "error"); }
+    } catch (err) {
+      const msg = errText(err);
+      if (!/cerrada/i.test(msg)) { toast(msg, "error"); return; }
+      // se ha cerrado mientras se escribía: se abre y se sigue donde estaba, sin perder nada
+      const back = () => { $("#m-secret").hidden = false; };
+      $("#m-secret").hidden = true;
+      openVault("unlock", () => { back(); saveSecret(null, clear, true); }, back);
+    }
   }
 
   // ---------- añadir / olvidar ----------
-  function openAdd() {
+  function openAdd(why) {
+    const lead = $("#m-add .lead");
+    lead.dataset.normal = lead.dataset.normal || lead.textContent;
+    lead.textContent = typeof why === "string" ? why : lead.dataset.normal;
     $("#ma-name").value = "";
     $("#ma-pass").value = "";
     clearErrs($("#m-add"));
@@ -2645,7 +3583,7 @@
     $("#ma-note").textContent = !v.exists ? "La contraseña se guardará cifrada: primero te pediré crear la bóveda." : !v.unlocked ? "Para guardar la contraseña te pediré abrir la bóveda." : "La contraseña se guarda cifrada en la bóveda.";
     wireEyes($("#m-add"));
     $("#m-add").hidden = false;
-    setTimeout(() => $("#ma-name").focus(), 50);
+    focusSoon(() => $("#ma-name"));
   }
   // addCheck comprueba el formulario de añadir y dice qué cuenta sería
   function addCheck() {
@@ -2676,9 +3614,11 @@
         await loadAccounts();
         const a = S.accounts.find((x) => x.key === name.toLowerCase());
         if (a) {
-          S.accFilter = "all";
-          selectAccount(a.key, true);
+          clearAccFilters(); // que se vea, aunque hubiera una búsqueda puesta
+          S.accSel = "";
+          selectAccount(a.key);
           renderAccounts();
+          selectAccount(a.key, true);
           if (andEnter) switchTo(a);
           else toast(res && res.restored ? `${display(a)} vuelve a la lista` : `${name} guardada`);
         }
@@ -2686,29 +3626,34 @@
     };
     if (pass && !S.vault.unlocked) {
       $("#m-add").hidden = true;
-      openVault(S.vault.exists ? "unlock" : "create", doIt);
+      openVault(S.vault.exists ? "unlock" : "create", doIt, () => {
+        $("#ma-note").textContent = "No se ha guardado nada todavía: abre la bóveda para guardar la contraseña, o borra la contraseña para guardar solo la cuenta.";
+        $("#m-add").hidden = false;
+      });
       return;
     }
     doIt();
   }
 
   let forgetFor = null;
-  function openForget(a) {
+  function openForget(a, o) { // o: las opciones que ya se habían elegido
     forgetFor = a;
+    const kept = a.hasSecret && S.vault.exists;
     $("#mf-title").textContent = "¿Olvidar " + display(a) + "?";
     $("#mf-text").innerHTML = a.inSteam
       ? `Se quitará de la lista de TurboGAMES. Como Steam la sigue recordando, si no marcas la primera opción quedará en «Ocultas».`
-      : `Se quitará de la lista de TurboGAMES.`;
+      : `Se quitará de la lista de TurboGAMES.${kept ? " Si no borras sus datos de la bóveda, quedará en «Ocultas» para que puedas volver a ellos." : ""}`;
     $("#mf-steam-row").hidden = !a.inSteam;
-    $("#mf-steam").checked = false;
-    $("#mf-vault-row").hidden = !(a.hasSecret && S.vault.exists);
-    $("#mf-vault").checked = a.hasSecret && S.vault.exists;
+    $("#mf-steam").checked = !!(o && o.steam);
+    $("#mf-vault-row").hidden = !kept;
+    $("#mf-vault").checked = kept && !!(o && o.vault);
     const note = () => {
+      $("#mf-lose").hidden = !$("#mf-vault").checked || $("#mf-vault-row").hidden;
       const on = $("#mf-steam").checked && S.steam.running;
       $("#mf-note").hidden = !on;
       $("#mf-note").innerHTML = on ? `Steam se cerrará un momento para olvidarla y volverá a abrirse${a.active ? ", sin entrar en ninguna cuenta (es la que está abierta ahora)" : ""}.${S.steam.runningApp ? " <b>También se cerrará el juego que tienes abierto.</b>" : ""}` : "";
     };
-    $("#mf-steam").onchange = note;
+    $("#mf-steam").onchange = $("#mf-vault").onchange = note;
     note();
     $("#m-forget").hidden = false;
   }
@@ -2716,14 +3661,15 @@
     const a = forgetFor;
     if (!a) return;
     const o = { steam: a.inSteam && $("#mf-steam").checked, vault: a.hasSecret && S.vault.exists && $("#mf-vault").checked };
-    if (o.vault && !S.vault.unlocked) { $("#m-forget").hidden = true; openVault("unlock", () => { openForget(a); }); return; }
+    if (o.vault && !S.vault.unlocked) { $("#m-forget").hidden = true; const back = () => openForget(a, o); openVault("unlock", back, back); return; }
     if (o.steam && (S.switching || S.steam.switching)) { toast("Espera a que termine el cambio de cuenta", "error"); return; }
     const btn = $("#mf-go");
     btn.classList.add("busy");
     try {
       await api.ForgetAccount(a.name, o);
       $("#m-forget").hidden = true;
-      toast(o.steam ? `Steam ha olvidado ${display(a)}` : a.inSteam ? `${display(a)} está ahora en «Ocultas»` : `${display(a)} olvidada`);
+      const kept = a.hasSecret && S.vault.exists && !o.vault;
+      toast(o.steam ? `Steam ha olvidado ${display(a)}${kept ? ". Está en «Ocultas»: su contraseña sigue en la bóveda" : ""}` : a.inSteam || kept ? `${display(a)} está ahora en «Ocultas»` : `${display(a)} olvidada`);
       S.secrets.delete(a.key);
       await loadAccounts();
     } catch (e) { toast(errText(e), "error"); }
@@ -2758,7 +3704,7 @@
       const obs = new MutationObserver(() => { if (m.hidden) finish("no"); });
       obs.observe(m, { attributes: true, attributeFilter: ["hidden"] });
       m.hidden = false;
-      setTimeout(() => go.focus(), 50);
+      focusSoon(() => go);
     });
   }
   async function confirmBox(title, html, okLabel, danger) {
@@ -2816,41 +3762,46 @@
   document.addEventListener("focusout", (e) => { if (e.target.matches && e.target.matches(".pw input")) capsHint(e.target, false); });
 
   // ---------- ajustes ----------
-  let pendingDir = null;
   function openSettings() {
     const s = S.settings;
-    pendingDir = s.steamDir || "";
-    const drawDir = () => {
-      $("#s-dir").textContent = pendingDir || (S.steam.found ? S.steam.dir + " (automática)" : "No encontrada");
-      $("#s-dir-auto").hidden = !pendingDir;
-    };
     drawDir();
-    $("#s-dir-pick").onclick = async () => { try { const d = await api.PickSteamDir(); if (d) { pendingDir = d; drawDir(); } } catch (e) { toast(errText(e), "error"); } };
-    $("#s-dir-auto").onclick = () => { pendingDir = ""; drawDir(); };
     $("#s-silent").checked = !!s.startSilent;
     $("#s-confirm").checked = s.confirmSwitch !== false;
     $("#s-wsauto").checked = !s.workshopManual;
+    $("#s-taskbar").checked = !!s.taskbarAccounts;
     setSeg("#s-after", s.afterSwitch || "nada");
     setSeg("#s-lock", String(s.lockMinutes || 5));
     setSeg("#s-clip", String(s.clipSeconds || 20));
     $("#s-ver").textContent = "TurboGAMES " + (S.version || "");
+    $("#s-saved").classList.remove("on");
     $("#m-settings").hidden = false;
+  }
+  function drawDir() {
+    const dir = S.settings.steamDir || "";
+    $("#s-dir").textContent = dir || (S.steam.found ? S.steam.dir + " (automática)" : "No encontrada");
+    $("#s-dir-auto").hidden = !dir;
   }
   function setSeg(sel, v) { $$(sel + " button").forEach((b) => b.classList.toggle("on", b.dataset.v === v)); }
   const segVal = (sel) => { const b = $(sel + " button.on"); return b ? b.dataset.v : ""; };
-  async function saveSettings() {
-    const s = { steamDir: pendingDir || "", startSilent: $("#s-silent").checked, confirmSwitch: $("#s-confirm").checked, workshopManual: !$("#s-wsauto").checked, afterSwitch: segVal("#s-after"), lockMinutes: +segVal("#s-lock"), clipSeconds: +segVal("#s-clip") };
+  // cada ajuste se guarda al tocarlo; si no se puede, vuelve a como estaba y se dice
+  async function saveSettings(patch) {
+    const s = { ...S.settings, startSilent: $("#s-silent").checked, confirmSwitch: $("#s-confirm").checked, workshopManual: !$("#s-wsauto").checked, taskbarAccounts: $("#s-taskbar").checked, afterSwitch: segVal("#s-after"), lockMinutes: +segVal("#s-lock"), clipSeconds: +segVal("#s-clip"), ...patch };
+    s.steamDir = s.steamDir || "";
+    const moved = s.steamDir !== (S.settings.steamDir || "");
     try {
       S.steam = await api.SaveSettings(s);
       S.settings = s;
-      $("#m-settings").hidden = true;
-      toast("Ajustes guardados");
-      setView(S.view);
-      await refreshVault();
-      await loadAccounts();
-      if (S.games) ensureGames(true);
-    } catch (e) { toast(errText(e), "error"); }
+      $("#s-saved").classList.add("on");
+      savedSettings();
+    } catch (e) { toast(errText(e), "error"); openSettings(); return; }
+    if (!moved) { refreshVault(); return; }
+    drawDir();
+    S.games = null; gameMap.clear(); gameEls.clear();
+    setView(S.view);
+    await loadAccounts();
+    ensureGames(true);
   }
+  const savedSettings = debounce(() => $("#s-saved").classList.remove("on"), 1400);
 
   // ---------- menú contextual ----------
   function showMenu(items, x, y) {
@@ -2858,7 +3809,7 @@
     m.innerHTML = items.map((it, i) => {
       if (it === "-") return "<hr>";
       if (it.head) return `<div class="ch">${esc(it.head)}</div>`;
-      return `<button data-i="${i}" class="${it.danger ? "danger" : ""}"${it.disabled ? " disabled" : ""}>${it.html || ic(it.icon) + esc(it.label)}</button>`;
+      return `<button data-i="${i}" class="${it.danger ? "danger" : ""}${it.desc ? " two" : ""}"${it.disabled ? " disabled" : ""}>${it.html || ic(it.icon) + (it.desc ? `<span>${esc(it.label)}<small>${esc(it.desc)}</small></span>` : esc(it.label))}</button>`;
     }).join("");
     m.hidden = false;
     const r = m.getBoundingClientRect();
@@ -2875,11 +3826,12 @@
   const closeMenu = () => { $("#ctx").hidden = true; };
 
   // ---------- avisos ----------
-  function toast(text, kind = "ok", secs) {
+  // act pone un botón en el aviso ({ label, fn }): «Deshacer», «Reintentar»…
+  function toast(text, kind = "ok", secs, act) {
     const el = document.createElement("div");
     el.className = "toast " + kind;
-    el.innerHTML = ic(kind === "error" ? "alert" : kind === "secret" ? "lock" : "check") + `<span>${esc(sinJerga(text))}</span>`;
-    let dur = kind === "error" ? 6000 : 2800;
+    el.innerHTML = ic(kind === "error" ? "alert" : kind === "secret" ? "lock" : kind === "wait" ? "clock" : "check") + `<span>${esc(sinJerga(text))}</span>${act ? `<button class="tact">${esc(act.label)}</button>` : ""}`;
+    let dur = act ? 8000 : kind === "error" ? 6000 : 2800;
     if (kind === "secret" && secs) {
       dur = Math.min(secs, 8) * 1000;
       const bar = document.createElement("i");
@@ -2887,8 +3839,26 @@
       bar.animate([{ transform: "scaleX(1)" }, { transform: "scaleX(0)" }], { duration: dur, easing: "linear", fill: "forwards" });
       el.appendChild(bar);
     }
+    const bye = () => { if (el.gone) return; el.gone = true; el.classList.add("out"); setTimeout(() => el.remove(), 260); if (act && act.end) act.end(); };
+    if (act) el.querySelector(".tact").onclick = () => { bye(); act.fn(); };
     $("#toasts").appendChild(el);
-    setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 260); }, dur);
+    // con el ratón encima no se va: da tiempo a pulsar el botón
+    let t = setTimeout(bye, dur);
+    if (act) { el.onmouseenter = () => clearTimeout(t); el.onmouseleave = () => { t = setTimeout(bye, 2500); }; }
+    return bye;
+  }
+  // lo último que se ha quitado se puede deshacer con el botón del aviso o con Ctrl+Z
+  let undo = null;
+  function undoToast(text, fn) {
+    if (undo) undo.close();
+    const u = {};
+    const run = async () => {
+      if (undo === u) undo = null;
+      try { await fn(); } catch (e) { toast(errText(e), "error"); }
+    };
+    u.close = toast(text, "ok", 0, { label: "Deshacer", fn: run, end: () => { if (undo === u) undo = null; } });
+    u.run = () => { undo = null; u.close(); run(); };
+    undo = u;
   }
   window.avisar = (t) => toast(t, "error");
 
@@ -2904,7 +3874,7 @@
   // ---------- carga ----------
   async function loadAccounts() {
     try { S.accounts = await api.Accounts() || []; }
-    catch (e) { toast("No se pudieron leer las cuentas: " + errText(e), "error"); }
+    catch (e) { toast("No se pudieron leer las cuentas: " + errText(e), "error", 0, { label: "Reintentar", fn: loadAccounts }); }
     renderAccounts();
     renderPills();
     if (S.view === "games" && S.games) { renderGameAccSelect(); renderGameDetail(); }
@@ -2931,28 +3901,39 @@
   $$("#nav button").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
 
   // buscadores
-  for (const [id, key, render] of [["acc-q", "accQ", () => renderAccounts()], ["game-q", "gameQ", () => renderGames()]]) {
+  for (const [id, key, render] of [["acc-q", "accQ", () => renderAccounts()], ["game-q", "gameQ", () => renderGames(true)]]) {
     const inp = $("#" + id);
-    const r = debounce(render, 60);
+    // al buscar otra cosa se empieza por arriba: el primero que sale suele ser el bueno
+    const r = debounce(() => { $(id === "game-q" ? "#game-scroll" : "#acc-scroll").scrollTop = 0; render(); }, 60);
     inp.addEventListener("input", () => { S[key] = inp.value; inp.parentElement.classList.toggle("has", !!inp.value); r(); });
-    inp.addEventListener("keydown", (e) => { if (e.key === "Escape" && inp.value) { e.stopPropagation(); inp.value = ""; S[key] = ""; inp.parentElement.classList.remove("has"); render(); } });
+    inp.addEventListener("keydown", (e) => { if (e.key === "Escape" && inp.value) { e.stopPropagation(); inp.value = ""; S[key] = ""; inp.parentElement.classList.remove("has"); render(); }
+      // de buscar a la lista sin coger el ratón: desde ahí, flechas para moverse e Intro para abrir
+      if ((e.key === "Enter" || e.key === "ArrowDown") && !e.isComposing) { e.preventDefault(); e.stopPropagation(); render(); inp.blur(); }
+    });
   }
-  $$("[data-clear]").forEach((b) => b.addEventListener("click", () => { const i = $("#" + b.dataset.clear); i.value = ""; i.dispatchEvent(new Event("input")); i.focus(); }));
+  $$("[data-clear]").forEach((b) => b.addEventListener("click", () => { const i = $("#" + b.dataset.clear); i.value = ""; i.dispatchEvent(new Event("input")); i.focus(); if (i.id === "mod-q" && !MS.home && MS.tab === "search" && MS.search.q) runSearch(); }));
 
-  $("#acc-filter").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; S.accFilter = b.dataset.v; store.set("accFilter", S.accFilter); renderAccounts(); });
+  $("#acc-filter").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; S.accFilter = b.dataset.v; renderAccounts(); });
+  $("#acc-more").addEventListener("click", () => { showAccOpts(!S.accOpen); if (S.accOpen && S.accounts.length <= MANY) $("#acc-q").focus(); });
+  $("#acc-clear").addEventListener("click", () => { clearAccFilters(); renderAccounts(); });
+  $("#acc-nosteam").addEventListener("click", (e) => { if (e.target.closest("[data-act]")) { S.onlyAccounts = false; setView(S.view); } });
+  $("#ns-accounts").addEventListener("click", () => { S.onlyAccounts = true; setView("accounts"); loadAccounts(); });
+  $("#game-more").addEventListener("click", () => { S.gameOpen = !S.gameOpen; renderGames(); });
+  $("#game-clear").addEventListener("click", () => { clearGameFilters(); renderGames(); });
   $("#acc-tag").addEventListener("change", (e) => { S.accTag = e.target.value; renderAccounts(); });
   $("#acc-sort").addEventListener("change", (e) => { S.accSort = e.target.value; store.set("accSort", S.accSort); renderAccounts(); });
-  $("#acc-add").addEventListener("click", openAdd);
-  $("#game-filter").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; S.gameFilter = b.dataset.v; store.set("gameFilter", S.gameFilter); renderGames(); });
+  $("#acc-add").addEventListener("click", () => openAdd());
+  $("#game-filter").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; S.gameFilter = b.dataset.v; renderGames(); });
   $("#game-acc").addEventListener("change", (e) => { S.gameAcc = e.target.value; renderGames(); });
   $("#game-sort").addEventListener("change", (e) => { S.gameSort = e.target.value; store.set("gameSort", S.gameSort); renderGames(); });
-  $("#game-tag").addEventListener("change", (e) => { S.gameTag = e.target.value; store.set("gameTag", S.gameTag); renderGames(); });
+  $("#game-tag").addEventListener("change", (e) => { S.gameTag = e.target.value; renderGames(); });
 
   // tarjetas de cuenta
   const grid = $("#acc-grid");
   grid.addEventListener("click", (e) => {
     const add = e.target.closest("[data-act=add]");
     if (add) { openAdd(); return; }
+    if (e.target.closest("[data-act=acc-clear]")) { clearAccFilters(); renderAccounts(); return; }
     const card = e.target.closest(".acc[data-key]");
     if (!card) return;
     const a = accByKey(card.dataset.key);
@@ -2960,6 +3941,42 @@
     if (act && act.dataset.act === "switch") { selectAccount(a.key); switchTo(a); return; }
     if (act && act.dataset.act === "menu") { const r = act.getBoundingClientRect(); selectAccount(a.key); accMenu(a, r.left - 200, r.bottom + 4); return; }
     selectAccount(a.key);
+  });
+  // arrastrar una tarjeta la cambia de sitio
+  let drag = null; // { key } de una cuenta, o { mod } de un mod
+  const unmark = () => $$(".drop-a, .drop-b, .drop-in").forEach((el) => el.classList.remove("drop-a", "drop-b", "drop-in"));
+  document.addEventListener("dragend", () => { drag = null; unmark(); $("#mod-tray").hidden = true; $$(".dragging").forEach((el) => el.classList.remove("dragging")); });
+  grid.addEventListener("dragstart", (e) => {
+    const card = e.target.closest(".acc[data-key]");
+    if (!card || S.accFilter !== "all" || S.accTag || S.accQ) { e.preventDefault(); return; }
+    drag = { key: card.dataset.key };
+    e.dataTransfer.setData("text/plain", card.dataset.key);
+    e.dataTransfer.effectAllowed = "move";
+    card.classList.add("dragging");
+  });
+  // en qué lado de qué tarjeta cae
+  function accDrop(e) {
+    const card = e.target.closest(".acc[data-key]");
+    if (!card) return null;
+    const r = card.getBoundingClientRect();
+    return { card, after: e.clientX > r.left + r.width / 2 };
+  }
+  grid.addEventListener("dragover", (e) => {
+    if (!drag || !drag.key) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const d = accDrop(e);
+    unmark();
+    if (d && d.card.dataset.key !== drag.key) d.card.classList.add(d.after ? "drop-b" : "drop-a");
+  });
+  grid.addEventListener("drop", (e) => {
+    if (!drag || !drag.key) return;
+    e.preventDefault();
+    const d = accDrop(e), key = drag.key;
+    unmark(); drag = null;
+    if (!d || d.card.dataset.key === key) return;
+    const keys = visibleAccounts().map((a) => a.key).filter((k) => k !== key);
+    moveAcc(key, keys.indexOf(d.card.dataset.key) + (d.after ? 1 : 0));
   });
   grid.addEventListener("dblclick", (e) => {
     const card = e.target.closest(".acc[data-key]");
@@ -2990,43 +4007,42 @@
     if (rv) {
       const k = a.key + ":" + rv.dataset.reveal;
       if (S.reveal.has(k)) S.reveal.delete(k); else S.reveal.add(k);
-      api.VaultTouch().then((v) => { S.vault = v; });
+      clearTimeout(revealTimer);
+      revealTimer = setTimeout(coverSecrets, 30000); // que no se quede a la vista
+      api.VaultTouch().then((v) => { S.vault = v; }).catch(() => { });
       $("#d-access").innerHTML = accessHTML(a, S.secrets.get(a.key) || {});
       return;
     }
     const un = e.target.closest("[data-untag]");
     if (un) {
       const tags = (a.tags || []).filter((t) => t !== un.dataset.untag);
-      if (await patchAccount(a, { tags })) { renderAccDetail(); renderAccounts(); }
+      const was = a.tags;
+      if (await patchAccount(a, { tags })) { renderAccDetail(); renderAccounts(); undoToast(`Etiqueta #${un.dataset.untag} quitada`, async () => { if (await patchAccount(a, { tags: was })) renderAccounts(); }); }
       return;
     }
     const pl = e.target.closest("[data-play]");
-    if (pl) { const g = S.games && S.games.games.find((x) => x.appid === +pl.dataset.play); if (g) playGame(g, a); return; }
+    if (pl) { const g = S.games && gameById(+pl.dataset.play); if (g) playGame(g, a); return; }
     const gi = e.target.closest("[data-game]");
-    if (gi) { S.gameSel = +gi.dataset.game; S.gameAcc = a.key; setView("games"); renderGames(); return; }
+    if (gi) { showGames(a, +gi.dataset.game); return; }
     const act = e.target.closest("[data-act]");
     if (!act) return;
     switch (act.dataset.act) {
       case "switch": switchTo(a); break;
-      case "offline": switchTo(a, { offline: true }); break;
       case "open-steam": openSteam(); break;
       case "menu": { const r = act.getBoundingClientRect(); accMenu(a, r.left - 200, r.bottom + 4); break; }
       case "vault-create": openVault("create", () => editSecret(a)); break;
       case "vault-unlock": openVault("unlock"); break;
+      case "vault-rescue": openVault("rescue"); break;
       case "secret": editSecret(a); break;
-      case "profile": openProfile(a); break;
-      case "copy-id": api.CopyText(a.steamId).then(() => toast("SteamID copiado")); break;
-      case "hide": setHidden(a, true); break;
-      case "unhide": setHidden(a, false); break;
-      case "forget": openForget(a); break;
-      case "all-games": S.gameAcc = a.key; setView("games"); renderGames(); break;
+      case "copy-id": api.CopyText(a.steamId).then(() => toast("SteamID copiado")).catch(fail); break;
+      case "all-games": showGames(a); break;
     }
   });
   det.addEventListener("change", async (e) => {
     const a = accByKey(S.accSel);
     if (!a) return;
     if (e.target.id === "d-alias") { if (await patchAccount(a, { alias: e.target.value.trim() })) { $(".d-id h2").textContent = display(a); renderAccounts(); } }
-    if (e.target.id === "d-notes") { if (await patchAccount(a, { notes: e.target.value })) renderAccountsSoon(); }
+    if (e.target.id === "d-notes") { if (await patchAccount(a, { notes: e.target.value })) { e.target.defaultValue = a.notes; renderAccountsSoon(); } }
   });
   det.addEventListener("keydown", async (e) => {
     const a = accByKey(S.accSel);
@@ -3043,14 +4059,14 @@
       if (/[\s,#]/.test(t)) { say("Sin espacios, comas ni #: usa una palabra o guiones"); return; }
       say("");
       const tags = [...(a.tags || []), t];
-      if (await patchAccount(a, { tags })) {
-        await loadAccounts();
-        const i = $("#d-tag"); if (i) i.focus();
-      }
+      e.target.value = "";
+      if (await patchAccount(a, { tags })) await loadAccounts();
+      else { const i = $("#d-tag"); if (i && !i.value) i.value = t; }
+      focusBack($("#d-tag"));
     }
-    if (e.target.id === "d-tag" && e.key === "Backspace" && !e.target.value && (a.tags || []).length) {
+    if (e.target.id === "d-tag" && e.key === "Backspace" && !e.repeat && !e.target.value && (a.tags || []).length) {
       const tags = a.tags.slice(0, -1);
-      if (await patchAccount(a, { tags })) { await loadAccounts(); const i = $("#d-tag"); if (i) i.focus(); }
+      if (await patchAccount(a, { tags })) { await loadAccounts(); focusBack($("#d-tag")); }
     }
   });
   const renderAccountsSoon = debounce(() => { const keep = document.activeElement && document.activeElement.id; if (!keep || !keep.startsWith("d-")) renderAccounts(); }, 400);
@@ -3058,58 +4074,62 @@
   // juegos
   const ggrid = $("#game-grid");
   ggrid.addEventListener("click", (e) => {
+    if (e.target.closest("[data-act=game-clear]")) { clearGameFilters(); renderGames(); return; }
     const card = e.target.closest(".game[data-appid]");
     if (!card) return;
-    const g = S.games.games.find((x) => x.appid === +card.dataset.appid);
+    const g = gameById(+card.dataset.appid);
     if (e.target.closest("[data-play]")) { selectGame(g.appid); playGame(g); return; }
     selectGame(g.appid);
   });
   ggrid.addEventListener("dblclick", (e) => {
     const card = e.target.closest(".game[data-appid]");
-    if (!card) return;
-    const g = S.games.games.find((x) => x.appid === +card.dataset.appid);
+    if (!card || e.target.closest("[data-play]")) return; // ▶ ya lo ha abierto con el primer clic
+    const g = gameById(+card.dataset.appid);
     if (g) playGame(g);
   });
   ggrid.addEventListener("contextmenu", (e) => {
     const card = e.target.closest(".game[data-appid]");
     if (!card) return;
     e.preventDefault();
-    const g = S.games.games.find((x) => x.appid === +card.dataset.appid);
+    const g = gameById(+card.dataset.appid);
     selectGame(g.appid);
     gameMenu(g, e.clientX, e.clientY);
   });
   $("#game-detail").addEventListener("click", (e) => {
-    const g = S.games && S.games.games.find((x) => x.appid === S.gameSel);
+    const g = gameById(S.gameSel);
     if (!g) return;
     const pa = e.target.closest("[data-play-as]");
     if (pa) { playGame(g, accByKey(pa.dataset.playAs)); return; }
+    const sr = e.target.closest("[data-star]");
+    if (sr) { starAccount(g, sr.dataset.star); return; }
     const act = e.target.closest("[data-act]");
     if (!act) return;
     const r = act.getBoundingClientRect();
     const fail = (err) => toast(errText(err), "error");
     switch (act.dataset.act) {
       case "play": playGame(g); break;
-      case "play-menu": playAsMenu(g, r.left - 210, r.bottom + 4); break;
       case "game-menu": gameMenu(g, r.left - 210, r.bottom + 4); break;
       case "folder": api.OpenFolder(g.dir).catch(fail); break;
-      case "steam-lib": api.SteamURL("steam://nav/games/details/" + g.appid).catch(fail); break;
-      case "store": rt.BrowserOpenURL("https://store.steampowered.com/app/" + g.appid); break;
-      case "verify": api.SteamURL("steam://validate/" + g.appid).then(() => toast("Steam está verificando los archivos")).catch(fail); break;
-      case "install": playGame(g); break;
+      case "verify": steamURL("validate/" + g.appid, "Steam está verificando los archivos"); break;
+      case "uninstall": steamURL("uninstall/" + g.appid, "Steam te preguntará si quieres desinstalarlo"); break;
       case "mods": openModGame(g.appid, "subs"); break;
     }
   });
   $("#game-detail").addEventListener("click", async (e) => {
-    const g = S.games && S.games.games.find((x) => x.appid === S.gameSel);
+    const g = gameById(S.gameSel);
     if (!g) return;
     const un = e.target.closest("[data-guntag]");
-    if (un) { await setGameTags(g, (g.tags || []).filter((t) => t !== un.dataset.guntag)); return; }
+    if (un) {
+      const was = g.tags, t = un.dataset.guntag;
+      if (await setGameTags(g, (g.tags || []).filter((x) => x !== t))) undoToast(`Etiqueta #${t} quitada`, () => setGameTags(g, was));
+      return;
+    }
     const co = e.target.closest("[data-gcoll]");
-    if (co) { S.gameTag = "c:" + co.dataset.gcoll; store.set("gameTag", S.gameTag); renderGames(); }
+    if (co) { S.gameTag = "c:" + co.dataset.gcoll; S.gameOpen = true; renderGames(); }
   });
   $("#game-detail").addEventListener("keydown", async (e) => {
     if (e.target.id !== "g-tag") return;
-    const g = S.games && S.games.games.find((x) => x.appid === S.gameSel);
+    const g = gameById(S.gameSel);
     if (!g) return;
     const say = (m) => { const el = $("#g-tag-err"); if (el) el.textContent = m; };
     if (e.key === "Enter" || e.key === ",") {
@@ -3119,17 +4139,20 @@
       if ((g.tags || []).some((x) => x.toLowerCase() === t.toLowerCase())) { say("Ya tiene esa etiqueta"); return; }
       if ((g.tags || []).length >= 8) { say("Como mucho 8 etiquetas por juego"); return; }
       if (/[\s,#]/.test(t)) { say("Sin espacios, comas ni #: usa una palabra o guiones"); return; }
-      await setGameTags(g, [...(g.tags || []), t]);
+      e.target.value = "";
+      if (!(await setGameTags(g, [...(g.tags || []), t]))) { const i = $("#g-tag"); if (i && !i.value) i.value = t; }
     }
-    if (e.key === "Backspace" && !e.target.value && (g.tags || []).length) await setGameTags(g, g.tags.slice(0, -1));
+    if (e.key === "Backspace" && !e.repeat && !e.target.value && (g.tags || []).length) await setGameTags(g, g.tags.slice(0, -1));
   });
   async function setGameTags(g, tags) {
     try {
       g.tags = await api.SetGameTags(g.appid, tags);
+      S.gamesRaw = "";
       renderGames();
       const s = $("#g-saved"); if (s) { s.classList.add("on"); setTimeout(() => s.classList.remove("on"), 1400); }
-      const i = $("#g-tag"); if (i) i.focus();
-    } catch (err) { toast(errText(err), "error"); }
+      focusBack($("#g-tag"));
+      return true;
+    } catch (err) { toast(errText(err), "error"); return false; }
   }
 
   // modales
@@ -3142,10 +4165,16 @@
     }
     if (m.id === "m-secret") secretOrig = "";
     m.hidden = true;
+    if (m.id === "m-vault") { const back = vaultCancel; vaultThen = vaultCancel = null; if (back) back(); }
+  }
+  // un clic fuera cierra la ventana solo si no hay nada escrito en ella
+  function clickOutside(m) {
+    const typed = m.id !== "m-secret" && $$("input:not([type=checkbox]), textarea", m).some((i) => i.value && !i.disabled && i.getClientRects().length);
+    if (typed) shake(m); else closeModal(m);
   }
   const topModal = () => $$(".modal").filter((m) => !m.hidden).pop();
   $$(".modal").forEach((m) => {
-    m.addEventListener("mousedown", (e) => { if (e.target === m) closeModal(m); });
+    m.addEventListener("mousedown", (e) => { if (e.target === m && e.detail < 2) clickOutside(m); }); // el segundo clic de un doble clic no cuenta
     $$("[data-close]", m).forEach((b) => b.addEventListener("click", () => closeModal(m)));
   });
   $("#mv-form").addEventListener("submit", submitVault);
@@ -3159,8 +4188,10 @@
   for (const id of ["#ms-email", "#ms-rec", "#ms-epass", "#ms-pass"]) $(id).addEventListener("input", debounce(secretCheck, 300));
   $("#ms-rec").addEventListener("blur", (e) => { e.target.value = e.target.value.trim().toUpperCase(); secretCheck(); });
   $("#mf-go").addEventListener("click", doForget);
-  $("#s-save").addEventListener("click", saveSettings);
-  $$("#m-settings .seg").forEach((sg) => sg.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setSeg("#" + sg.id, b.dataset.v); }));
+  $$("#m-settings input[type=checkbox]").forEach((i) => i.addEventListener("change", () => saveSettings()));
+  $$("#m-settings .seg").forEach((sg) => sg.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b && !b.classList.contains("on")) { setSeg("#" + sg.id, b.dataset.v); saveSettings(); } }));
+  $("#s-dir-pick").addEventListener("click", async () => { try { const d = await api.PickSteamDir(); if (d) saveSettings({ steamDir: d }); } catch (e) { toast(errText(e), "error"); } });
+  $("#s-dir-auto").addEventListener("click", () => saveSettings({ steamDir: "" }));
   $("#ns-pick").addEventListener("click", async () => {
     try {
       const d = await api.PickSteamDir();
@@ -3169,6 +4200,7 @@
       S.settings.steamDir = d;
       setView(S.view);
       await loadAccounts();
+      if (S.steam.found) ensureGames(true);
     } catch (e) { toast(errText(e), "error"); }
   });
   $("#ns-retry").addEventListener("click", async () => { const d = await api.Init(); applyInit(d); });
@@ -3181,6 +4213,9 @@
   window.addEventListener("resize", () => { closeMenu(); closePop(); });
 
   // teclado
+  // al moverse con las flechas, lo marcado es la tarjeta y no el botón que se pulsó antes
+  const busyWindow = () => !!topModal() || !$("#switch").hidden || !$("#lightbox").hidden;
+  const leaveButton = () => { const b = document.activeElement; if (b && b.matches("button, a")) b.blur(); };
   document.addEventListener("keydown", (e) => {
     const inField = e.target.matches("input, textarea, select");
     if (e.key === "Escape") {
@@ -3189,22 +4224,31 @@
       const open = topModal();
       if (open) { e.preventDefault(); closeModal(open); return; }
       if (inField) { e.target.blur(); return; }
+      if (S.view === "accounts" && S.accOpen) { e.preventDefault(); showAccOpts(false); return; }
+      if (S.view === "games" && S.gameOpen) { e.preventDefault(); S.gameOpen = false; renderGames(); return; }
+      if (S.view === "mods" && MS.fopen) { e.preventDefault(); MS.fopen = false; renderModBar(); return; }
+      if (S.view === "mods" && $("#lightbox").hidden && cardBack()) { e.preventDefault(); return; }
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
       e.preventDefault();
+      if (busyWindow()) return;
+      if (S.view === "accounts" && !S.accOpen) showAccOpts(true);
       const i = $(S.view === "games" ? "#game-q" : S.view === "mods" ? "#mod-q" : "#acc-q");
+      if (S.view === "mods") i.closest(".searchrow").hidden = false;
       i.focus(); i.select();
       return;
     }
-    if (e.ctrlKey && (e.key === "1" || e.key === "2" || e.key === "3")) { e.preventDefault(); setView({ 1: "accounts", 2: "games", 3: "mods" }[e.key]); return; }
-    if (inField || $$(".modal").some((m) => !m.hidden) || !$("#switch").hidden) return;
+    if (e.ctrlKey && (e.key === "1" || e.key === "2" || e.key === "3")) { e.preventDefault(); if (!busyWindow()) setView({ 1: "accounts", 2: "games", 3: "mods" }[e.key]); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !inField && undo) { e.preventDefault(); undo.run(); return; }
+    if (inField || busyWindow() || !$("#ctx").hidden || !$("#vault-pop").hidden) return;
+    if (e.key === "Enter" && e.target.closest("button, a, label")) return; // Intro pulsa lo que esté marcado
     if (S.view === "accounts") {
       const list = visibleAccounts();
       const i = list.findIndex((a) => a.key === S.accSel);
       if (e.key === "Enter" && i >= 0) { e.preventDefault(); const a = list[i]; if (!a.active) switchTo(a); return; }
       const cols = Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").length);
       const mv = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols }[e.key];
-      if (mv && list.length) { e.preventDefault(); const n = Math.max(0, Math.min(list.length - 1, (i < 0 ? 0 : i + mv))); selectAccount(list[n].key, true); }
+      if (mv && list.length) { e.preventDefault(); leaveButton(); const n = Math.max(0, Math.min(list.length - 1, (i < 0 ? 0 : i + mv))); selectAccount(list[n].key, e.repeat ? "ya" : true); }
     } else if (S.view === "games" && S.games) {
       const { list } = visibleGames();
       const i = list.findIndex((g) => g.appid === S.gameSel);
@@ -3213,13 +4257,104 @@
       const mv = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols }[e.key];
       if (mv && list.length) {
         e.preventDefault();
+        leaveButton();
         const n = Math.max(0, Math.min(list.length - 1, (i < 0 ? 0 : i + mv)));
         selectGame(list[n].appid);
         const el = $(`#game-grid .game[data-appid="${list[n].appid}"]`);
-        if (el) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        // con la flecha apretada, suave no llega nunca: se perdería de vista el elegido
+        if (el) el.scrollIntoView({ block: "nearest", behavior: e.repeat ? "auto" : "smooth" });
       }
-    }
+    } else if (S.view === "mods") modKeys(e);
   });
+  // Mods con el teclado: flechas para moverse, espacio elige, Supr quita, Intro entra (o activa el preset)
+  function modKeys(e) {
+    const box = $("#mod-list"), rows = !MS.home && MS.tab !== "presets";
+    const els = rows ? null : $$(MS.home ? "[data-mgame]" : "[data-preset]", box).filter((el) => el.offsetParent);
+    const ids = rows ? MS.shown : els.map((el) => MS.home ? +el.dataset.mgame : el.dataset.preset);
+    if (!ids.length) return;
+    const top = MS.trail.length ? MS.trail[0].sel : MS.sel, cur = MS.home ? MS.homeSel : top ? top.id : null, i = ids.indexOf(cur), on = i >= 0;
+    const go = (n) => {
+      const id = ids[n];
+      leaveButton();
+      if (MS.home) { MS.homeSel = id; els.forEach((el) => el.classList.toggle("sel", +el.dataset.mgame === id)); }
+      else openCard({ kind: rows ? "mod" : "preset", id });
+      const el = rows ? $(`#ml-rows [data-mod="${id}"]`) : els[n];
+      if (el) el.scrollIntoView({ block: "nearest" });
+    };
+    const first = rows ? $("#ml-rows") : els[0].parentElement, gridded = !rows || MS.view === "grid";
+    const cols = gridded ? Math.max(1, getComputedStyle(first).gridTemplateColumns.split(" ").length) : 1;
+    const mv = { ArrowDown: cols, ArrowUp: -cols, ArrowRight: gridded ? 1 : 0, ArrowLeft: gridded ? -1 : 0, PageDown: cols * 6, PageUp: -cols * 6 }[e.key];
+    if (mv) { e.preventDefault(); go(on ? Math.max(0, Math.min(ids.length - 1, i + mv)) : 0); return; }
+    if (e.key === "Home" || e.key === "End") { e.preventDefault(); go(e.key === "Home" ? 0 : ids.length - 1); return; }
+    if (!on || e.target.closest("button, a, summary, label") && (e.key === " " || e.key === "Enter")) return;
+    if (e.key === " " && !MS.home) {
+      e.preventDefault();
+      if (rows) { pick(cur, !MS.checked.has(cur)); lastCheck = cur; renderModBar(); markRows(); }
+      else { if (!MS.pchecked.delete(cur)) MS.pchecked.add(cur); renderModBar(); renderModList(); }
+    } else if (e.key === "Delete" && !e.repeat && !MS.home) {
+      e.preventDefault();
+      if (!rows) { const p = presetById(cur); if (p) deletePreset(p); }
+      else { const many = MS.checked.size ? [...MS.checked] : [cur], out = many.filter((id) => (modById(id) || {}).subscribed); if (out.length) unsubscribeIds(out); }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (MS.home) openModGame(cur); else if (!rows) { const p = presetById(cur); if (p) activatePresets([p], true, canPlay(p)); }
+    }
+  }
+  // el botón «atrás» del ratón
+  document.addEventListener("mouseup", (e) => {
+    if (e.button !== 3 || S.view !== "mods") return;
+    e.preventDefault();
+    if (!busyWindow() && !cardBack() && !MS.home) goModHome();
+  });
+
+  // arrastrar un mod (o todos los elegidos): abajo salen los presets donde soltarlo
+  $("#mod-list").addEventListener("dragstart", (e) => {
+    const row = e.target.closest && e.target.closest("[data-mod]");
+    if (!row) { e.preventDefault(); return; }
+    const id = +row.dataset.mod, ids = MS.checked.has(id) ? [...MS.checked] : [id], ps = gamePresets().filter((p) => !p.auto);
+    drag = { mods: ids };
+    e.dataTransfer.setData("text/plain", modPage(id));
+    e.dataTransfer.effectAllowed = "copy";
+    row.classList.add("dragging");
+    $("#mod-tray").innerHTML = `<span>${ids.length === 1 ? "Suéltalo" : `Suelta los ${ids.length}`} en un preset:</span>` + ps.slice(0, 24).map((p) => `<div class="tray-i" data-drop="${esc(p.id)}">${ic("layers")}${esc(p.name)}</div>`).join("") + `<div class="tray-i" data-drop="">${ic("plus")}Preset nuevo</div>`;
+    setTimeout(() => { if (drag && drag.mods) $("#mod-tray").hidden = false; }, 0); // si aparece a la vez, el navegador corta el arrastre
+  });
+  for (const t of ["dragover", "drop"]) $("#mod-tray").addEventListener(t, (e) => {
+    const to = e.target.closest("[data-drop]");
+    if (!drag || !drag.mods) return;
+    unmark();
+    if (!to) return;
+    e.preventDefault();
+    if (t === "dragover") { e.dataTransfer.dropEffect = "copy"; to.classList.add("drop-in"); return; }
+    const ids = drag.mods, p = presetById(to.dataset.drop);
+    drag = null;
+    $("#mod-tray").hidden = true;
+    if (p) addToPreset(p, ids); else newPresetFrom(ids, "");
+  });
+
+  // soltar un archivo encima: si es un preset se abre, y si no, se ignora (sin esto, el
+  // motor de la ventana podría abrirlo en lugar del programa)
+  const canDrop = () => { const o = topModal(); return (!o || o.id === "m-paste") && $("#switch").hidden; };
+  let veilTimer = null;
+  const veil = (on) => { clearTimeout(veilTimer); $("#dropveil").hidden = !on; if (on) veilTimer = setTimeout(() => veil(false), 400); }; // al salir de la ventana no siempre se avisa
+  for (const t of ["dragenter", "dragover", "drop"]) window.addEventListener(t, (e) => {
+    const dt = e.dataTransfer, files = !!dt && [...dt.types].includes("Files");
+    veil(files && t !== "drop" && canDrop());
+    if (drag) { if (!e.defaultPrevented) { e.preventDefault(); if (dt) dt.dropEffect = "none"; } return; } // algo de la propia ventana
+    if (!files && e.target.matches && e.target.matches("input, textarea")) return; // texto a un campo: lo normal
+    e.preventDefault();
+    if (t !== "drop") { if (dt) dt.dropEffect = files ? "copy" : "none"; return; }
+    if (files && dt.files.length) dropPreset(dt.files[0]);
+  });
+  async function dropPreset(f) {
+    if (!canDrop()) return;
+    if (!/\.(txt|html?)$/i.test(f.name) || f.size > 8 << 20) { toast("Eso no parece un preset: suelta un .txt de TurboGAMES o el .html del lanzador de Arma 3", "error"); return; }
+    try {
+      const d = await api.ParsePreset(await f.text());
+      $("#m-paste").hidden = true;
+      openPresetModal(d, "import");
+    } catch (e) { fail(e); }
+  }
 
   // eventos de Go
   rt.EventsOn("steam", (s) => {
@@ -3232,17 +4367,23 @@
     if (prev.activeId !== s.activeId && MS.list) { MS.list = null; MS.info.clear(); MS.search.app = 0; if (S.view === "mods") loadMods(); }
     if (prev.runningApp !== s.runningApp && S.games) {
       for (const g of S.games.games) g.running = !!s.runningApp && g.appid === s.runningApp;
+      S.gamesRaw = "";
       if (S.view === "games") renderGames();
+      if (S.view === "accounts") renderAccounts();
       if (!s.runningApp) S.gamesAt = 0; // al cerrar un juego cambian las horas
       if (s.runningApp) api.GameName(s.runningApp).then((n) => { S.runningName = n; renderPills(); }).catch(() => { });
-      if (S.view === "mods" && MS.list && MS.list.gameOpen) renderMods();
+      if (MS.list && MS.list.gameOpen) {
+        if (S.view === "mods") renderMods();
+        // al cerrar el juego se vuelven a leer sus mods solos (si no se ha pedido conectar a mano)
+        if (!s.runningApp && wantLive(MS.app)) setTimeout(() => { if (S.steam.runningApp || !MS.list || !MS.list.gameOpen) return; if (S.view === "mods") loadMods(); else MS.list = null; }, 2500);
+      }
     }
   });
   rt.EventsOn("accounts", () => { loadAccountsSoon(); S.gamesAt = 0; });
   rt.EventsOn("vault", (v) => {
     const was = S.vault.unlocked;
     S.vault = v;
-    if (!v.unlocked) { S.secrets.clear(); S.reveal.clear(); closePop(); }
+    if (!v.unlocked) { S.secrets.clear(); S.reveal.clear(); clearTimeout(revealTimer); closePop(); }
     renderVaultBtn();
     renderAccDetail();
     if (was && !v.unlocked) toast("La bóveda se ha cerrado sola", "secret");
@@ -3265,186 +4406,35 @@
     S.vault = d.vault || {};
     S.accounts = d.accounts || [];
     if (d.error) toast(d.error, "error");
+    if (d.games) { setGames(d.games); S.gamesAt = 0; }
     renderVaultBtn();
     renderPills();
-    setView(S.view);
+    const direct = d.launch && (d.launch.account || d.launch.appid);
+    setView(direct ? "accounts" : S.view);
     renderAccounts();
-    if (S.steam.found) ensureGames().then(() => renderAccDetail());
+    if (S.steam.found) catchUp();
+    if (direct) runLaunch(d.launch, true);
     // la primera pantalla ya está dibujada: fuera la de carga
     requestAnimationFrame(() => requestAnimationFrame(bootDone));
     setTimeout(bootDone, 120); // por si la ventana no se está dibujando (minimizada…)
   }
-  bootStep("Leyendo tus cuentas…");
-  api.Init().then(applyInit).catch((e) => { bootDone(); toast(errText(e), "error"); });
-  setTimeout(bootDone, 8000); // por si algo se queda colgado, que no tape la ventana
-
-  // ---------- datos de muestra (solo al abrir el HTML en un navegador) ----------
-  function mockApi() {
-    const now = Math.floor(Date.now() / 1000);
-    const accounts = [
-      { key: "nightowl_99", name: "nightowl_99", steamId: "76561198000000001", persona: "NightOwl", alias: "", notes: "La principal. Tiene CS2 Prime.", tags: ["principal"], pinned: true, hidden: false, inSteam: true, hasToken: true, hasSecret: true, active: true, autoLogin: true, offline: false, lastUsed: now - 600, added: now - 9e6, avatar: "", games: 14, minutes: 32140, recent: { appid: 294100, name: "RimWorld", lastPlayed: now - 3600 } },
-      { key: "smurfito", name: "smurfito", steamId: "76561198000000002", persona: "Smurfito", alias: "Smurf CS", notes: "", tags: ["smurf", "cs2"], pinned: false, hidden: false, inSteam: true, hasToken: true, hasSecret: true, active: false, autoLogin: false, offline: false, lastUsed: now - 86400 * 3, added: now - 5e6, avatar: "", games: 4, minutes: 4200, recent: { appid: 730, name: "Counter-Strike 2", lastPlayed: now - 86400 * 3 } },
-      { key: "familia_lopez", name: "familia_lopez", steamId: "76561198000000003", persona: "Lopez Family", alias: "", notes: "Compartida con mi hermano", tags: ["familia"], pinned: false, hidden: false, inSteam: true, hasToken: false, hasSecret: false, active: false, autoLogin: false, offline: false, lastUsed: now - 86400 * 40, added: now - 4e6, avatar: "", games: 6, minutes: 900, recent: { appid: 945360, name: "Among Us", lastPlayed: now - 86400 * 40 } },
-      { key: "tradebot_eu", name: "tradebot_eu", steamId: "", persona: "", alias: "Intercambios", notes: "", tags: ["trade"], pinned: false, hidden: false, inSteam: false, hasToken: false, hasSecret: true, active: false, autoLogin: false, offline: false, lastUsed: 0, added: now - 1e5, avatar: "", games: 0, minutes: 0 },
-    ];
-    const games = [
-      { appid: 294100, name: "RimWorld", type: "game", workshop: true, mods: 6, modsSize: 1.4e9, tags: ["colonias", "pendiente-dlc"], collections: ["Favoritos"], minutes2w: 640, installed: true, dir: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\RimWorld", library: "C:\\Program Files (x86)\\Steam", size: 577e6, updated: now - 86400 * 20, lastPlayed: now - 3600, minutes: 19376, owner: "76561198000000001", players: [{ key: "nightowl_99", name: "nightowl_99", persona: "NightOwl", steamId: "76561198000000001", minutes: 19376, lastPlayed: now - 3600 }], running: false },
-      { appid: 730, name: "Counter-Strike 2", type: "game", workshop: true, tags: ["competitivo"], collections: ["Favoritos", "Con amigos"], minutes2w: 180, installed: true, dir: "D:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive", library: "D:\\SteamLibrary", size: 36e9, updated: now - 86400 * 2, lastPlayed: now - 86400 * 3, minutes: 9100, owner: "76561198000000002", players: [{ key: "smurfito", name: "smurfito", persona: "Smurfito", steamId: "76561198000000002", minutes: 4200, lastPlayed: now - 86400 * 3 }, { key: "nightowl_99", name: "nightowl_99", persona: "NightOwl", steamId: "76561198000000001", minutes: 4900, lastPlayed: now - 86400 * 9 }], running: false },
-      { appid: 108600, name: "Project Zomboid", type: "game", workshop: true, mods: 3, tags: ["coop"], collections: ["Con amigos"], installed: true, dir: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\ProjectZomboid", library: "C:\\", size: 10.3e9, state: "update", updated: now - 86400 * 25, lastPlayed: now - 86400 * 15, minutes: 6200, owner: "76561198000000001", players: [{ key: "nightowl_99", name: "nightowl_99", persona: "NightOwl", steamId: "76561198000000001", minutes: 6200, lastPlayed: now - 86400 * 15 }], running: false },
-      { appid: 945360, name: "Among Us", type: "game", collections: ["Con amigos"], installed: true, dir: "C:\\Games\\Among Us", library: "C:\\", size: 1.1e9, updated: now - 86400 * 60, lastPlayed: now - 86400 * 40, minutes: 900, owner: "76561198000000003", players: [{ key: "familia_lopez", name: "familia_lopez", persona: "Lopez Family", steamId: "76561198000000003", minutes: 900, lastPlayed: now - 86400 * 40 }], running: false },
-      { appid: 239820, name: "Game Dev Tycoon", type: "game", installed: true, state: "missing", dir: "C:\\Games\\GDT", library: "C:\\", size: 168e6, updated: now - 86400 * 200, lastPlayed: 0, minutes: 0, owner: "76561198000000001", players: [], running: false },
-      { appid: 107410, name: "Arma 3", type: "game", workshop: true, mods: 0, tags: ["milsim", "coop"], installed: false, dir: "", library: "", size: 0, updated: 0, lastPlayed: now - 86400 * 9, minutes: 41000, minutes2w: 0, owner: "", players: [{ key: "smurfito", name: "smurfito", persona: "Smurfito", steamId: "76561198000000002", minutes: 41000, lastPlayed: now - 86400 * 9 }], running: false },
-      { appid: 1091500, name: "Cyberpunk 2077", type: "game", installed: false, dir: "", library: "", size: 0, updated: 0, lastPlayed: now - 86400 * 120, minutes: 5400, owner: "", players: [{ key: "nightowl_99", name: "nightowl_99", persona: "NightOwl", steamId: "76561198000000001", minutes: 5400, lastPlayed: now - 86400 * 120 }], running: false },
-      { appid: 1304930, name: "The Outlast Trials", type: "game", installed: false, dir: "", library: "", size: 0, updated: 0, lastPlayed: 0, minutes: 0, owner: "", players: [], inLibrary: ["76561198000000002"], running: false },
-      { appid: 4900640, name: "Shreddead Demo", type: "demo", installed: true, dir: "C:\\Games\\Shreddead", library: "C:\\", size: 420e6, updated: now - 86400 * 5, lastPlayed: now - 86400 * 6, minutes: 75, owner: "76561198000000001", players: [{ key: "nightowl_99", name: "nightowl_99", persona: "NightOwl", steamId: "76561198000000001", minutes: 75, lastPlayed: now - 86400 * 6 }], running: false },
-    ];
-    let vault = /[?&]danada\b/.test(location.search) ? { exists: false, unlocked: false, lockMinutes: 5, locksIn: 0, damaged: "el archivo de la bóveda está dañado", rescue: true } : { exists: true, unlocked: false, lockMinutes: 5, locksIn: 0 };
-    // mods de muestra
-    const myTags = { 2009463077: ["imprescindible"], 1561769193: ["imprescindible", "base"] };
-    const mk = (id, title, author, size, o = {}) => ({ id, appid: o.appid || 294100, title, author, myTags: myTags[id] || [], since: now - 86400 * (id % 40), summary: "Añade " + title.toLowerCase() + " al juego con nuevas mecánicas, objetos y opciones. Compatible con la última versión y con los mods más usados.", owner: "7656119800" + id, preview: false, size, updated: now - 86400 * (o.days || 12), tags: o.tags || [], votesUp: o.up || 900, votesDown: o.down || 40, score: .9, hasVotes: true, subscriptions: o.subs || 120000, comments: 40, children: o.children || [], missing: !!o.missing, banned: false, collection: false, known: true, subscribed: o.sub !== false, subscribedBy: o.sub === false ? "" : "76561198000000001", installed: o.inst !== false, dir: o.inst === false ? "" : "C:\\Program Files (x86)\\Steam\\steamapps\\workshop\\content\\294100\\" + id, diskSize: o.inst === false ? 0 : size, needsUpdate: !!o.upd, downloading: !!o.dl, pending: false, progress: o.dl ? .42 : 0 });
-    const mods = {
-      294100: [
-        mk(2009463077, "Harmony", "Brrainz", 1.2e6, { subs: 3.1e6, up: 24000, down: 300, tags: ["Library"] }),
-        mk(818773962, "HugsLib", "UnlimitedHugs", 2.9e6, { subs: 1.9e6, up: 15000, down: 400, children: [2009463077] }),
-        mk(1561769193, "Vanilla Expanded Framework", "Oskar Potocki", 48e6, { subs: 1.2e6, up: 9800, down: 210, upd: true }),
-        mk(2023507013, "Vanilla Factions Expanded - Medieval", "Oskar Potocki", 410e6, { subs: 520000, children: [1561769193, 2009463077] }),
-        mk(1631756268, "Dubs Bad Hygiene", "Dubwise", 95e6, { inst: false, subs: 880000 }),
-        mk(735106432, "Prepare Carefully", "edbmods", 12e6, { sub: false, subs: 1.4e6 }),
-        mk(3000000001, "Medieval Overhaul", "Sihv", 820e6, { dl: true, subs: 230000, children: [2009463077] }),
-      ],
-      108600: [
-        mk(1299328280, "More Traits", "Dr_Cox1911", 11e6, { appid: 108600, subs: 1.9e6 }),
-        mk(3807334881, "pz3d - Atmospheric Vanilla PZ in 3D", "kolpaque", 279e6, { appid: 108600, subs: 73000 }),
-        mk(2169435993, "ModOptions", "star", 31000, { appid: 108600, missing: true }),
-      ],
-      107410: [],
-    };
-    const allMods = () => Object.values(mods).flat();
-    let presets = [
-      { id: "p1", appid: 294100, game: "RimWorld", name: "Medieval tranquilo", author: "NightOwl", from: "", tags: ["medieval"], notes: "Partida larga sin prisas", mods: [2009463077, 818773962, 1561769193, 2023507013, 3000000001].map((id) => ({ id, title: (allMods().find((m) => m.id === id) || {}).title || "" })), created: now - 86400 * 30, updated: now - 86400 * 2, auto: false, source: "propio" },
-      { id: "p2", appid: 294100, game: "RimWorld", name: "Lo de Ana", author: "Ana", from: "Ana", tags: ["coop", "ligero"], notes: "", mods: [2009463077, 735106432, 1631756268].map((id) => ({ id, title: (allMods().find((m) => m.id === id) || {}).title || "" })), created: now - 86400 * 4, updated: now - 86400 * 4, auto: false, source: "pegado" },
-      { id: "p3", appid: 107410, game: "Arma 3", name: "Antistasi", author: "Clan Lobo", from: "Pablo", tags: ["milsim", "coop"], notes: "Servidor de los viernes", mods: [{ id: 450814997, title: "CBA_A3" }, { id: 463939057, title: "ace" }, { id: 843577117, title: "RHSUSAF" }], created: now - 86400 * 10, updated: now - 86400 * 10, auto: false, source: "arma3" },
-      { id: "p4", appid: 294100, game: "RimWorld", name: "Copia automática · 01/11/2026 18:20", author: "", from: "", tags: [], notes: "Lo que tenías suscrito antes de quitar mods.", mods: [{ id: 2009463077, title: "Harmony" }], created: now - 86400 * 4, updated: now - 86400 * 4, auto: true, source: "copia" },
-    ];
-    const secrets = { nightowl_99: { password: "correct-horse-battery", email: "night@example.com", recovery: "R12345" }, smurfito: { password: "smurf-pass-123" }, tradebot_eu: { password: "trade$$2026" } };
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const status = { found: true, dir: "C:\\Program Files (x86)\\Steam", running: true, activeId: "76561198000000001", runningApp: /[?&]abierto\b/.test(location.search) ? 294100 : 0, autoLogin: "nightowl_99", switching: false };
-    const emit = (n, d) => (window.__mockHandlers[n] || []).forEach((f) => f(d));
-    window.__mockHandlers = {};
-    rt.EventsOn = (n, f) => { (window.__mockHandlers[n] = window.__mockHandlers[n] || []).push(f); };
-    // como el de verdad: «Tienes X abierto…» si hay un juego abierto, y si no, la
-    // conexión se abre para la petición y se cierra sola a los 2 s
-    let linkTimer = null;
-    const link = (app) => {
-      if (status.runningApp) {
-        const g = games.find((x) => x.appid === status.runningApp), name = g ? g.name : "un juego";
-        const w = games.find((x) => x.appid === app);
-        const e = new Error(status.runningApp === app ? `Tienes ${name} abierto: ciérralo para gestionar sus mods desde aquí` : `Tienes ${name} abierto: ciérralo para gestionar desde aquí los mods de ${w ? w.name : "este juego"} (Steam no deja tener dos juegos abiertos a la vez)`);
-        e.open = status.runningApp; e.openName = name;
-        throw e;
-      }
-      clearTimeout(linkTimer);
-      emit("workshop-link", { appid: app, on: true });
-      linkTimer = setTimeout(() => emit("workshop-link", { appid: app, on: false }), 2000);
-    };
-    return {
-      async Init() { return { version: "1.0 (muestra)", steam: status, settings: { lockMinutes: 5, clipSeconds: 20, afterSwitch: "nada", confirmSwitch: true, workshopManual: false }, vault, accounts }; },
-      async Accounts() { return accounts.map((a) => ({ ...a, active: a.steamId && a.steamId === status.activeId })); },
-      async Status() { return status; },
-      async Games() { await wait(300); return { games, libraries: [] }; },
-      async GameName() { return ""; },
-      async UpdateAccount(name, p) { const a = accounts.find((x) => x.name === name); Object.assign(a, p); },
-      async AddManualAccount(name) { const old = accounts.find((x) => x.key === name.toLowerCase()); if (old) { if (!old.hidden) throw "Esa cuenta ya está en la lista"; old.hidden = false; return { restored: true }; } accounts.push({ key: name.toLowerCase(), name, steamId: "", persona: "", alias: "", notes: "", tags: [], inSteam: false, lastUsed: 0, games: 0, minutes: 0 }); return {}; },
-      async ForgetAccount(name) { const i = accounts.findIndex((x) => x.name === name); accounts.splice(i, 1); },
-      async SwitchTo(r) {
-        for (const s of ["close", "prepare", "open", "login"]) { emit("switch", { step: s }); await wait(700); }
-        const a = accounts.find((x) => x.name === r.name);
-        if (!a.hasToken) { emit("switch", { step: "password" }); await wait(4000); }
-        status.activeId = a.steamId || "x"; a.hasToken = true; a.lastUsed = Math.floor(Date.now() / 1000);
-        return { ok: true };
-      },
-      async CancelWait() { },
-      async PlayGame() { return { ok: true, already: true }; },
-      async CopyField(name, f) { if (f === "name") return 0; if (!vault.unlocked) throw "La bóveda está cerrada"; return 20; },
-      async CopyText() { },
-      async VaultState() { return vault; },
-      async VaultCreate(m) { await wait(400); vault = { ...vault, exists: true, unlocked: true, locksIn: 300 }; return vault; },
-      async VaultUnlock(m) { await wait(400); if (m !== "maestra123") throw "Contraseña maestra incorrecta"; vault = { ...vault, unlocked: true, locksIn: 300 }; return vault; },
-      async VaultRescue(m) { await wait(400); if (m !== "maestra123") throw "Contraseña maestra incorrecta"; vault = { exists: true, unlocked: true, lockMinutes: 5, locksIn: 300 }; return vault; },
-      async VaultLock() { vault = { ...vault, unlocked: false }; return vault; },
-      async VaultTouch() { return vault; },
-      async VaultGet(name) { if (!vault.unlocked) throw "La bóveda está cerrada"; return secrets[name.toLowerCase()] || {}; },
-      async VaultSet(name, e) { secrets[name.toLowerCase()] = e; const a = accounts.find((x) => x.name === name); if (a) a.hasSecret = !!(e.password || e.email); },
-      async VaultChangeMaster() { return vault; },
-      async VaultDestroy() { vault = { exists: false, unlocked: false }; return vault; },
-      async SaveSettings() { return status; },
-      async PickSteamDir() { return ""; },
-      async OpenFolder() { }, async SteamURL() { }, async OpenSteam() { },
-      async SetGameTags(appid, tags) { const g = games.find((x) => x.appid === appid); if (g) g.tags = tags; return tags; },
-      async Mods(app, live) {
-        await wait(250);
-        if (app === 107410 && status.activeId !== "76561198000000002") return { appid: app, mods: [], history: [], live: false, liveError: "La cuenta abierta en Steam no tiene este juego", notOwned: true, account: status.activeId, diskSize: 0 };
-        const l = (mods[app] || []).map((m) => ({ ...m, myTags: myTags[m.id] || [] }));
-        if (live) {
-          try { link(app); } catch (e) { return { appid: app, mods: l, history: [], live: false, liveError: e.message, gameOpen: e.open, gameOpenName: e.openName, account: status.activeId, diskSize: l.reduce((s, m) => s + (m.diskSize || 0), 0) }; }
-        }
-        const history = app === 294100 ? [mk(1541460369, "Rimfeller", "Oskar Potocki", 6e6, { sub: false, inst: false }), mk(1414302321, "Combat Extended", "N7Huntsman", 230e6, { sub: false, inst: false })].map((m, i) => ({ ...m, removed: now - 86400 * (3 + i * 20) })) : [];
-        return { appid: app, mods: l, history, live: !!live, liveError: live ? "" : "", account: status.activeId, diskSize: l.reduce((s, m) => s + (m.diskSize || 0), 0) };
-      },
-      async SetModTags(ids, add, remove) { const out = {}; for (const id of ids) { let t = (myTags[id] || []).filter((x) => !remove.some((r) => r.toLowerCase() === x.toLowerCase())); for (const a of add) if (!t.some((x) => x.toLowerCase() === a.toLowerCase())) t.push(a); myTags[id] = t; out[id] = t; } return out; },
-      async ModsCached(ids) { return ids.map((id) => ({ ...(allMods().find((m) => m.id === id) || { id, title: "", known: false }) })); },
-      async ModDetails(app, ids) { return ids.map((id) => ({ ...(allMods().find((m) => m.id === id) || { id, title: "", known: false }) })); },
-      async ModInfo(app, id) {
-        await wait(300);
-        const m = allMods().find((x) => x.id === id) || { id, title: "Mod " + id, tags: [], children: [] };
-        return { gallery: [{ video: "yHBGkPQ6tVk" }, { url: "https://images.steamusercontent.com/ugc/1/A/" }, { url: "https://images.steamusercontent.com/ugc/2/B/" }], mod: m, previewUrl: "", description: "[h1]" + m.title + "[/h1]\nUn mod de muestra con [b]negritas[/b] y un [url=https://example.com]enlace[/url].\n\n[list][*]Cosa uno[*]Cosa dos[/list]\n" + "Texto largo de relleno. ".repeat(60), required: (m.children || []).map((c) => ({ ...(allMods().find((x) => x.id === c) || { id: c, title: "Mod " + c }) })), stars: 4, ratings: 1234, commentsN: 56, commentList: [{ author: "Ana", text: "Va genial con la 1.5", time: now - 3600 * 5 }, { author: "Pablo", text: "¿Es compatible con Medieval Overhaul?\nGracias", time: now - 86400 * 2 }], pageError: "" };
-      },
-      async ModsSearch(app, sq) {
-        const { text: q, cursor, tags, exclude } = sq;
-        await wait(400);
-        if (app === 107410 && status.activeId !== "76561198000000002") throw "La cuenta abierta en Steam no tiene este juego";
-        try { link(app); } catch (e) { throw e.message; }
-        const page = cursor ? +cursor : 0;
-        const TG = ["Interfaz", "Animales", "Armas", "Clima", "Ropa", "Mapas"];
-        let list = Array.from({ length: 12 }, (_, i) => mk(4000000000 + page * 12 + i, (q ? q + " " : "") + ["Mejor interfaz", "Más animales", "Armas medievales", "Clima realista", "Ropa nueva", "Mapas grandes"][i % 6] + " " + (page * 12 + i + 1), "autor" + i, (i + 1) * 3e6, { appid: app, sub: false, inst: false, subs: 90000 - i * 5000, tags: [TG[i % 6], i % 2 ? "1.5" : "1.4"] }));
-        if (tags && tags.length) list = list.filter((m) => tags.every((t) => m.tags.includes(t)));
-        if (exclude && exclude.length) list = list.filter((m) => !exclude.some((t) => m.tags.includes(t)));
-        for (const m of list) m.subscribed = (mods[app] || []).some((x) => x.id === m.id);
-        return { mods: list, total: 340, cursor: page < 2 ? String(page + 1) : "" };
-      },
-      async ModsChange(app, sub, unsub) {
-        try { link(app); } catch (e) { throw e.message; }
-        const total = sub.length + unsub.length;
-        let done = 0, backup = "";
-        if (unsub.length) { backup = "Copia automática"; presets.push({ id: "a" + Date.now(), appid: app, game: (games.find((g) => g.appid === app) || {}).name, name: "Copia automática · ahora", author: "", from: "", tags: [], notes: "", mods: (mods[app] || []).filter((m) => m.subscribed).map((m) => ({ id: m.id, title: m.title })), created: Math.floor(Date.now() / 1000), updated: Math.floor(Date.now() / 1000), auto: true, source: "copia" }); }
-        for (const [op, ids] of [["unsubscribe", unsub], ["subscribe", sub]]) for (const id of ids) {
-          const m = (mods[app] || []).find((x) => x.id === id);
-          emit("mods-progress", { appid: app, done, total, title: m ? m.title : "Mod " + id, op });
-          await wait(160);
-          if (op === "unsubscribe") { if (m) { mods[app] = mods[app].filter((x) => x !== m); } }
-          else if (m) m.subscribed = true;
-          else (mods[app] = mods[app] || []).push(mk(id, "Mod nuevo " + id, "alguien", 5e6, { appid: app, inst: false }));
-          done++;
-        }
-        return { subscribed: sub.length, unsubscribed: unsub.length, failed: [], canceled: false, backup };
-      },
-      async ModsCancel() { },
-      async WorkshopDisconnect() { return true; },
-      async OpenModInSteam() { },
-      async Presets() { return presets.map((p) => ({ ...p, mods: [...p.mods], tags: [...p.tags] })).sort((a, b) => b.updated - a.updated); },
-      async SavePreset(p) { if (!p.name) throw "Ponle un nombre al preset"; const n = { ...p, updated: Math.floor(Date.now() / 1000) }; if (!n.id) { n.id = "p" + Date.now(); n.created = n.updated; presets.push(n); } else presets = presets.map((x) => x.id === n.id ? n : x); return n; },
-      async DeletePreset(id) { presets = presets.filter((p) => p.id !== id); },
-      async PresetText(id, full) { const p = presets.find((x) => x.id === id); return `Preset de TurboGAMES: «${p.name}» · ${p.game} · ${p.mods.length} mods\n` + (full ? p.mods.map((m, i) => `${i + 1}. ${m.title} — https://steamcommunity.com/sharedfiles/filedetails/?id=${m.id}`).join("\n") + "\n" : "") + "TGP1:muestra"; },
-      async ParsePreset(text) {
-        await wait(300);
-        const ids = [...new Set([...String(text).matchAll(/id=(\d{3,})|^\s*(\d{6,})\s*$/gm)].map((m) => +(m[1] || m[2])))];
-        if (!ids.length) throw "No he encontrado ningún mod en ese texto. Pega un preset de TurboGAMES, enlaces del Workshop o sus números.";
-        const name = (String(text).match(/«([^»]+)»/) || [])[1] || "Preset de RimWorld";
-        const from = (String(text).match(/^De:\s*(.+)$/m) || [])[1] || "";
-        return { preset: { id: "", appid: 294100, game: "RimWorld", name, author: from, from: "", tags: [], notes: "", mods: ids.map((id) => ({ id, title: (allMods().find((m) => m.id === id) || {}).title || "" })), source: "pegado" }, missing: 0, others: 0, local: 0, warnings: ids.length > 2 ? ["1 mod ya no existe, es privado o no se ha podido comprobar."] : [], size: ids.length * 4e6 };
-      },
-      async ImportPresetFile() { return this.ParsePreset("Preset de TurboGAMES: «Desde archivo»\nhttps://steamcommunity.com/sharedfiles/filedetails/?id=2009463077\n818773962"); },
-      async ExportPresetFile() { return true; },
-    };
+  // lo que ha salido es lo de la última vez: por detrás se lee lo de ahora y, si algo ha
+  // cambiado, se cambia en su sitio (sin mover nada más)
+  async function catchUp() {
+    const slow = setTimeout(() => { S.syncing = true; renderPills(); }, 700);
+    try {
+      const before = JSON.stringify(S.accounts), l = await api.Accounts();
+      if (JSON.stringify(l || []) !== before) { S.accounts = l || []; renderAccounts(); }
+    } catch (e) { toast("No se pudieron leer las cuentas: " + errText(e), "error", 0, { label: "Reintentar", fn: catchUp }); }
+    await ensureGames(true);
+    clearTimeout(slow);
+    S.syncing = false;
+    renderPills();
   }
+  rt.EventsOn("launch", (l) => runLaunch(l, false));
+
+  bootStep("Leyendo tus cuentas…");
+  const start = () => api.Init().then(applyInit).catch((e) => { bootDone(); toast(errText(e), "error", 0, { label: "Reintentar", fn: start }); });
+  start();
+  setTimeout(bootDone, 8000); // por si algo se queda colgado, que no tape la ventana
 })();

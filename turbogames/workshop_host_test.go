@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"os/exec"
 	"regexp"
 	"testing"
 	"time"
@@ -16,7 +18,7 @@ func TestWorkshopLinger(t *testing.T) {
 	h := &a.ws
 	closed := make(chan struct{})
 	h.mark(7, true)
-	p, err := startWorkshop(t.TempDir(), 7, func() { h.mark(7, false); close(closed) })
+	p, err := h.start(t.TempDir(), 7, func() { h.mark(7, false); close(closed) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +72,73 @@ func TestWorkshopLinger(t *testing.T) {
 	h.settle(0) // Steam ya lo ha soltado: si vuelve a verlo, es el juego de verdad
 	if h.ownRunning(7) {
 		t.Fatal("tras soltarlo Steam, ya no es nuestro")
+	}
+}
+
+// Si TurboGAMES se cierra (o lo cierran) mientras su proceso espera a un Steam que no
+// contesta, el proceso se va solo: si no, Steam se quedaría en «jugando a…» para siempre.
+func TestWorkshopOrphanExits(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "--workshop", "7", t.TempDir())
+	cmd.Env = append(os.Environ(), "TURBOGAMES_FAKE_WS=no contesta")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { cmd.Wait(); close(done) }()
+	time.Sleep(300 * time.Millisecond)
+	in.Close()
+	select {
+	case <-done:
+	case <-time.After(wsOrphan + 4*time.Second):
+		cmd.Process.Kill()
+		t.Fatal("sigue abierto sin nadie al otro lado")
+	}
+}
+
+// Cambiar de cuenta, abrir un juego o cerrar el programa no esperan a que acabe lo que se le
+// esté pidiendo a Steam, y la ventana se entera de que ya no hay conexión.
+func TestWorkshopHangUp(t *testing.T) {
+	t.Setenv("TURBOGAMES_FAKE_WS", "lento")
+	a := &App{}
+	h := &a.ws
+	closed := make(chan struct{})
+	h.mu.Lock()
+	p, err := h.start(t.TempDir(), 7, func() { close(closed) })
+	h.p = p
+	h.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := make(chan error, 1)
+	go func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		asked <- a.wsSendLocked(wsRequest{Op: "details", IDs: []uint64{1}}, time.Minute, nil, wsOpts{})
+	}()
+	time.Sleep(300 * time.Millisecond)
+	start := time.Now()
+	a.quitWorkshop()
+	if took := time.Since(start); took > wsOrphan+4*time.Second {
+		t.Fatalf("ha tardado %v", took)
+	}
+	if err := <-asked; err == nil {
+		t.Fatal("la petición dice que ha ido bien")
+	}
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no avisa de que se ha cerrado")
+	}
+	if _, err := h.start(t.TempDir(), 7, func() {}); err == nil {
+		t.Fatal("vuelve a conectar al cerrar el programa")
 	}
 }
 

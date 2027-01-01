@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"turbogames/internal/vdf"
 )
@@ -20,7 +21,18 @@ type Library struct {
 // Libraries lee config\libraryfolders.vdf (o steamapps\libraryfolders.vdf).
 // La carpeta de Steam siempre cuenta como biblioteca.
 func (in *Install) Libraries() []Library {
-	var out []Library
+	out, _ := in.libraries()
+	return out
+}
+
+// AwayLibraries son las que Steam tiene apuntadas y ahora no están: un disco externo
+// desconectado, por ejemplo.
+func (in *Install) AwayLibraries() []Library {
+	_, away := in.libraries()
+	return away
+}
+
+func (in *Install) libraries() (out, away []Library) {
 	seen := map[string]bool{}
 	add := func(p, label string, apps []uint32) {
 		p = filepath.Clean(p)
@@ -29,6 +41,10 @@ func (in *Install) Libraries() []Library {
 			return
 		}
 		if st, err := os.Stat(filepath.Join(p, "steamapps")); err != nil || !st.IsDir() {
+			if len(apps) > 0 {
+				seen[k] = true
+				away = append(away, Library{Path: p, Label: label, Apps: apps})
+			}
 			return
 		}
 		seen[k] = true
@@ -61,7 +77,7 @@ func (in *Install) Libraries() []Library {
 		}
 	}
 	add(in.Dir, "", nil)
-	return out
+	return out, away
 }
 
 // InstalledApp es un juego instalado (sale de steamapps\appmanifest_<id>.acf).
@@ -113,6 +129,24 @@ func (in *Install) Installed() []InstalledApp {
 		}
 	}
 	return out
+}
+
+// DownloadActive dice si Steam ha escrito algo de la descarga de ese juego en el último rato
+// (lo apuntado en su manifiesto se queda igual aunque lleve días parada).
+func (in *Install) DownloadActive(a InstalledApp, last time.Duration) bool {
+	id, apps := strconv.FormatUint(uint64(a.AppID), 10), filepath.Join(a.Library, "steamapps")
+	down := filepath.Join(apps, "downloading")
+	look := []string{filepath.Join(apps, "appmanifest_"+id+".acf"), filepath.Join(down, id)}
+	states, _ := filepath.Glob(filepath.Join(down, "state_"+id+"_*"))
+	parts, _ := filepath.Glob(filepath.Join(down, id, "*"))
+	look = append(look, states...)
+	look = append(look, parts[:min(len(parts), 200)]...)
+	for _, p := range look {
+		if st, err := os.Stat(p); err == nil && time.Since(st.ModTime()) < last {
+			return true
+		}
+	}
+	return false
 }
 
 // UserApp es lo que una cuenta ha jugado a un juego en este PC.

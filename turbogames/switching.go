@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -31,7 +33,7 @@ type SwitchResult struct {
 // SwitchProgress se manda a la interfaz en cada paso ("switch").
 type SwitchProgress struct {
 	Name   string `json:"name"`
-	Step   string `json:"step"` // close, prepare, open, login, password, game, done
+	Step   string `json:"step"` // close, prepare, open, login, updating, password, game, done
 	Detail string `json:"detail,omitempty"`
 }
 
@@ -82,15 +84,22 @@ func (a *App) SwitchTo(r SwitchRequest) (SwitchResult, error) {
 	if name == "" {
 		return res, errors.New("falta la cuenta")
 	}
+	// Antes de tocar nada, con Steam todavía abierto: que se pueda leer su lista de cuentas.
+	if err := in.CheckAccounts(); err != nil {
+		return res, err
+	}
 	if !a.knownAccount(name) {
 		return res, errors.New("Esa cuenta ya no está en la lista")
+	}
+	if !a.modsIdle() {
+		return res, errModsBusy
 	}
 	if !a.beginSwitch() {
 		return res, errors.New("Ya se está cambiando de cuenta")
 	}
+	defer a.endSwitch()
 	a.stopWorkshop()
 	a.ws.forgetOwn()
-	defer a.endSwitch()
 	a.emit("steam", a.Status())
 	defer func() { a.emit("steam", a.Status()) }()
 
@@ -142,6 +151,10 @@ func (a *App) SwitchTo(r SwitchRequest) (SwitchResult, error) {
 	}
 	progress("prepare", "")
 	if err := in.PrepareLogin(name, r.Offline); err != nil {
+		if st.Running {
+			_ = in.Start(a.steamArgs()...) // que no se quede Steam cerrado
+			err = fmt.Errorf("%w. Steam vuelve a abrirse con la cuenta de antes", err)
+		}
 		return res, err
 	}
 	_ = in.ResetActiveUser()
@@ -151,14 +164,14 @@ func (a *App) SwitchTo(r SwitchRequest) (SwitchResult, error) {
 		args = append(args, steam.RunGameArgs(r.AppID)...)
 	}
 	if err := in.Start(args...); err != nil {
-		return res, err
+		return res, fmt.Errorf("No se ha podido abrir Steam. Ábrelo tú: entrará con %s", a.showName(name))
 	}
 	_ = a.metas.update(name, func(m *Meta) { m.LastUsed = time.Now().Unix(); m.Hidden = false })
 	a.emit("accounts", nil)
 
 	// esperar a que entre
 	progress("login", "")
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 	a.switchMu.Lock()
 	a.waitCancel = cancel
@@ -170,6 +183,9 @@ func (a *App) SwitchTo(r SwitchRequest) (SwitchResult, error) {
 		askAfter = 30 * time.Second // con sesión, si tarda tanto es que ha caducado
 	}
 	asked := false
+	var since time.Time // cuándo se ha visto a alguien dentro
+	var w loginWait
+	w.start, w.askAfter = start, askAfter
 	for {
 		select {
 		case <-ctx.Done():
@@ -183,11 +199,39 @@ func (a *App) SwitchTo(r SwitchRequest) (SwitchResult, error) {
 		case <-time.After(500 * time.Millisecond):
 		}
 		s := in.ReadStatus()
+		if s.ActiveUser == 0 {
+			switch w.step(time.Now(), s.Running, s.Running && in.WindowReady()) {
+			case waitUpdating:
+				progress("updating", "")
+			case waitPassword:
+				asked = true
+				progress("password", "")
+			case waitClosed:
+				return res, errors.New("Steam se ha cerrado antes de entrar. Prueba otra vez")
+			case waitTooLong:
+				res.TimedOut, res.NeedLogin = true, asked
+				return res, nil
+			}
+		}
 		if s.ActiveUser != 0 {
-			if target == 0 || s.ActiveUser == target {
-				if target == 0 {
+			in1 := s.ActiveUser == target
+			if target == 0 {
+				// cuenta nueva: se mira con qué usuario se ha entrado antes de apuntar su
+				// número. Steam lo escribe un momento después de entrar.
+				if since.IsZero() {
+					since = time.Now()
+				}
+				users, _ := in.LoginUsers()
+				who := accountOf(users, s.ActiveUser)
+				if who == "" && time.Since(since) < 15*time.Second {
+					continue
+				}
+				in1 = who == "" || strings.EqualFold(who, name)
+				if who != "" && in1 {
 					_ = a.metas.update(name, func(m *Meta) { m.SteamID = steam.SteamID64(s.ActiveUser) })
 				}
+			}
+			if in1 {
 				res.OK = true
 				break
 			}
@@ -195,20 +239,79 @@ func (a *App) SwitchTo(r SwitchRequest) (SwitchResult, error) {
 			progress("done", "")
 			return res, nil
 		}
-		if !asked && s.Running && time.Since(start) > askAfter {
-			asked = true
-			progress("password", "")
-		}
 	}
 	if r.AppID != 0 {
 		progress("game", "")
 	}
 	progress("done", "")
 	a.emit("accounts", nil)
+	if a.getSettings().TaskbarAccounts {
+		go a.updateJumpList()
+	}
 	if a.getSettings().AfterSwitch == "minimizar" && a.ctx != nil {
 		runtime.WindowMinimise(a.ctx)
 	}
 	return res, nil
+}
+
+// loginWait lleva la cuenta de lo que se espera a que Steam entre, para poder decir qué
+// está pasando. Steam no lo cuenta, pero se nota: mientras no abre su ventana (se está
+// poniendo al día o arrancando) no puede estar pidiendo la contraseña.
+type loginWait struct {
+	start    time.Time
+	askAfter time.Duration
+	ready    time.Time // cuándo abrió su ventana
+	gone     time.Time // desde cuándo no está abierto
+	asked    bool
+	updating bool
+}
+
+type waitStep int
+
+const (
+	waitMore     waitStep = iota // seguir
+	waitUpdating                 // Steam está abierto pero no enseña nada: se está poniendo al día
+	waitPassword                 // pide la contraseña (o algo que hay que contestar)
+	waitClosed                   // se ha cerrado
+	waitTooLong                  // lleva demasiado
+)
+
+const (
+	updatingAfter = 20 * time.Second
+	closedAfter   = 40 * time.Second // al ponerse al día se cierra y se vuelve a abrir solo
+	loginLimit    = 4 * time.Minute  // desde que enseña su ventana
+)
+
+func (w *loginWait) step(now time.Time, running, ready bool) waitStep {
+	if !running {
+		if w.gone.IsZero() {
+			w.gone = now
+		}
+		if now.Sub(w.gone) > closedAfter {
+			return waitClosed
+		}
+		return waitMore
+	}
+	w.gone = time.Time{}
+	if !ready {
+		w.ready = time.Time{}
+		if !w.updating && !w.asked && now.Sub(w.start) > updatingAfter {
+			w.updating = true
+			return waitUpdating
+		}
+		return waitMore // el tope de este rato lo pone SwitchTo
+	}
+	if w.ready.IsZero() {
+		w.ready = now
+	}
+	switch d := now.Sub(w.ready); {
+	case d > loginLimit:
+		return waitTooLong
+	case !w.asked && d > w.askAfter:
+		w.asked = true
+		return waitPassword
+	}
+	return waitMore
 }
 
 // knownAccount dice si la cuenta está en Steam o en TurboGAMES.
@@ -225,6 +328,39 @@ func (a *App) knownAccount(name string) bool {
 		}
 	}
 	return false
+}
+
+// accountOf dice de qué usuario es un número de cuenta ("" si Steam no lo ha apuntado).
+func accountOf(users []steam.LoginUser, id uint32) string {
+	for _, u := range users {
+		if steam.AccountID(u.SteamID) == id {
+			return u.AccountName
+		}
+	}
+	return ""
+}
+
+// showName es como se ve una cuenta en la ventana.
+func (a *App) showName(name string) string {
+	m, _ := a.metas.get(name)
+	return firstNonEmpty(m.Alias, m.Persona, name)
+}
+
+// Downloading dice qué juegos está bajando o poniendo al día Steam ahora mismo: cambiar de
+// cuenta cierra Steam y los para. Lo que se quedó a medias hace días no cuenta.
+func (a *App) Downloading() []string {
+	out := []string{}
+	in := a.steam()
+	if in == nil || !in.ReadStatus().Running {
+		return out
+	}
+	for _, ia := range in.Installed() {
+		if installState(ia) == "updating" && ia.StateFlags&stUpdatePaused == 0 && in.DownloadActive(ia, 5*time.Minute) {
+			out = append(out, firstNonEmpty(ia.Name, "Juego "+appKey(ia.AppID)))
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // nameOf busca el nombre de una cuenta por su ID.
@@ -249,11 +385,13 @@ func (a *App) nameOf(id uint32) string {
 func (a *App) PlayGame(appid uint32, account string) (SwitchResult, error) {
 	in := a.steam()
 	if in == nil {
-		a.stopWorkshop()
 		return SwitchResult{}, steam.ErrNotFound
 	}
 	if appid == 0 {
 		return SwitchResult{}, errors.New("falta el juego")
+	}
+	if !a.modsIdle() {
+		return SwitchResult{}, errModsBusy
 	}
 	// si TurboGAMES acaba de estar conectado por los mods, Steam aún puede dar el
 	// juego por abierto: se espera a que lo suelte, o no dejaría abrirlo

@@ -26,6 +26,8 @@ type wsEntry struct {
 	Item  steamworks.Item `json:"item"`
 	At    int64           `json:"at"`    // cuándo se pidieron
 	Votes bool            `json:"votes"` // vinieron de Steam con votos y dependencias
+	sum   string          // el principio de la descripción (sacarlo cuesta: se hace una vez)
+	hasSu bool
 }
 
 type wsAuthor struct {
@@ -40,7 +42,12 @@ type wsCache struct {
 	path    string
 	Items   map[uint64]*wsEntry  `json:"items"`
 	Authors map[string]*wsAuthor `json:"authors"`
+	timer   *time.Timer          // el guardado que está pendiente
 }
+
+// Cuando llegan datos por tandas no se escribe el archivo (que puede tener varios MB) en
+// cada una: se espera esto y se guardan todas juntas.
+const wsSaveDelay = 3 * time.Second
 
 func loadWsCache(path string) *wsCache {
 	c := &wsCache{path: path}
@@ -57,6 +64,20 @@ func loadWsCache(path string) *wsCache {
 func (c *wsCache) save() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.timer == nil {
+		c.timer = time.AfterFunc(wsSaveDelay, c.flush)
+	}
+}
+
+// flush guarda ya lo que esté pendiente.
+func (c *wsCache) flush() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.timer == nil {
+		return
+	}
+	c.timer.Stop()
+	c.timer = nil
 	_ = guardaCache(c.path, c)
 }
 
@@ -66,6 +87,9 @@ func (c *wsCache) get(id uint64) (wsEntry, bool) {
 	e := c.Items[id]
 	if e == nil {
 		return wsEntry{}, false
+	}
+	if !e.hasSu {
+		e.sum, e.hasSu = summary(e.Item.Description), true
 	}
 	return *e, true
 }
@@ -349,6 +373,8 @@ type Mod struct {
 	MyTags        []string `json:"myTags"`  // etiquetas que le has puesto tú
 	Summary       string   `json:"summary"` // el principio de la descripción, sin formato
 	Since         int64    `json:"since"`   // desde cuándo está suscrito (lo que ha visto TurboGAMES)
+	Before        bool     `json:"before"`  // ya estaba la primera vez que se miró: es de antes de Since
+	Added         int64    `json:"added"`   // cuándo se bajó a este PC
 	Removed       int64    `json:"removed"` // cuándo se quitó (en el historial)
 
 	Subscribed   bool    `json:"subscribed"`   // la cuenta abierta en Steam
@@ -390,7 +416,7 @@ func (a *App) modFrom(id uint64) Mod {
 		m.Subscriptions, m.Comments = it.Subscriptions, it.Comments
 		m.Missing, m.Banned, m.Collection = it.Missing, it.Banned, it.Collection
 		m.Author = a.wcache.author(it.Owner)
-		m.Summary = summary(it.Description)
+		m.Summary = e.sum
 	}
 	if a.mstore != nil {
 		m.MyTags = a.mstore.tags(id)
@@ -522,6 +548,18 @@ func (a *App) ModsCached(ids []uint64) []Mod {
 	return out
 }
 
+// subscribedOnDisk dice si, según los archivos de Steam, esa cuenta tiene algún mod puesto.
+// Recién abierto, Steam puede contestar que no hay ninguno antes de haberse puesto al día:
+// entonces no se apuntan todos como quitados.
+func subscribedOnDisk(local map[uint64]steam.WorkshopItem, user uint32) bool {
+	for _, it := range local {
+		if it.SubscribedBy != 0 && it.SubscribedBy == user {
+			return true
+		}
+	}
+	return false
+}
+
 // Mods devuelve los mods de un juego: los que tiene Steam en este PC y, si
 // live, a los que está suscrita ahora la cuenta abierta en Steam (aunque el
 // juego no esté instalado).
@@ -537,7 +575,7 @@ func (a *App) Mods(appid uint32, live bool) (ModList, error) {
 		l.Account = steam.SteamID64(st.ActiveUser)
 	}
 	local := map[uint64]steam.WorkshopItem{}
-	if w := in.Workshop()[appid]; w != nil {
+	if w := in.WorkshopOf(appid); w != nil {
 		for _, it := range w.Items {
 			local[it.ID] = it
 		}
@@ -583,7 +621,7 @@ func (a *App) Mods(appid uint32, live bool) (ModList, error) {
 			m.AppID = appid
 		}
 		if it, ok := local[id]; ok {
-			m.Installed, m.Dir, m.DiskSize = it.Installed, it.Dir, it.Size
+			m.Installed, m.Dir, m.DiskSize, m.Added = it.Installed, it.Dir, it.Size, it.Added
 			if it.SubscribedBy != 0 {
 				m.SubscribedBy = steam.SteamID64(it.SubscribedBy)
 			}
@@ -634,12 +672,16 @@ func (a *App) Mods(appid uint32, live bool) (ModList, error) {
 			}
 		}
 		// los nombres se sacan antes: record tiene el cerrojo de mstore
-		a.mstore.record(l.Account, appid, subs, func(id uint64) string { return titles[id] })
+		if len(subs) > 0 || !subscribedOnDisk(local, st.ActiveUser) {
+			a.mstore.record(l.Account, appid, subs, func(id uint64) string { return titles[id] })
+		}
 	}
 	if l.Account != "" {
-		removed, since := a.mstore.history(l.Account, appid)
+		removed, since, first := a.mstore.history(l.Account, appid)
 		for i := range l.Mods {
-			l.Mods[i].Since = since[l.Mods[i].ID]
+			m := &l.Mods[i]
+			m.Since = since[m.ID]
+			m.Before = m.Since != 0 && m.Since == first
 		}
 		var hids []uint64
 		for _, h := range removed {
@@ -670,6 +712,75 @@ func (a *App) Mods(appid uint32, live bool) (ModList, error) {
 }
 
 var errNotOwned = steamworks.ErrNotOwned
+
+// ModsReadyState dice cuántos mods están ya bajados.
+type ModsReadyState struct {
+	Total   int      `json:"total"`
+	Ready   int      `json:"ready"`
+	Waiting []uint64 `json:"waiting"` // los que faltan
+}
+
+// ModsReady mira cuáles de esos mods están ya bajados y al día, leyendo los archivos de
+// Steam: no abre la conexión, porque mientras está abierta no se puede jugar.
+func (a *App) ModsReady(appid uint32, ids []uint64) (ModsReadyState, error) {
+	r := ModsReadyState{Waiting: []uint64{}}
+	in := a.steam()
+	if in == nil {
+		return r, steam.ErrNotFound
+	}
+	ok := map[uint64]bool{}
+	if w := in.WorkshopOf(appid); w != nil {
+		for _, it := range w.Items {
+			ok[it.ID] = it.Installed && it.Latest <= it.Updated
+		}
+	}
+	for _, id := range dedupe(ids) {
+		r.Total++
+		if ok[id] {
+			r.Ready++
+		} else {
+			r.Waiting = append(r.Waiting, id)
+		}
+	}
+	return r, nil
+}
+
+// ModNeeds dice qué otros mods necesitan esos para funcionar, y los que necesitan esos
+// otros (Steam no los pone solo). Se pregunta a Steam: se llama justo antes de suscribirse,
+// que ya conecta.
+func (a *App) ModNeeds(appid uint32, ids []uint64) []Mod {
+	out := []Mod{}
+	seen := map[uint64]bool{}
+	level := dedupe(ids)
+	for _, id := range level {
+		seen[id] = true
+	}
+	for depth := 0; depth < 6 && len(level) > 0 && len(seen) < 1000; depth++ {
+		if need := a.needDetails(level, true, 7*24*time.Hour); len(need) > 0 {
+			var items []steamworks.Item
+			if a.wsCall(appid, wsRequest{Op: "details", IDs: need}, 25*time.Second, &items) == nil {
+				a.wcache.put(items, true)
+				a.wcache.save()
+			}
+		}
+		var next []uint64
+		for _, id := range level {
+			e, _ := a.wcache.get(id)
+			for _, c := range e.Item.Children {
+				if c != 0 && !seen[c] && !e.Item.Collection {
+					seen[c] = true
+					next = append(next, c)
+				}
+			}
+		}
+		a.ensureDetails(appid, next, false, 7*24*time.Hour) // sus nombres, aunque Steam no conteste
+		for _, id := range next {
+			out = append(out, a.modFrom(id))
+		}
+		level = next
+	}
+	return out
+}
 
 // ModDetails devuelve los datos de unos mods (para los presets: nombres,
 // tamaños y si existen). No pregunta a Steam si no está ya conectado.
@@ -757,10 +868,24 @@ func (a *App) ModInfo(appid uint32, id uint64, live bool) (ModInfoData, error) {
 		}
 	}
 	d.Stars = -1
+	// los comentarios se piden a la vez que la página: así no se suman las dos esperas
+	type comments struct {
+		n    int
+		list []ModComment
+	}
+	talk := make(chan comments, 1)
+	go func(owner string) {
+		n, list := webComments(owner, id)
+		talk <- comments{n, list}
+	}(d.Mod.Owner)
 	req, _ := http.NewRequest("GET", "https://steamcommunity.com/sharedfiles/filedetails/?id="+strconv.FormatUint(id, 10), nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TurboGAMES")
 	req.Header.Set("Accept-Language", "es-ES,es;q=0.9")
 	resp, err := webClient.Do(req)
+	if err == nil && resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		err = fmt.Errorf("Steam ha contestado %d", resp.StatusCode)
+	}
 	if err != nil {
 		d.PageError = "No se pudo abrir su página del Workshop"
 	} else {
@@ -793,23 +918,8 @@ func (a *App) ModInfo(appid uint32, id uint64, live bool) (ModInfoData, error) {
 			d.Required = a.ModDetails(appid, req)
 		}
 	}
-	// Los comentarios no vienen en la página: la web los pide aparte. Si el
-	// perfil del autor es privado, Steam no los da sin iniciar sesión.
-	if d.Mod.Owner != "" {
-		var r struct {
-			Success bool    `json:"success"`
-			Total   flexNum `json:"total_count"`
-			HTML    string  `json:"comments_html"`
-		}
-		u := "https://steamcommunity.com/comment/PublishedFile_Public/render/" + d.Mod.Owner + "/" + strconv.FormatUint(id, 10) + "/"
-		if postForm(u, url.Values{"start": {"0"}, "count": {"10"}}, &r) == nil && r.Success {
-			d.CommentsN = int(r.Total)
-			for _, m := range reComment.FindAllStringSubmatch(r.HTML, 10) {
-				t, _ := strconv.ParseInt(m[2], 10, 64)
-				d.CommentList = append(d.CommentList, ModComment{Author: clip(htmlText(m[1]), 64), Text: clip(htmlText(m[3]), 1500), Time: t})
-			}
-		}
-	}
+	c := <-talk
+	d.CommentsN, d.CommentList = c.n, c.list
 	if d.CommentsN == 0 {
 		d.CommentsN = int(d.Mod.Comments)
 	}
@@ -824,6 +934,28 @@ func (a *App) ModInfo(appid uint32, id uint64, live bool) (ModInfoData, error) {
 	}
 	a.fillAuthors([]string{d.Mod.Owner})
 	return d, nil
+}
+
+// webComments trae los últimos comentarios de un mod. No vienen en su página: la web los
+// pide aparte. Si el perfil del autor es privado, Steam no los da sin iniciar sesión.
+func webComments(owner string, id uint64) (total int, list []ModComment) {
+	if owner == "" {
+		return 0, nil
+	}
+	var r struct {
+		Success bool    `json:"success"`
+		Total   flexNum `json:"total_count"`
+		HTML    string  `json:"comments_html"`
+	}
+	u := "https://steamcommunity.com/comment/PublishedFile_Public/render/" + owner + "/" + strconv.FormatUint(id, 10) + "/"
+	if postForm(u, url.Values{"start": {"0"}, "count": {"10"}}, &r) != nil || !r.Success {
+		return 0, nil
+	}
+	for _, m := range reComment.FindAllStringSubmatch(r.HTML, 10) {
+		t, _ := strconv.ParseInt(m[2], 10, 64)
+		list = append(list, ModComment{Author: clip(htmlText(m[1]), 64), Text: clip(htmlText(m[3]), 1500), Time: t})
+	}
+	return int(r.Total), list
 }
 
 // ---------- buscar en el Workshop ----------
@@ -931,6 +1063,16 @@ type ModFailure struct {
 // que falle por algo pasajero se vuelve a intentar una vez. Si va a quitar algo, antes guarda un preset
 // automático con lo que había.
 func (a *App) ModsChange(appid uint32, subscribe, unsubscribe []uint64) (ModsChangeResult, error) {
+	return a.modsChange(appid, subscribe, unsubscribe, true)
+}
+
+// ModsChangeNoBackup hace lo mismo sin guardar antes la copia automática (cuando no se ha
+// podido y se ha dicho que se siga igualmente).
+func (a *App) ModsChangeNoBackup(appid uint32, subscribe, unsubscribe []uint64) (ModsChangeResult, error) {
+	return a.modsChange(appid, subscribe, unsubscribe, false)
+}
+
+func (a *App) modsChange(appid uint32, subscribe, unsubscribe []uint64, backup bool) (ModsChangeResult, error) {
 	r := ModsChangeResult{Failed: []ModFailure{}}
 	if !a.modsMu.TryLock() {
 		return r, errors.New("Ya hay un cambio de mods en marcha")
@@ -951,14 +1093,16 @@ func (a *App) ModsChange(appid uint32, subscribe, unsubscribe []uint64) (ModsCha
 	if err := a.wsCall(appid, wsRequest{Op: "subscribed"}, 30*time.Second, &before); err != nil {
 		return r, err
 	}
-	if len(unsubscribe) > 0 && len(before) > 0 {
+	if backup && len(unsubscribe) > 0 && len(before) > 0 {
 		ids := make([]uint64, 0, len(before))
 		for _, s := range before {
 			ids = append(ids, s.ID)
 		}
-		if p, err := a.autoBackup(appid, ids); err == nil {
-			r.Backup = p.Name
+		p, err := a.autoBackup(appid, ids)
+		if err != nil {
+			return r, fmt.Errorf("No se ha podido guardar la copia de lo que tienes ahora (%v), así que no se ha quitado nada", err)
 		}
+		r.Backup = p.Name
 	}
 	done := 0
 	title := func(id uint64) string {

@@ -21,6 +21,9 @@ type fakeWS struct {
 }
 
 func openFakeWS(string, uint32) (wsClient, error) {
+	if os.Getenv("TURBOGAMES_FAKE_WS") == "no contesta" {
+		time.Sleep(time.Hour)
+	}
 	f := &fakeWS{subs: map[uint64]bool{}, tries: map[uint64]int{}}
 	for id := uint64(200); id < 400; id++ {
 		f.subs[id] = true
@@ -40,6 +43,9 @@ func (f *fakeWS) Subscribed() []uint64 {
 }
 func (f *fakeWS) State(id uint64) steamworks.ItemState { return steamworks.ItemState{ID: id, Flags: 1} }
 func (f *fakeWS) Details(ids []uint64) ([]steamworks.Item, error) {
+	if os.Getenv("TURBOGAMES_FAKE_WS") == "lento" {
+		time.Sleep(time.Hour)
+	}
 	return nil, errors.New("sin datos")
 }
 func (f *fakeWS) Subscribe(id uint64) error   { return nil }
@@ -125,5 +131,4 @@ func TestModsChangeBatch(t *testing.T) {
 	if !r.Canceled || r.Unsubscribed+len(r.Failed) >= len(unsub) {
 		t.Fatalf("no ha parado: %+v", r)
 	}
-	_ = os.Getenv
 }

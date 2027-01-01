@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"turbogames/internal/vdf"
 )
@@ -22,6 +23,7 @@ type WorkshopItem struct {
 	SubscribedBy uint32 `json:"subscribedBy"`
 	Dir          string `json:"dir"`
 	Library      string `json:"library"`
+	Added        int64  `json:"added"` // cuándo se bajó por primera vez a este PC
 }
 
 // WorkshopApp son los mods de un juego en este PC.
@@ -35,10 +37,17 @@ type WorkshopApp struct {
 }
 
 // Workshop lee los mods de todos los juegos en todas las bibliotecas.
-func (in *Install) Workshop() map[uint32]*WorkshopApp {
+func (in *Install) Workshop() map[uint32]*WorkshopApp { return in.workshop("*") }
+
+// WorkshopOf lee solo los de un juego (nil si no tiene).
+func (in *Install) WorkshopOf(appid uint32) *WorkshopApp {
+	return in.workshop(strconv.FormatUint(uint64(appid), 10))[appid]
+}
+
+func (in *Install) workshop(which string) map[uint32]*WorkshopApp {
 	out := map[uint32]*WorkshopApp{}
 	for _, lib := range in.Libraries() {
-		files, _ := filepath.Glob(filepath.Join(lib.Path, "steamapps", "workshop", "appworkshop_*.acf"))
+		files, _ := filepath.Glob(filepath.Join(lib.Path, "steamapps", "workshop", "appworkshop_"+which+".acf"))
 		for _, f := range files {
 			w := parseWorkshopACF(f, lib.Path)
 			if w == nil || out[w.AppID] != nil {
@@ -105,6 +114,8 @@ func parseWorkshopACF(path, lib string) *WorkshopApp {
 		if it.Installed {
 			if st, err := os.Stat(it.Dir); err != nil || !st.IsDir() {
 				it.Installed, it.Dir = false, ""
+			} else if d, ok := st.Sys().(*syscall.Win32FileAttributeData); ok {
+				it.Added = d.CreationTime.Nanoseconds() / 1e9
 			}
 		}
 		w.Items = append(w.Items, *it)

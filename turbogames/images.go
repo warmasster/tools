@@ -29,7 +29,7 @@ type imageServer struct {
 	sem    chan struct{}
 
 	mu       sync.Mutex
-	missing  map[string]time.Time // lo que no existe, para no pedirlo cada vez
+	missing  map[string]time.Time // lo que no hay, y hasta cuándo no se vuelve a pedir
 	inflight map[string]*sync.WaitGroup
 }
 
@@ -75,7 +75,7 @@ func (s *imageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		p := s.find(in, uint32(id), parts[3])
 		if p == "" {
-			w.Header().Set("Cache-Control", "max-age=600")
+			w.Header().Set("Cache-Control", "no-store") // aquí ya se recuerda lo que no hay
 			http.NotFound(w, r)
 			return
 		}
@@ -88,7 +88,7 @@ func (s *imageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		p := s.findMod(id)
 		if p == "" {
-			w.Header().Set("Cache-Control", "max-age=600")
+			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return
 		}
@@ -137,7 +137,7 @@ func (s *imageServer) find(in *steam.Install, appid uint32, kind string) string 
 	}
 
 	s.mu.Lock()
-	if t, ok := s.missing[key]; ok && time.Since(t) < 30*time.Minute {
+	if t, ok := s.missing[key]; ok && time.Now().Before(t) {
 		s.mu.Unlock()
 		return ""
 	}
@@ -151,12 +151,12 @@ func (s *imageServer) find(in *steam.Install, appid uint32, kind string) string 
 	s.inflight[key] = wg
 	s.mu.Unlock()
 
-	p := s.download(appid, kind, meta, key)
+	p, wait := s.download(appid, kind, meta, key)
 
 	s.mu.Lock()
 	delete(s.inflight, key)
 	if p == "" {
-		s.missing[key] = time.Now()
+		s.missing[key] = time.Now().Add(wait)
 	}
 	s.mu.Unlock()
 	wg.Done()
@@ -173,12 +173,20 @@ func (s *imageServer) cached(key string) string {
 	return ""
 }
 
-func (s *imageServer) download(appid uint32, kind string, meta steam.AppMeta, key string) string {
+// Cuánto se espera para volver a pedir una imagen: mucho si no existe, y poco si es que no hay
+// conexión (al volver Internet tienen que salir sin reiniciar nada).
+const (
+	imgNone    = 30 * time.Minute
+	imgOffline = 20 * time.Second
+)
+
+// download baja la primera de esas imágenes que haya; si no hay ninguna, dice cuánto esperar.
+func (s *imageServer) download(appid uint32, kind string, meta steam.AppMeta, key string) (string, time.Duration) {
 	id := strconv.FormatUint(uint64(appid), 10)
 	var urls []string
 	if kind == "icon" {
 		if meta.Icon == "" || !steam.SafeRel(meta.Icon) || strings.Contains(meta.Icon, "/") {
-			return ""
+			return "", imgNone
 		}
 		urls = []string{"https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/" + id + "/" + meta.Icon + ".jpg"}
 	} else {
@@ -190,13 +198,18 @@ func (s *imageServer) download(appid uint32, kind string, meta steam.AppMeta, ke
 	}
 	s.sem <- struct{}{}
 	defer func() { <-s.sem }()
+	wait := imgNone
 	for _, u := range urls {
 		resp, err := s.client.Get(u)
 		if err != nil {
+			wait = imgOffline
 			continue
 		}
 		ct := resp.Header.Get("Content-Type")
 		if resp.StatusCode != 200 || !strings.HasPrefix(ct, "image/") {
+			if resp.StatusCode >= 500 || resp.StatusCode == 429 {
+				wait = imgOffline
+			}
 			resp.Body.Close()
 			continue
 		}
@@ -207,17 +220,18 @@ func (s *imageServer) download(appid uint32, kind string, meta steam.AppMeta, ke
 		data, err := io.ReadAll(io.LimitReader(resp.Body, 12<<20))
 		resp.Body.Close()
 		if err != nil || len(data) == 0 {
+			wait = imgOffline
 			continue
 		}
 		_ = os.MkdirAll(s.dir, 0o755)
 		p := filepath.Join(s.dir, key+ext)
 		tmp := p + ".tmp"
 		if os.WriteFile(tmp, data, 0o644) == nil && os.Rename(tmp, p) == nil {
-			return p
+			return p, 0
 		}
 		os.Remove(tmp)
 	}
-	return ""
+	return "", wait
 }
 
 // modImageHost: las imágenes de los mods solo se bajan de los servidores de
@@ -253,7 +267,7 @@ func (s *imageServer) findMod(id uint64) string {
 		}
 	}
 	s.mu.Lock()
-	if t, ok := s.missing[key]; ok && time.Since(t) < 30*time.Minute {
+	if t, ok := s.missing[key]; ok && time.Now().Before(t) {
 		s.mu.Unlock()
 		return ""
 	}
@@ -267,12 +281,12 @@ func (s *imageServer) findMod(id uint64) string {
 	s.inflight[key] = wg
 	s.mu.Unlock()
 
-	p := s.downloadMod(raw, key)
+	p, wait := s.downloadMod(raw, key)
 
 	s.mu.Lock()
 	delete(s.inflight, key)
 	if p == "" {
-		s.missing[key] = time.Now()
+		s.missing[key] = time.Now().Add(wait)
 	}
 	s.mu.Unlock()
 	wg.Done()
@@ -289,17 +303,20 @@ func (s *imageServer) findModCached(key string) string {
 	return ""
 }
 
-func (s *imageServer) downloadMod(raw, key string) string {
+func (s *imageServer) downloadMod(raw, key string) (string, time.Duration) {
 	s.sem <- struct{}{}
 	defer func() { <-s.sem }()
 	resp, err := modImageClient.Get(raw)
 	if err != nil {
-		return ""
+		return "", imgOffline
 	}
 	defer resp.Body.Close()
 	ct := resp.Header.Get("Content-Type")
+	if resp.StatusCode >= 500 || resp.StatusCode == 429 {
+		return "", imgOffline
+	}
 	if resp.StatusCode != 200 || !strings.HasPrefix(ct, "image/") {
-		return ""
+		return "", imgNone
 	}
 	ext := ".jpg"
 	switch {
@@ -312,14 +329,14 @@ func (s *imageServer) downloadMod(raw, key string) string {
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil || len(data) == 0 {
-		return ""
+		return "", imgOffline
 	}
 	_ = os.MkdirAll(s.dir, 0o755)
 	p := filepath.Join(s.dir, key+ext)
 	tmp := p + ".tmp"
 	if os.WriteFile(tmp, data, 0o644) == nil && os.Rename(tmp, p) == nil {
-		return p
+		return p, 0
 	}
 	os.Remove(tmp)
-	return ""
+	return "", imgOffline
 }

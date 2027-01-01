@@ -40,7 +40,8 @@ func main() {
 		os.Exit(workshopChild(os.Args[2:]))
 	}
 	app := NewApp()
-	err := wails.Run(&options.App{
+	app.launch = parseLaunch(os.Args[1:])
+	err := wails.Run(aspectoAplicar("turbogames", &options.App{
 		Title:            "TurboGAMES",
 		Width:            1280,
 		Height:           820,
@@ -48,16 +49,19 @@ func main() {
 		MinHeight:        660,
 		Frameless:        true,
 		BackgroundColour: &options.RGBA{R: 16, G: 18, B: 22, A: 255},
-		AssetServer:      &assetserver.Options{Assets: assets, Handler: app.images},
+		AssetServer:      &assetserver.Options{Middleware: aspectoServir("turbogames"), Assets: assets, Handler: app.images},
 		OnStartup:        app.startup,
-		OnShutdown:       func(context.Context) { app.shutdownClip(); app.stopWorkshop() },
+		OnShutdown:       func(context.Context) { app.shutdownClip(); app.quitWorkshop(); app.wcache.flush() },
 		Bind:             []interface{}{app},
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "turbogames-7c1f3e52-cuentas",
-			OnSecondInstanceLaunch: func(options.SecondInstanceData) {
+			OnSecondInstanceLaunch: func(d options.SecondInstanceData) {
 				if app.ctx != nil {
 					runtime.WindowUnminimise(app.ctx)
 					runtime.Show(app.ctx)
+					if l := parseLaunch(d.Args); !l.empty() {
+						app.emit("launch", l) // un acceso directo, con el programa ya abierto
+					}
 				}
 			},
 		},
@@ -66,7 +70,7 @@ func main() {
 			WebviewUserDataPath: filepath.Join(dataDir(), "webview"),
 			DisablePinchZoom:    true,
 		},
-	})
+	}))
 	if err != nil {
 		t, _ := xwin.UTF16PtrFromString("TurboGAMES")
 		m, _ := xwin.UTF16PtrFromString("No se pudo iniciar TurboGAMES:\n\n" + err.Error())

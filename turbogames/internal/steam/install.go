@@ -24,7 +24,7 @@ type Install struct {
 }
 
 // ErrNotFound: Steam no está instalado (o no se encuentra).
-var ErrNotFound = errors.New("no se encuentra Steam en este PC")
+var ErrNotFound = errors.New("No se encuentra Steam en este PC")
 
 // Locate busca Steam: primero la carpeta indicada (si hay), luego el registro
 // del usuario, luego el de la máquina y por último la ruta de siempre.
@@ -121,8 +121,14 @@ type Status struct {
 	AutoLogin  string `json:"autoLogin"`  // cuenta con la que entrará la próxima vez
 }
 
+// StatusHook, en las pruebas, contesta en vez del Steam de verdad.
+var StatusHook func() Status
+
 // ReadStatus mira los procesos y el registro.
 func (in *Install) ReadStatus() Status {
+	if StatusHook != nil {
+		return StatusHook()
+	}
 	var s Status
 	for _, p := range processes() {
 		if strings.EqualFold(p.name, "steam.exe") {

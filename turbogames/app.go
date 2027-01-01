@@ -48,7 +48,10 @@ type App struct {
 	wcache     *wsCache     // datos de los mods (nombres, imágenes, votos…)
 	presets    *presetStore // presets de mods
 	gmeta      *gameMetaStore
-	mstore     *modStore // etiquetas tuyas de los mods e historial de suscripciones
+	mstore     *modStore  // etiquetas tuyas de los mods e historial de suscripciones
+	prefs      *prefStore // cuenta de cada juego, orden de las cuentas y últimas partidas
+	last       *lastSeen  // lo que se vio la última vez, para enseñarlo nada más abrir
+	launch     launchArgs // con qué se ha abierto (un acceso directo)
 	modsMu     sync.Mutex
 	modsCancel atomic.Bool
 	modsApp    atomic.Uint32 // juego cuyos mods se están viendo (para los datos en segundo plano)
@@ -60,14 +63,24 @@ func NewApp() *App {
 	a := &App{settings: defaultSettings(), uaCache: map[uint32]uaEntry{}}
 	_ = loadJSON(filepath.Join(dataDir(), "ajustes.json"), &a.settings)
 	a.settings.normalize()
-	a.metas = loadMetaStore(filepath.Join(dataDir(), "cuentas.json"))
-	a.vault = vault.Open(filepath.Join(dataDir(), "boveda.dat"))
-	a.locate()
+	// todo a la vez: hasta que no acaba el más lento no se abre la ventana
+	var wg sync.WaitGroup
+	for _, load := range []func(){
+		func() { a.metas = loadMetaStore(filepath.Join(dataDir(), "cuentas.json")) },
+		func() { a.vault = vault.Open(filepath.Join(dataDir(), "boveda.dat")) },
+		a.locate,
+		func() { a.wcache = loadWsCache(filepath.Join(dataDir(), "cache", "workshop.json")) },
+		func() { a.presets = loadPresetStore(filepath.Join(dataDir(), "presets.json")) },
+		func() { a.gmeta = loadGameMetaStore(filepath.Join(dataDir(), "juegos.json")) },
+		func() { a.mstore = loadModStore(filepath.Join(dataDir(), "mods.json")) },
+		func() { a.prefs = newPrefStore() },
+		func() { a.last = newLastSeen() },
+	} {
+		wg.Add(1)
+		go func() { defer wg.Done(); load() }()
+	}
+	wg.Wait()
 	a.images = newImageServer(a)
-	a.wcache = loadWsCache(filepath.Join(dataDir(), "cache", "workshop.json"))
-	a.presets = loadPresetStore(filepath.Join(dataDir(), "presets.json"))
-	a.gmeta = loadGameMetaStore(filepath.Join(dataDir(), "juegos.json"))
-	a.mstore = loadModStore(filepath.Join(dataDir(), "mods.json"))
 	return a
 }
 
@@ -106,6 +119,9 @@ func (a *App) startup(ctx context.Context) {
 		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{Type: runtime.WarningDialog, Title: "TurboGAMES", Message: t})
 	})
 	a.watchSession()
+	if a.getSettings().TaskbarAccounts {
+		go a.updateJumpList()
+	}
 }
 
 func (a *App) emit(name string, data any) {
@@ -195,13 +211,21 @@ type InitData struct {
 	Settings Settings   `json:"settings"`
 	Vault    VaultState `json:"vault"`
 	Accounts []Account  `json:"accounts"`
+	Games    *GamesData `json:"games"` // los de la última vez (null si no hay)
+	Launch   launchArgs `json:"launch"`
 	Error    string     `json:"error,omitempty"`
 }
 
-// Init es la primera llamada de la interfaz.
+// Init es la primera llamada de la interfaz y contesta al momento: con lo que se vio la
+// última vez o, si es la primera, con las cuentas sin contar sus juegos. Lo de ahora lo
+// pide la interfaz después, con Accounts y Games.
 func (a *App) Init() InitData {
-	d := InitData{Version: version, Steam: a.Status(), Settings: a.getSettings(), Vault: a.VaultState()}
-	acc, err := a.buildAccounts()
+	d := InitData{Version: version, Steam: a.Status(), Settings: a.getSettings(), Vault: a.VaultState(), Launch: a.launch}
+	if accs, games, ok := a.lastTime(d.Steam); ok {
+		d.Accounts, d.Games = accs, games
+		return d
+	}
+	acc, err := a.buildAccounts(false)
 	d.Accounts = acc
 	if err != nil {
 		d.Error = "No se pudieron leer las cuentas de Steam: " + err.Error()
@@ -211,7 +235,11 @@ func (a *App) Init() InitData {
 
 // Accounts devuelve la lista de cuentas.
 func (a *App) Accounts() ([]Account, error) {
-	return a.buildAccounts()
+	list, err := a.buildAccounts(true)
+	if err == nil {
+		a.rememberAccounts(list)
+	}
+	return list, err
 }
 
 // GameName devuelve el nombre de un juego por su número.
@@ -237,6 +265,11 @@ type MetaPatch struct {
 
 // UpdateAccount guarda alias, notas, etiquetas, favorita u oculta.
 func (a *App) UpdateAccount(name string, p MetaPatch) error {
+	if p.Tags != nil {
+		if err := tagsError(*p.Tags); err != nil {
+			return err
+		}
+	}
 	return a.metas.update(name, func(m *Meta) {
 		if p.Alias != nil {
 			m.Alias = clip(strings.TrimSpace(*p.Alias), 40)
@@ -264,7 +297,7 @@ func (a *App) AddManualAccount(name string) (AddResult, error) {
 	if msg := accountNameError(name); msg != "" {
 		return AddResult{}, errors.New(msg)
 	}
-	accs, _ := a.buildAccounts()
+	accs, _ := a.buildAccounts(false)
 	for _, acc := range accs {
 		if acc.Key == keyOf(name) {
 			if !acc.Hidden {
@@ -309,6 +342,12 @@ func (a *App) ForgetAccount(name string, o ForgetOptions) error {
 		}
 	}
 	if o.Steam && in != nil {
+		if err := in.CheckAccounts(); err != nil {
+			return err
+		}
+		if !a.modsIdle() {
+			return errModsBusy
+		}
 		if !a.beginSwitch() {
 			return errors.New("Espera a que termine el cambio de cuenta")
 		}
@@ -346,8 +385,9 @@ func (a *App) ForgetAccount(name string, o ForgetOptions) error {
 		a.touchVault()
 		_ = a.metas.update(name, func(m *Meta) { m.HasSecret = false })
 	}
-	if inSteam {
-		// Steam la sigue recordando: solo se oculta para que no vuelva a salir
+	if m, ok := a.metas.get(name); inSteam || (ok && m.HasSecret && a.vault.Exists()) {
+		// Steam la sigue recordando, o su contraseña sigue en la bóveda: solo se oculta
+		// para que no vuelva a salir
 		return a.metas.update(name, func(m *Meta) { m.Hidden = true })
 	}
 	return a.metas.remove(name)
@@ -360,12 +400,15 @@ func (a *App) GetSettings() Settings { return a.getSettings() }
 func (a *App) SaveSettings(s Settings) (SteamState, error) {
 	s.normalize()
 	a.smu.Lock()
-	changedDir := a.settings.SteamDir != s.SteamDir
+	changedDir, changedList := a.settings.SteamDir != s.SteamDir, a.settings.TaskbarAccounts != s.TaskbarAccounts
 	a.settings = s
 	err := saveJSON(filepath.Join(dataDir(), "ajustes.json"), s)
 	a.smu.Unlock()
 	if changedDir {
 		a.locate()
+	}
+	if changedList {
+		go a.updateJumpList()
 	}
 	return a.Status(), err
 }
@@ -402,12 +445,13 @@ func (a *App) OpenFolder(path string) error {
 	return cmd.Start()
 }
 
-var steamURLRe = regexp.MustCompile(`^steam://(install|validate|nav/games/details)/\d{1,10}$|^steam://open/main$`)
+var steamURLRe = regexp.MustCompile(`^steam://(install|uninstall|validate|nav/games/details)/\d{1,10}$|^steam://open/(main|downloads)$`)
 
 // SteamURL abre una dirección steam:// (tienda, propiedades, verificar…).
 func (a *App) SteamURL(u string) error {
-	// Solo lo que usa la ventana: instalar, verificar y ver un juego, o abrir Steam.
-	// steam://run/…//argumentos, uninstall, exit… no pasan.
+	// Solo lo que usa la ventana: instalar, desinstalar (Steam pregunta siempre antes),
+	// verificar y ver un juego, o abrir Steam o sus descargas. steam://run/…//argumentos,
+	// exit… no pasan.
 	if !steamURLRe.MatchString(u) {
 		return errors.New("dirección no válida")
 	}

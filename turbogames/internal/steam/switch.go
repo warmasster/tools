@@ -17,12 +17,14 @@ import (
 
 // ErrRunning: hay que cerrar Steam antes de tocar sus archivos (al salir los
 // reescribe y desharía el cambio).
-var ErrRunning = errors.New("Steam sigue abierto")
+var ErrRunning = errors.New("Steam no se deja cerrar. Ciérralo tú (clic derecho en su icono, junto al reloj › Salir) y prueba otra vez")
 
 // Shutdown cierra Steam: primero se lo pide (steam.exe -shutdown, que guarda
 // todo y cierra la sesión limpia) y, si no ha cerrado en el tiempo dado, lo
 // cierra a la fuerza.
-func (in *Install) Shutdown(timeout time.Duration) error {
+func (in *Install) Shutdown(timeout time.Duration) error { return closeHook(in, timeout) }
+
+func (in *Install) shutdown(timeout time.Duration) error {
 	if len(in.ownPIDs(true)) == 0 {
 		// pueden quedar restos (steamwebhelper) de un cierre anterior
 		for _, pid := range in.ownPIDs(false) {
@@ -52,8 +54,10 @@ func (in *Install) Shutdown(timeout time.Duration) error {
 	for _, pid := range in.ownPIDs(false) {
 		killPID(pid)
 	}
-	if !in.waitOwnGone(false, 6*time.Second) {
-		return errors.New("no se ha podido cerrar Steam")
+	// basta con que se haya ido steam.exe, que es quien escribe sus archivos: si se queda
+	// colgada una ventana suya y se diera por fallado, Steam se quedaría cerrado
+	if !in.waitOwnGone(true, 6*time.Second) {
+		return ErrRunning
 	}
 	return nil
 }
@@ -66,19 +70,68 @@ var (
 	runningHook   = func() bool { return len(steamPIDs(true)) > 0 }
 	autoLoginHook = setAutoLoginUser
 	autoLoginGet  = currentAutoLogin
+	closeHook     = (*Install).shutdown
+	openHook      = (*Install).start
 )
+
+// Fake hace de Steam y de registro en las pruebas de fuera de este paquete: nada de lo que
+// pase llega al Steam de verdad.
+type Fake struct {
+	Status
+	CloseErr, OpenErr, AutoErr error      // qué falla
+	Opened                     [][]string // con qué se ha abierto
+	OnOpen                     func(f *Fake)
+}
+
+// Use pone f en lugar de Steam y devuelve cómo quitarlo.
+func (f *Fake) Use(localVDF string) (undo func()) {
+	a, b, c, d, e, g, h, i, j := runningHook, autoLoginHook, autoLoginGet, closeHook, openHook, resetActiveHook, checkSignedHook, localVDFHook, StatusHook
+	runningHook = func() bool { return f.Running }
+	StatusHook = func() Status { return f.Status }
+	autoLoginGet = func() string { return f.AutoLogin }
+	autoLoginHook = func(s string) error {
+		if f.AutoErr == nil {
+			f.AutoLogin = s
+		}
+		return f.AutoErr
+	}
+	closeHook = func(*Install, time.Duration) error {
+		if f.CloseErr == nil {
+			f.Running = false
+		}
+		return f.CloseErr
+	}
+	openHook = func(_ *Install, args []string) error {
+		if f.OpenErr != nil {
+			return f.OpenErr
+		}
+		f.Opened = append(f.Opened, args)
+		f.Running = true
+		if f.OnOpen != nil {
+			f.OnOpen(f)
+		}
+		return nil
+	}
+	resetActiveHook = func() error { f.ActiveUser = 0; return nil }
+	checkSignedHook = func(string) error { return nil }
+	localVDFHook = func() string { return localVDF }
+	return func() {
+		runningHook, autoLoginHook, autoLoginGet, closeHook, openHook, resetActiveHook, checkSignedHook, localVDFHook, StatusHook = a, b, c, d, e, g, h, i, j
+	}
+}
 
 // PrepareLogin deja todo listo para que, al abrir Steam, entre directamente
 // con esa cuenta. Steam tiene que estar cerrado.
 //
 // En loginusers.vdf la cuenta queda como la de inicio automático (AutoLogin, y
 // también MostRecent/AllowAutoLogin si el archivo es de una versión antigua) y
-// las demás no. En el registro, AutoLoginUser apunta a ella.
+// las demás no. En el registro, AutoLoginUser apunta a ella. O se cambian las dos cosas
+// o ninguna: si falla la segunda, la primera vuelve a como estaba.
 func (in *Install) PrepareLogin(account string, offline bool) error {
 	if in.Running() {
 		return ErrRunning
 	}
-	if err := in.editLoginUsers(func(u *vdf.Node, isTarget bool) {
+	undo, err := in.editLoginUsers(func(u *vdf.Node, isTarget bool) {
 		if isTarget {
 			u.Set("RememberPassword", "1")
 			u.Set("AutoLogin", "1")
@@ -95,10 +148,17 @@ func (in *Install) PrepareLogin(account string, offline bool) error {
 		}
 		u.SetIfPresent("AutoLogin", "0")
 		u.SetIfPresent("MostRecent", "0")
-	}, account); err != nil {
+	}, account)
+	if err != nil {
 		return err
 	}
-	return autoLoginHook(account)
+	prev := autoLoginGet()
+	if autoLoginHook(account) != nil {
+		undo()
+		_ = autoLoginHook(prev)
+		return errors.New("Windows no ha dejado decirle a Steam con qué cuenta entrar. No se ha cambiado nada")
+	}
+	return nil
 }
 
 // Forget hace que Steam olvide una cuenta en este PC: la quita de
@@ -109,7 +169,8 @@ func (in *Install) Forget(account string) error {
 		return ErrRunning
 	}
 	p := in.LoginUsersPath()
-	if root, err := vdf.ParseFile(p); err == nil {
+	undo := func() {}
+	if was, root, err := readKeep(p); err == nil {
 		users := root.Get("users")
 		changed := false
 		if users != nil {
@@ -121,13 +182,16 @@ func (in *Install) Forget(account string) error {
 			}
 		}
 		if changed {
-			in.backup(p)
-			if err := vdf.WriteFile(p, root); err != nil {
+			if err := in.backup(p); err != nil {
 				return err
 			}
+			if err := vdf.WriteFile(p, root); err != nil {
+				return fileErr(p, err)
+			}
+			undo = func() { _ = vdf.WriteBytes(p, was) }
 		}
 	} else if !os.IsNotExist(err) {
-		return err
+		return fileErr(p, err)
 	}
 
 	lp := LocalVDF()
@@ -138,8 +202,12 @@ func (in *Install) Forget(account string) error {
 				n += cc.Remove(k)
 			}
 			if n > 0 {
-				in.backup(lp)
-				if err := vdf.WriteFile(lp, root); err != nil {
+				err := in.backup(lp)
+				if err == nil {
+					err = fileErr(lp, vdf.WriteFile(lp, root))
+				}
+				if err != nil {
+					undo() // olvidada a medias no: o del todo, o como estaba
 					return err
 				}
 			}
@@ -151,7 +219,7 @@ func (in *Install) Forget(account string) error {
 	in.scrubBackups(account)
 
 	if strings.EqualFold(autoLoginGet(), account) {
-		return autoLoginHook("")
+		_ = autoLoginHook("") // si no se puede, Steam pedirá entrar: ya no tiene su sesión
 	}
 	return nil
 }
@@ -186,18 +254,29 @@ func (in *Install) scrubBackups(account string) {
 	}
 }
 
-func (in *Install) editLoginUsers(fn func(u *vdf.Node, isTarget bool), account string) error {
-	p := in.LoginUsersPath()
-	root, err := vdf.ParseFile(p)
+// readKeep lee un .vdf y devuelve también sus bytes, para poder volver a dejarlo igual.
+func readKeep(p string) ([]byte, *vdf.Node, error) {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	root, err := vdf.Parse(b)
+	return b, root, err
+}
+
+// editLoginUsers cambia loginusers.vdf y devuelve cómo volver a dejarlo como estaba.
+func (in *Install) editLoginUsers(fn func(u *vdf.Node, isTarget bool), account string) (undo func(), err error) {
+	p, undo := in.LoginUsersPath(), func() {}
+	was, root, err := readKeep(p)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil // Steam aún no recuerda ninguna cuenta
+			return undo, nil // Steam aún no recuerda ninguna cuenta
 		}
-		return err
+		return undo, fileErr(p, err)
 	}
 	users := root.Get("users")
 	if users == nil {
-		return nil
+		return undo, nil
 	}
 	for _, u := range users.Children {
 		if !u.IsObject() {
@@ -205,8 +284,26 @@ func (in *Install) editLoginUsers(fn func(u *vdf.Node, isTarget bool), account s
 		}
 		fn(u, account != "" && strings.EqualFold(u.Str("AccountName"), account))
 	}
-	in.backup(p)
-	return vdf.WriteFile(p, root)
+	if err := in.backup(p); err != nil {
+		return undo, err
+	}
+	if err := vdf.WriteFile(p, root); err != nil {
+		return undo, fileErr(p, err)
+	}
+	return func() { _ = vdf.WriteBytes(p, was) }, nil
+}
+
+// CheckAccounts mira si la lista de cuentas de Steam se puede leer, para no cerrar Steam y
+// descubrirlo después. Steam puede estar escribiéndola justo ahora: se prueba varias veces.
+func (in *Install) CheckAccounts() (err error) {
+	p := in.LoginUsersPath()
+	for i := 0; i < 5; i++ {
+		if _, _, err = readKeep(p); err == nil || os.IsNotExist(err) {
+			return nil
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return fileErr(p, err)
 }
 
 func currentAutoLogin() string {
@@ -228,8 +325,8 @@ func setAutoLoginUser(account string) error {
 	if err := k.SetStringValue("AutoLoginUser", account); err != nil {
 		return err
 	}
-	// Las versiones antiguas de Steam también miran este valor.
-	return k.SetDWordValue("RememberPassword", 1)
+	_ = k.SetDWordValue("RememberPassword", 1) // solo lo miran las versiones antiguas de Steam
+	return nil
 }
 
 // ResetActiveUser pone a 0 la cuenta abierta en el registro. Si Steam se cerró
@@ -251,7 +348,9 @@ var resetActiveHook = func() error {
 }
 
 // Start abre Steam con los argumentos dados (por ejemplo "-silent").
-func (in *Install) Start(args ...string) error {
+func (in *Install) Start(args ...string) error { return openHook(in, args) }
+
+func (in *Install) start(args []string) error {
 	if err := in.checkSigned(); err != nil {
 		return err
 	}

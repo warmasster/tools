@@ -29,7 +29,7 @@ type Game struct {
 	Name        string       `json:"name"`
 	Type        string       `json:"type"`
 	Installed   bool         `json:"installed"`
-	State       string       `json:"state"` // instalado: ok, update, updating, incomplete, missing
+	State       string       `json:"state"` // instalado: ok, update, updating, incomplete, missing; si no: away (está en un disco que no está conectado)
 	Dir         string       `json:"dir"`
 	Library     string       `json:"library"`
 	Size        int64        `json:"size"`
@@ -48,6 +48,8 @@ type Game struct {
 	Workshop    bool         `json:"workshop"`    // tiene Workshop
 	Mods        int          `json:"mods"`        // mods del Workshop en este PC
 	ModsSize    int64        `json:"modsSize"`
+	Account     string       `json:"account"`    // con qué cuenta se abre siempre («» = la que toque)
+	PrevPlayed  int64        `json:"prevPlayed"` // la partida anterior a la última
 }
 
 // LibraryInfo es una carpeta de juegos con el espacio de su disco.
@@ -151,6 +153,16 @@ func (a *App) Games() (GamesData, error) {
 		return g
 	}
 
+	// los que están en una carpeta de Steam de un disco que ahora no está
+	for _, l := range in.AwayLibraries() {
+		for _, id := range l.Apps {
+			if m, known := meta[id]; known && isPlayable(m.Type) && !isPseudoApp(id) {
+				g := get(id)
+				g.State, g.Library = "away", l.Path
+			}
+		}
+	}
+
 	libs := map[string]*LibraryInfo{}
 	for _, l := range in.Libraries() {
 		li := &LibraryInfo{Path: l.Path, Label: l.Label}
@@ -231,11 +243,20 @@ func (a *App) Games() (GamesData, error) {
 	}
 
 	ws := in.Workshop()
+	last := map[uint32]int64{}
+	for _, g := range games {
+		last[g.AppID] = g.LastPlayed
+	}
+	prev := map[uint32]int64{}
+	if a.prefs != nil {
+		prev = a.prefs.played(last)
+	}
 	for _, g := range games {
 		if g.Name == "" {
 			continue
 		}
 		g.Tags = a.gmeta.tags(g.AppID)
+		g.Account, g.PrevPlayed = a.prefs.account(g.AppID), prev[g.AppID]
 		sort.Strings(g.Collections)
 		if w := ws[g.AppID]; w != nil {
 			g.Mods, g.ModsSize = len(w.Items), w.Size
@@ -262,5 +283,6 @@ func (a *App) Games() (GamesData, error) {
 			d.Libraries[i] = *li
 		}
 	}
+	a.rememberGames(d)
 	return d, nil
 }

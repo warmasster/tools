@@ -37,6 +37,9 @@ func (s *gameMetaStore) tags(appid uint32) []string {
 
 // SetGameTags guarda las etiquetas de un juego.
 func (a *App) SetGameTags(appid uint32, tags []string) ([]string, error) {
+	if err := tagsError(tags); err != nil {
+		return nil, err
+	}
 	tags = cleanTags(tags)
 	s := a.gmeta
 	s.mu.Lock()

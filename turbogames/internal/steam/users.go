@@ -1,6 +1,7 @@
 package steam
 
 import (
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"os"
@@ -113,33 +114,48 @@ func HasToken(keys map[string]bool, account string) bool {
 // ---------- copias de seguridad ----------
 
 // backup copia un archivo a la carpeta de copias antes de tocarlo. Guarda las
-// 10 últimas de cada archivo.
-func (in *Install) backup(path string) {
+// 10 últimas de cada archivo. Si no se puede copiar, da error: sin copia no se toca.
+func (in *Install) backup(path string) error {
 	if in.BackupDir == "" {
-		return
+		return nil
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return
+		return fileErr(path, err)
 	}
-	_ = os.MkdirAll(in.BackupDir, 0o755)
-	base := filepath.Base(path)
+	if err := in.saveCopy(filepath.Base(path), b); err != nil {
+		return errors.New("No se ha podido guardar antes una copia de la lista de cuentas de Steam, así que no se ha tocado nada. Mira si queda sitio en el disco")
+	}
+	return nil
+}
+
+func (in *Install) saveCopy(base string, b []byte) error {
+	if err := os.MkdirAll(in.BackupDir, 0o755); err != nil {
+		return err
+	}
 	// Con milisegundos y sin pisar nunca una copia que ya exista: «Olvidar» hace dos
 	// copias seguidas del mismo archivo y, con segundos, la segunda borraba la
 	// primera (justo la que tenía la cuenta olvidada).
 	stamp := strings.TrimSuffix(base, filepath.Ext(base)) + "-" + time.Now().Format("20060102-150405.000")
+	err := errors.New("sin sitio")
 	for i := 0; i < 100; i++ {
 		name := fmt.Sprintf("%s-%02d%s", stamp, i, filepath.Ext(base)) // el contador mantiene el orden
-		f, err := os.OpenFile(filepath.Join(in.BackupDir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		if os.IsExist(err) {
+		var f *os.File
+		if f, err = os.OpenFile(filepath.Join(in.BackupDir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644); os.IsExist(err) {
 			continue
 		}
 		if err == nil {
-			f.Write(b)
-			f.Sync()
-			f.Close()
+			if _, err = f.Write(b); err == nil {
+				err = f.Sync()
+			}
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
 		}
 		break
+	}
+	if err != nil {
+		return err
 	}
 	prefix := strings.TrimSuffix(base, filepath.Ext(base)) + "-"
 	ents, _ := os.ReadDir(in.BackupDir)
@@ -154,4 +170,16 @@ func (in *Install) backup(path string) {
 		os.Remove(filepath.Join(in.BackupDir, mine[0]))
 		mine = mine[1:]
 	}
+	return nil
+}
+
+// fileErr dice con palabras por qué no se ha podido leer o cambiar un archivo de Steam.
+func fileErr(path string, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, vdf.ErrSyntax):
+		return fmt.Errorf("Steam tiene estropeada su lista de cuentas (%s). Abre Steam y entra a mano una vez: la rehace él solo", filepath.Base(path))
+	}
+	return fmt.Errorf("Windows no deja usar un archivo de Steam (%s). Mira que no esté marcado como «solo lectura» y que no lo tenga abierto otro programa, y prueba otra vez", path)
 }

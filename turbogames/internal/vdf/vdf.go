@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Node es una clave con un valor de texto o con hijos.
@@ -325,13 +326,16 @@ func write(b *bytes.Buffer, n *Node, depth int) {
 
 // WriteFile guarda el documento sin dejarlo a medias: escribe a un temporal y
 // lo cambia por el original.
-func WriteFile(path string, root *Node) error {
+func WriteFile(path string, root *Node) error { return WriteBytes(path, root.Marshal()) }
+
+// WriteBytes guarda un archivo igual que WriteFile, tal cual (para volver a dejarlo como estaba).
+func WriteBytes(path string, data []byte) error {
 	tmp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".turbogames.tmp")
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(root.Marshal())
+	_, err = f.Write(data)
 	if err == nil {
 		err = f.Sync() // a disco antes de cambiarlo: un corte de luz no deja Steam sin cuentas
 	}
@@ -342,9 +346,15 @@ func WriteFile(path string, root *Node) error {
 		os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
+	// el antivirus, una copia en la nube o el propio Steam pueden tenerlo cogido un instante
+	for i := 0; ; i++ {
+		if err = os.Rename(tmp, path); err == nil {
+			return nil
+		}
+		if i == 25 {
+			os.Remove(tmp)
+			return err
+		}
+		time.Sleep(60 * time.Millisecond)
 	}
-	return nil
 }

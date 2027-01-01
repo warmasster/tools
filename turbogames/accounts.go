@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"sort"
 	"strconv"
@@ -133,6 +134,7 @@ type Account struct {
 	Games     int      `json:"games"`
 	Minutes   int64    `json:"minutes"`
 	Recent    *Recent  `json:"recent,omitempty"`
+	Order     int      `json:"order"` // su sitio en «A mi gusto»
 }
 
 // Recent es el último juego al que jugó una cuenta.
@@ -142,8 +144,9 @@ type Recent struct {
 	LastPlayed int64  `json:"lastPlayed"`
 }
 
-// buildAccounts junta loginusers.vdf, local.vdf, userdata y cuentas.json.
-func (a *App) buildAccounts() ([]Account, error) {
+// buildAccounts junta loginusers.vdf, local.vdf, userdata y cuentas.json. Con games,
+// también cuenta los juegos de cada una, que es lo que tarda.
+func (a *App) buildAccounts(games bool) ([]Account, error) {
 	in := a.steam()
 	metas := a.metas.all()
 	var users []steam.LoginUser
@@ -154,7 +157,7 @@ func (a *App) buildAccounts() ([]Account, error) {
 		st = in.ReadStatus()
 	}
 	var meta map[uint32]steam.AppMeta
-	if in != nil {
+	if in != nil && games {
 		meta = in.AppInfo()
 	}
 
@@ -204,7 +207,7 @@ func (a *App) buildAccounts() ([]Account, error) {
 			if fi, err := os.Stat(in.AvatarPath(acc.SteamID)); err == nil {
 				acc.Avatar = "/img/avatar/" + acc.SteamID + "?v=" + strconv.FormatInt(fi.ModTime().Unix(), 36)
 			}
-			if id := steam.AccountID(acc.SteamID); id != 0 {
+			if id := steam.AccountID(acc.SteamID); id != 0 && games {
 				var best uint32
 				var bestT int64
 				played := a.userApps(in, id)
@@ -235,6 +238,7 @@ func (a *App) buildAccounts() ([]Account, error) {
 			acc.Tags = []string{}
 		}
 	}
+	a.orderAccounts(out)
 	return out, err
 }
 
@@ -290,20 +294,45 @@ type uaEntry struct {
 	apps map[uint32]steam.UserApp
 }
 
+const maxTags, maxTagLen = 8, 24
+
+// tagsError dice por qué no se pueden guardar esas etiquetas tal cual: antes que quitar
+// alguna sin decir nada, se avisa.
+func tagsError(tags []string) error {
+	seen := map[string]bool{}
+	for _, t := range tags {
+		if t = trimTag(t); t == "" {
+			continue
+		}
+		if len([]rune(t)) > maxTagLen {
+			return fmt.Errorf("Una etiqueta tiene como mucho %d letras: «%s» tiene %d", maxTagLen, clip(t, 40), len([]rune(t)))
+		}
+		seen[strings.ToLower(t)] = true
+	}
+	if len(seen) > maxTags {
+		return fmt.Errorf("Como mucho %d etiquetas", maxTags)
+	}
+	return nil
+}
+
+func trimTag(t string) string {
+	return strings.TrimFunc(t, func(r rune) bool { return unicode.IsSpace(r) || r == ',' || r == '#' })
+}
+
 // cleanTags quita etiquetas vacías o repetidas.
 func cleanTags(tags []string) []string {
 	out := []string{}
 	seen := map[string]bool{}
 	for _, t := range tags {
-		t = strings.TrimFunc(t, func(r rune) bool { return unicode.IsSpace(r) || r == ',' || r == '#' })
-		if t == "" || len([]rune(t)) > 24 {
+		t = trimTag(t)
+		if t == "" || len([]rune(t)) > maxTagLen {
 			continue
 		}
 		if k := strings.ToLower(t); !seen[k] {
 			seen[k] = true
 			out = append(out, t)
 		}
-		if len(out) >= 8 {
+		if len(out) >= maxTags {
 			break
 		}
 	}

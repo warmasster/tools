@@ -33,6 +33,9 @@ import (
 // (por si acaso: normalmente lo cierra a los wsLinger).
 const wsIdle = 10 * time.Second
 
+// Cuánto se espera a que acabe lo que tenga a medias con Steam cuando TurboGAMES ya no está.
+const wsOrphan = 4 * time.Second
+
 type wsRequest struct {
 	ID     int      `json:"id"`
 	Op     string   `json:"op"`
@@ -63,6 +66,19 @@ type wsProgress struct {
 // workshopChild es lo que hace TurboGAMES.exe --workshop <appid> <carpeta>.
 func workshopChild(args []string) int {
 	runtime.LockOSThread() // steamclient no es para varios hilos a la vez
+	// Se escucha desde antes de hablar con Steam: si TurboGAMES se cierra (o se lo cargan) y
+	// esto está esperando a Steam, tiene que irse igual. Si no, Steam se quedaría en «jugando a…».
+	lines := make(chan []byte, 64)
+	go func() {
+		sc := bufio.NewScanner(os.Stdin)
+		sc.Buffer(make([]byte, 1<<20), 8<<20)
+		for sc.Scan() {
+			lines <- append([]byte(nil), sc.Bytes()...)
+		}
+		close(lines)
+		time.Sleep(wsOrphan)
+		os.Exit(0)
+	}()
 	out := json.NewEncoder(os.Stdout)
 	fail := func(err error) int { out.Encode(wsReply{Error: err.Error()}); return 1 }
 	if len(args) < 2 {
@@ -79,15 +95,6 @@ func workshopChild(args []string) int {
 	defer c.Close()
 	out.Encode(wsReply{}) // listo
 
-	lines := make(chan []byte)
-	go func() {
-		sc := bufio.NewScanner(os.Stdin)
-		sc.Buffer(make([]byte, 1<<20), 8<<20)
-		for sc.Scan() {
-			lines <- append([]byte(nil), sc.Bytes()...)
-		}
-		close(lines)
-	}()
 	idle := time.NewTimer(wsIdle)
 	for {
 		select {
@@ -229,11 +236,13 @@ type wsProc struct {
 }
 
 type wsHost struct {
-	mu    sync.Mutex // una petición cada vez
-	p     *wsProc
-	timer *time.Timer // cierra el proceso al poco de la última petición
-	gen   int         // cambia con cada petición: el cierre programado solo vale si no ha llegado otra
-	hold  int         // mientras haya un cambio de mods en marcha no se cierra entre petición y petición
+	mu      sync.Mutex // una petición cada vez
+	p       *wsProc
+	live    atomic.Pointer[wsProc] // el proceso abierto, para poder colgar sin esperar a mu
+	timer   *time.Timer            // cierra el proceso al poco de la última petición
+	gen     int                    // cambia con cada petición: el cierre programado solo vale si no ha llegado otra
+	closing atomic.Bool            // se está cerrando el programa: no se conecta más
+	hold    int                    // mientras haya un cambio de mods en marcha no se cierra entre petición y petición
 
 	smu sync.Mutex
 	// juegos que Steam puede dar por abiertos por culpa nuestra, con cuándo se
@@ -294,7 +303,12 @@ func (h *wsHost) stopLocked() {
 		return
 	}
 	h.p = nil
+	h.live.Store(nil)
 	p.stdin.Close()
+	go func() { // lo que aún conteste ya no lo espera nadie: sin leerlo no llegaría el aviso de que se ha cerrado
+		for range p.replies {
+		}
+	}()
 	done := make(chan struct{})
 	go func() { p.cmd.Wait(); close(done) }()
 	select {
@@ -359,12 +373,44 @@ func (a *App) WorkshopDisconnect() bool {
 	return true
 }
 
+// errModsBusy: se están poniendo o quitando mods.
+var errModsBusy = errors.New("Se están cambiando mods: espera a que termine y prueba otra vez")
+
+// modsIdle espera un poco a que acabe el cambio de mods que haya en marcha (suelen ser dos
+// segundos). Cerrar Steam a medias lo dejaría sin terminar.
+func (a *App) modsIdle() bool {
+	for end := time.Now().Add(modsIdleWait); ; time.Sleep(100 * time.Millisecond) {
+		if a.modsMu.TryLock() {
+			a.modsMu.Unlock()
+			return true
+		}
+		if time.Now().After(end) {
+			return false
+		}
+	}
+}
+
+var modsIdleWait = 8 * time.Second
+
 // stopWorkshop cierra el proceso del Workshop (antes de abrir un juego o cambiar
-// de cuenta: Steam no debe creer que ya hay un juego abierto).
+// de cuenta: Steam no debe creer que ya hay un juego abierto). Si está contestando a algo
+// (una búsqueda, la lista…) se le cuelga: esperarlo podría ser medio minuto.
 func (a *App) stopWorkshop() {
+	if p := a.ws.live.Load(); p != nil {
+		p.exited.Store(true)
+		p.stdin.Close()
+	}
 	a.ws.mu.Lock()
 	a.ws.stopLocked()
 	a.ws.mu.Unlock()
+}
+
+// quitWorkshop lo cierra al salir del programa: lo que se esté cambiando se deja ahí (lo ya
+// hecho, hecho está) y no se vuelve a conectar.
+func (a *App) quitWorkshop() {
+	a.ws.closing.Store(true)
+	a.modsCancel.Store(true)
+	a.stopWorkshop()
 }
 
 // releaseSteam cierra el proceso del Workshop y, si Steam aún da el juego por
@@ -412,6 +458,8 @@ func (a *App) gameOpenErr(open, want uint32) error {
 	}
 	return e
 }
+
+var errLinkClosed = errors.New("Se ha cerrado la conexión con Steam: vuelve a intentarlo")
 
 // errNotLinked: no hay conexión abierta (para lo que solo se pide de paso).
 var errNotLinked = errors.New("sin conexión con Steam")
@@ -476,7 +524,7 @@ func (a *App) wsDo(appid uint32, req wsRequest, timeout time.Duration, out any, 
 	}
 	if h.p == nil {
 		h.mark(appid, true)
-		p, err := startWorkshop(in.Dir, appid, func() {
+		p, err := h.start(in.Dir, appid, func() {
 			h.mark(appid, false)
 			a.emit("workshop-link", wsLink{AppID: appid})
 		})
@@ -510,7 +558,7 @@ func (a *App) wsSendLocked(req wsRequest, timeout time.Duration, out any, o wsOp
 	b, _ := json.Marshal(req)
 	if _, err := p.stdin.Write(append(b, '\n')); err != nil {
 		h.stopLocked()
-		return errors.New("Se ha cerrado la conexión con Steam: vuelve a intentarlo")
+		return errLinkClosed
 	}
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
@@ -529,7 +577,7 @@ func (a *App) wsSendLocked(req wsRequest, timeout time.Duration, out any, o wsOp
 		case r, ok := <-p.replies:
 			if !ok {
 				h.stopLocked()
-				return errors.New("Se ha cerrado la conexión con Steam: vuelve a intentarlo")
+				return errLinkClosed
 			}
 			if r.ID != req.ID {
 				continue // respuesta de una petición anterior que se dio por perdida
@@ -555,7 +603,10 @@ func (a *App) wsSendLocked(req wsRequest, timeout time.Duration, out any, o wsOp
 	}
 }
 
-func startWorkshop(steamDir string, appid uint32, onExit func()) (*wsProc, error) {
+func (h *wsHost) start(steamDir string, appid uint32, onExit func()) (*wsProc, error) {
+	if h.closing.Load() {
+		return nil, errLinkClosed
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -589,7 +640,8 @@ func startWorkshop(steamDir string, appid uint32, onExit func()) (*wsProc, error
 		close(p.replies)
 		onExit()
 	}()
-	kill := func() { stdin.Close(); cmd.Process.Kill(); cmd.Wait() }
+	h.live.Store(p)
+	kill := func() { h.live.Store(nil); stdin.Close(); cmd.Process.Kill(); cmd.Wait() }
 	select {
 	case r, ok := <-p.replies:
 		if !ok {
